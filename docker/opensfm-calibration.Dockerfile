@@ -56,6 +56,8 @@ RUN mkdir -p /tmp/osfm-build && cd /tmp/osfm-build \
  && ctest --output-on-failure -R bundle_test \
  && rm -rf /tmp/osfm-build
 
+RUN python3 -m pip install --no-cache-dir pandas pyarrow
+
 RUN cd /tmp && python3 -c "from opensfm import pybundle, pygeometry; b=pybundle.BundleAdjuster(); print('opensfm calibration image OK')"
 
 LABEL org.opencontainers.image.title="odm-osfm-calibration" \

@@ -85,6 +85,10 @@ def features_cache_dir(slug_dir_path: Path) -> Path:
     return cache_dir(slug_dir_path) / "features"
 
 
+def frame_extract_cache_dir(slug_dir_path: Path) -> Path:
+    return cache_dir(slug_dir_path) / "frame_extract"
+
+
 def runs_dir(slug_dir_path: Path) -> Path:
     return slug_dir_path / "runs"
 
@@ -215,6 +219,26 @@ def intrinsic_k_accepted(run_dir_path: Path) -> Path:
 
 def opensfm_dir(run_dir_path: Path) -> Path:
     return run_dir_path / "opensfm"
+
+
+def phase4_summary_json(run_dir_path: Path) -> Path:
+    return run_dir_path / "phase4_summary.json"
+
+
+def phase4_comparison_csv(run_dir_path: Path) -> Path:
+    return run_dir_path / "phase4_comparison.csv"
+
+
+def phase4_internal_dir(run_dir_path: Path) -> Path:
+    return internal_dir(run_dir_path) / "phase4"
+
+
+def phase4_projects_dir(run_dir_path: Path) -> Path:
+    return phase4_internal_dir(run_dir_path) / "projects"
+
+
+def phase4_report_dir(run_dir_path: Path) -> Path:
+    return phase4_internal_dir(run_dir_path) / "report"
 
 
 def trials_dir(run_dir_path: Path) -> Path:

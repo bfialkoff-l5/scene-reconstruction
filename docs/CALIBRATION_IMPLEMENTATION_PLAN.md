@@ -28,14 +28,14 @@ tests, and named confidence artifacts all exist.
 - [x] Phase 1 — OpenSfM parameter-control and covariance support
 - [x] Phase 2 — Video scan and content-addressed cache
 - [x] Phase 3 — Motion-guided multi-bank pair geometry and keyframe selection
-- [ ] Phase 4 — Pose-free OpenSfM dataset and runner
+- [x] Phase 4 — Pose-free OpenSfM dataset and runner
 - [ ] Phase 5 — Staged intrinsic solver
 - [ ] Phase 6 — Trials, held-out validation, and acceptance
 - [ ] Phase 7 — Reporting, final export, and resumability
 - [ ] Phase 8 — Operator integration, documentation, and CI
 - [ ] Phase 9 — Synthetic truth, 0088 validation, and production regression
 
-Current phase: **Phase 4 not started** (multi-bank motion geometry complete; OpenSfM export next)
+Current phase: **Phase 5 next** (0088 Phase 4 campaign passed all 12 candidate banks)
 
 ### Dependency flow
 
@@ -411,31 +411,29 @@ activation** for the joint intrinsic solve — activation is not decided in Phas
 
 ### Deliverables
 
-- [ ] Export full-resolution selected PNGs with order-preserving names.
-- [ ] Write `image_list.txt`, pose-free `config.yaml`, and FOV camera override.
-- [ ] Assert that no GPS, OPK, GCP, reference LLA, geo, rotation-prior, or terrain artifact
-      exists.
-- [ ] Run `extract_metadata`, `detect_features`, `match_features`, `create_tracks`,
-      `reconstruct`, and `compute_statistics` directly.
-- [ ] Use image-order matching; disable GPS matching.
-- [ ] Capture commands, logs, image identity, OpenSfM commit, and config fingerprint.
-- [ ] Add stage checkpoints and exact-fingerprint resume.
+- [x] Export full-resolution selected PNGs with order-preserving names (`frame_extract.py`, content-addressed cache under `.cache/frame_extract/`).
+- [x] Write `image_list.txt`, pose-free `config.yaml`, and FOV/lab `camera_models_overrides.json` per bank/branch.
+- [x] Assert that no GPS, OPK, GCP, reference LLA, geo, rotation-prior, terrain, or production `intrinsicK.csv` exists in project inputs.
+- [x] Run `extract_metadata`, `detect_features`, `match_features`, `create_tracks`, `reconstruct`, and `compute_statistics` via auditable stage runner.
+- [x] Use image-order matching; disable GPS matching and bundle GPS/rotation/GCP terms.
+- [x] Capture commands, logs, image identity, OpenSfM commit, and config fingerprint in per-project manifests and stage markers.
+- [x] Add stage checkpoints and exact-fingerprint resume.
+- [x] Independent `blind` (FOV seed) and `lab_baseline` (diagnostic-only `intrinsicK.csv`) branches per bank; lab never influences blind.
+- [x] Deterministic blind tier retry compact → medium → baseline on local gate failure.
+- [x] Compact operator surface: `phase4_summary.json`, `phase4_comparison.csv`, `summary.json` phase4 block; projects under `.internal/phase4/projects/`.
 
 ### Tests
 
-- [ ] Generated dataset layout and forbidden-file assertions.
-- [ ] Generated EXIF contains no GPS or rotation.
-- [ ] Camera override binds to every EXIF-less frame.
-- [ ] Mocked subprocess ordering and failure propagation.
-- [ ] Synthetic container reconstruction smoke test.
+- [x] Generated dataset layout and forbidden-file assertions.
+- [x] Camera override binds to EXIF-less frame camera id (`v2   {w} {h} brown 0.85`).
+- [x] Mocked subprocess ordering and failure propagation.
+- [x] Frame extraction identity/cache/resume tests.
+- [x] Branch isolation and hardlink manifest tests.
+- [ ] Full synthetic OpenSfM reconstruction smoke in `odm-osfm:calibration` (import/camera JSON verified; end-to-end reconstruct deferred to 0088 campaign).
 
 ### Confidence visuals
 
-- `calibration_report/match_graph.png`: connected components and node degree.
-- `calibration_report/track_length_histogram.png`.
-- `calibration_report/reconstructed_frames_timeline.png`.
-- `calibration_report/sparse_reconstruction.png`: diagnostic sparse scene view, explicitly
-  labeled as internal calibration structure rather than a deliverable.
+- Deferred to Phase 4 evidence pass on 0088 (`calibration_report/match_graph.png`, track histogram, sparse view).
 
 ### Exit gate
 
@@ -807,6 +805,22 @@ decision that changes this plan.
   active union; target ≥5 active banks when feasible under 500-frame cap; flow defaults
   384 px max side / 8 Hz (quality retained on 0088).
 - Blockers: none for Phase 4 start.
+
+2026-07-30 — Phase 4 pose-free per-bank OpenSfM runner
+- Added: `frame_extract.py`, `opensfm_config.py`, `opensfm_dataset.py`, `opensfm_runner.py`,
+  `opensfm_metrics.py`, `bank_loader.py`, `phase4.py`, `scripts/run-phase4.sh`.
+- Behavior: one sequential video decode for union frames; per-bank hardlinked projects;
+  blind vs lab_baseline fixed-intrinsic branches; compact→medium→baseline blind retry;
+  outputs `phase4_summary.json` + `phase4_comparison.csv`; details under
+  `.internal/phase4/projects/`.
+- Tests: 31 passed in focused Phase 4 suite; Docker import/camera JSON smoke on
+  `odm-osfm:calibration`.
+- 0088 evidence: all 12 blind banks passed on the compact 20-frame tier; 11 reconstructed
+  20/20 shots and bank 08 reconstructed 19/20. All lab-baseline comparisons also passed.
+  No medium/baseline retries were needed. Runtime was 26 minutes.
+- Artifacts: `runs/20260730102703/phase4_summary.json` and
+  `runs/20260730102703/phase4_comparison.csv`.
+- Blockers: end-to-end synthetic reconstruct smoke in container remains queued.
 
 2026-07-29 — Phases 0–3 (initial multi-bank implementation)
 - Completed: Motion timeline, windows, per-bank geometry, bank health, six confidence PNGs.

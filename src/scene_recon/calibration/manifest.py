@@ -23,6 +23,9 @@ CONTRACT_VERSIONS: dict[str, str] = {
     "opensfm_brown": "1",
     "camera_intrinsic_covariance": "1",
     "opensfm_regression": "1",
+    "frame_extract_manifest": "1",
+    "opensfm_project_manifest": "1",
+    "phase4_manifest": "1",
 }
 
 
@@ -195,6 +198,55 @@ class CalibrationBanksManifest(ManifestBase):
     phase_health_passed: bool
     total_unique_selected_frames: int
     computed_at: datetime
+    parameters: dict[str, Any]
+
+
+@dataclass
+class FrameExtractManifest(ManifestBase):
+    manifest_kind: ClassVar[str] = "frame_extract_manifest"
+
+    version: str
+    video_sha256: str
+    width: int
+    height: int
+    frame_count: int
+    frame_numbers: list[int]
+    image_identities: dict[str, str]
+    extracted_at: datetime
+    parameters: dict[str, Any]
+
+
+@dataclass
+class OpenSfMProjectManifest(ManifestBase):
+    manifest_kind: ClassVar[str] = "opensfm_project_manifest"
+
+    version: str
+    bank_id: str
+    branch: str
+    tier: str
+    tier_frame_count: int
+    frame_numbers: list[int]
+    image_names: list[str]
+    camera_id: str
+    config_fingerprint: str
+    opensfm_identity: dict[str, Any]
+    link_mode: str
+    shared_extract_fingerprint: str
+    created_at: datetime
+    parameters: dict[str, Any]
+
+
+@dataclass
+class Phase4Manifest(ManifestBase):
+    manifest_kind: ClassVar[str] = "phase4_manifest"
+
+    version: str
+    phase3_run_dir: str
+    phase3_run_ts: str
+    created_at: datetime
+    opensfm_identity: dict[str, Any]
+    shared_extract_fingerprint: str
+    bank_results: list[dict[str, Any]]
     parameters: dict[str, Any]
 
 

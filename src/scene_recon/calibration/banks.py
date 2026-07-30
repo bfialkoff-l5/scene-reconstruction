@@ -102,6 +102,7 @@ class CalibrationBank:
             "selected_count": len(self.selection.selected_frames),
             "selected_variant": self.selection.selected_variant,
             "selection_tier": self.selection.selection_tier,
+            "baseline_order": list(self.selection.baseline_order),
             "baseline_order_count": len(self.selection.baseline_order),
             "variant_candidates": [asdict(candidate) for candidate in self.selection.variant_candidates],
             "candidate_count": len(self.pair_result.candidate_frame_numbers),
@@ -178,7 +179,7 @@ def select_bank_candidate_pool(
     return tuple(sorted(selected[: params.max_candidates]))
 
 
-def _selection_params_from_bank(params: BankSelectionParams) -> SelectionParams:
+def selection_params_from_bank(params: BankSelectionParams) -> SelectionParams:
     return SelectionParams(
         frame_variants=params.frame_variants,
         fallback_variant=params.fallback_variant,
@@ -301,7 +302,7 @@ def build_calibration_bank(
     selection = select_keyframes(
         scan.frames,
         pair_result,
-        params=_selection_params_from_bank(bank_selection_params),
+        params=selection_params_from_bank(bank_selection_params),
         health_thresholds=selection_health,
         enforce_health=False,
         variant_min_selected=bank_health_thresholds.synthetic_min_selected_frames
