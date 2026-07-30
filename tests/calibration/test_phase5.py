@@ -409,7 +409,10 @@ def test_conditioned_synthetic_produces_candidate(tmp_path: Path) -> None:
     assert intrinsic_k_candidate(run_dir).is_file()
 
 
-def test_multi_bank_pruned_export_integrity(tmp_path: Path) -> None:
+def test_multi_bank_pruned_export_integrity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     pytest.importorskip("opensfm")
     import json
 
@@ -420,6 +423,7 @@ def test_multi_bank_pruned_export_integrity(tmp_path: Path) -> None:
     from scene_recon.calibration.opensfm_mask import BROWN_PARAM_INDEX
     from scene_recon.calibration.paths import phase5_summary_json
     from scene_recon.calibration.phase5 import Phase5Params, run_phase5
+    from scene_recon.calibration import phase5_joint_ba
     from scene_recon.calibration.phase5_stages import (
         DISTORTION_ZERO_WHEN_EXCLUDED,
         PARAMETER_STATUS_ACCEPTED,
@@ -429,6 +433,23 @@ def test_multi_bank_pruned_export_integrity(tmp_path: Path) -> None:
     from scene_recon.calibration.phase5_synthetic import multi_bank_multi_component_scene
 
     _true, _initial, state = multi_bank_multi_component_scene()
+    original_has_covariance = phase5_joint_ba.ba_has_camera_covariance
+    full_mask_checks = 0
+
+    def force_full_polish_prune(ba, camera_id: str) -> bool:
+        nonlocal full_mask_checks
+        mask = ba.get_camera_brown_parameter_optimize_mask(camera_id)
+        if len(mask) == 6:
+            full_mask_checks += 1
+            if full_mask_checks > 1:
+                return False
+        return original_has_covariance(ba, camera_id)
+
+    monkeypatch.setattr(
+        phase5_joint_ba,
+        "ba_has_camera_covariance",
+        force_full_polish_prune,
+    )
     run_dir = tmp_path / "pruned_export"
     run_dir.mkdir()
     (run_dir / "phase4_summary.json").write_text(

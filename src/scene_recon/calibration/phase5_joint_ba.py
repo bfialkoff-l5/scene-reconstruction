@@ -142,10 +142,11 @@ def _component_from_reconstruction(
     observations: list[Observation] = []
     for point_id, point in reconstruction.points.items():
         points[point_id] = np.asarray(point.coordinates, dtype=float)
-        for shot_id, observation in point.get_observations().items():
+        for shot, observation_id in point.get_observations().items():
+            observation = shot.get_observation(observation_id)
             observations.append(
                 Observation(
-                    shot_id=shot_id,
+                    shot_id=shot.id,
                     point_id=point_id,
                     uv=(float(observation.point[0]), float(observation.point[1])),
                     weight=float(observation.scale or 1.0),
@@ -171,6 +172,9 @@ def load_bank_from_project(project_dir: Path, *, bank_id: str) -> BankBundleStat
     reconstructions = data.load_reconstruction()
     if not reconstructions:
         raise ValueError(f"no reconstruction in {project_dir}")
+    tracks_manager = data.load_tracks_manager()
+    for reconstruction in reconstructions:
+        reconstruction.add_correspondences_from_tracks_manager(tracks_manager)
     components = tuple(
         _component_from_reconstruction(
             bank_id=bank_id,
@@ -181,6 +185,8 @@ def load_bank_from_project(project_dir: Path, *, bank_id: str) -> BankBundleStat
             sorted(reconstructions, key=lambda rec: len(rec.shots), reverse=True)
         )
     )
+    if not any(component.observations for component in components):
+        raise ValueError(f"reconstruction has no attached observations in {project_dir}")
     width = components[0].width
     height = components[0].height
     return BankBundleState(
@@ -206,8 +212,24 @@ def assign_held_out_observations(
             if not obs:
                 updated_components.append(component)
                 continue
-            count = max(1, int(round(len(obs) * held_out_fraction)))
-            indices = set(rng.choice(len(obs), size=min(count, len(obs)), replace=False).tolist())
+            target_count = max(1, int(round(len(obs) * held_out_fraction)))
+            indices_by_point: dict[str, list[int]] = {}
+            for index, item in enumerate(obs):
+                indices_by_point.setdefault(item.point_id, []).append(index)
+            remaining_capacity = {
+                point_id: max(0, len(point_indices) - 2)
+                for point_id, point_indices in indices_by_point.items()
+            }
+            candidate_indices = rng.permutation(len(obs)).tolist()
+            indices: set[int] = set()
+            for index in candidate_indices:
+                point_id = obs[index].point_id
+                if remaining_capacity[point_id] <= 0:
+                    continue
+                indices.add(index)
+                remaining_capacity[point_id] -= 1
+                if len(indices) >= target_count:
+                    break
             marked = tuple(
                 Observation(
                     shot_id=item.shot_id,
@@ -241,6 +263,20 @@ def assign_held_out_observations(
     return tuple(updated)
 
 
+def _train_point_ids(component: BankComponentState) -> set[str]:
+    observation_counts: dict[str, int] = {}
+    for observation in component.observations:
+        if not observation.held_out:
+            observation_counts[observation.point_id] = (
+                observation_counts.get(observation.point_id, 0) + 1
+            )
+    return {
+        point_id
+        for point_id, count in observation_counts.items()
+        if count >= 3
+    }
+
+
 def build_joint_ba(
     state: JointSolveState,
     config: StageSolveConfig,
@@ -257,11 +293,16 @@ def build_joint_ba(
 
     gauge_inputs: list[tuple[str, list[str], list[tuple[str, str]]]] = []
     for component in iter_components(state):
+        train_point_ids = _train_point_ids(component)
         gauge_inputs.append(
             (
                 component.component_id,
                 sorted(component.shots.keys()),
-                [(obs.shot_id, obs.point_id) for obs in component.observations],
+                [
+                    (obs.shot_id, obs.point_id)
+                    for obs in component.observations
+                    if not obs.held_out and obs.point_id in train_point_ids
+                ],
             )
         )
     gauge_pairs, fixed_shots = discover_joint_gauge_fixes(
@@ -270,8 +311,7 @@ def build_joint_ba(
     )
 
     for component in iter_components(state):
-        ba.add_reconstruction(component.reconstruction_id, False)
-        ba.set_scale_sharing(component.reconstruction_id, False)
+        train_point_ids = _train_point_ids(component)
         rig_camera_id = f"{component.component_id}::rig"
         ba.add_rig_camera(rig_camera_id, pygeometry.Pose(), pygeometry.Pose(), True)
 
@@ -285,9 +325,10 @@ def build_joint_ba(
                 {shot_key: rig_camera_id},
                 fix_instance,
             )
-            ba.add_reconstruction_instance(component.reconstruction_id, 1.0, shot_key)
 
         for point_id, position in component.points.items():
+            if point_id not in train_point_ids:
+                continue
             ba.add_point(
                 namespaced_point_id(component.component_id, point_id),
                 position,
@@ -295,7 +336,7 @@ def build_joint_ba(
             )
 
         for observation in component.observations:
-            if observation.held_out:
+            if observation.held_out or observation.point_id not in train_point_ids:
                 continue
             ba.add_point_projection_observation(
                 namespaced_shot_id(component.component_id, observation.shot_id),
@@ -319,10 +360,11 @@ def build_joint_ba(
         0.0,
     )
     ba.set_max_num_iterations(config.max_iterations)
-    ba.set_linear_solver_type("DENSE_SCHUR")
+    ba.set_linear_solver_type("SPARSE_SCHUR")
     ba.set_num_threads(1)
     if config.compute_covariance:
         ba.set_compute_covariances(True)
+        ba.set_compute_rig_instance_covariances(False)
     return ba
 
 
@@ -331,12 +373,15 @@ def apply_ba_result(state: JointSolveState, ba: Any) -> JointSolveState:
     for bank in state.banks:
         updated_components: list[BankComponentState] = []
         for component in bank.components:
+            train_point_ids = _train_point_ids(component)
             shots = dict(component.shots)
             for shot_id in shots:
                 shot_key = namespaced_shot_id(component.component_id, shot_id)
                 shots[shot_id] = ba.get_rig_instance_pose(shot_key)
             points = dict(component.points)
             for point_id in points:
+                if point_id not in train_point_ids:
+                    continue
                 point_key = namespaced_point_id(component.component_id, point_id)
                 points[point_id] = np.asarray(ba.get_point(point_key).p, dtype=float)
             updated_components.append(
@@ -381,8 +426,11 @@ def reprojection_errors(
     camera = zero_fixed_unsupported_camera(state.camera, state.parameter_status)
     errors: list[float] = []
     for component in iter_components(state):
+        train_point_ids = _train_point_ids(component)
         for observation in component.observations:
             if observation.held_out != held_out_only:
+                continue
+            if observation.point_id not in train_point_ids:
                 continue
             pose = component.shots[observation.shot_id]
             point = component.points[observation.point_id]
