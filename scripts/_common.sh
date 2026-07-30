@@ -18,8 +18,8 @@ ensure_data_dirs() {
   mkdir -p "${DATA_ROOT}/raw" "${DATA_ROOT}/odm-results"
   if [[ ! -w "${DATA_ROOT}/odm-results" ]]; then
     echo "ERROR: ${DATA_ROOT}/odm-results is not writable by $(id -un) (uid $(id -u))." >&2
-    echo "Likely created by an earlier root-owned container run. Remove once, then rerun:" >&2
-    echo "  sudo rm -rf ${DATA_ROOT}/odm-results && mkdir -p ${DATA_ROOT}/odm-results" >&2
+    echo "Likely created by an earlier root-owned container run. Repair ownership, then rerun:" >&2
+    echo "  sudo chown -R $(id -u):$(id -g) ${DATA_ROOT}/odm-results" >&2
     exit 1
   fi
 }

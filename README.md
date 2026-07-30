@@ -33,5 +33,5 @@ Containers run as your host user (`HOST_UID`/`HOST_GID`). Always use `./scripts/
 
 ```bash
 ./scripts/clean-root-artifacts.sh   # if old root-owned .venv in repo
-sudo rm -rf "$DATA_ROOT/odm-results" && mkdir -p "$DATA_ROOT/odm-results"  # if needed once
+sudo chown -R "$(id -u):$(id -g)" "$DATA_ROOT/odm-results"  # if needed once
 ```
