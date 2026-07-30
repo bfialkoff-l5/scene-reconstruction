@@ -1,6 +1,6 @@
 # Video-Only Calibration — Implementation Plan and Progress
 
-Status: **Phases 0–3 complete (2026-07-30); Phases 4–9 pending**
+Status: **Phases 0–5 complete**
 
 This document tracks the complete implementation of a second, isolated workflow that
 estimates camera intrinsics from one video and a nominal field of view. It has no pose,
@@ -29,13 +29,13 @@ tests, and named confidence artifacts all exist.
 - [x] Phase 2 — Video scan and content-addressed cache
 - [x] Phase 3 — Motion-guided multi-bank pair geometry and keyframe selection
 - [x] Phase 4 — Pose-free OpenSfM dataset and runner
-- [ ] Phase 5 — Staged intrinsic solver
+- [x] Phase 5 — Staged intrinsic solver
 - [ ] Phase 6 — Trials, held-out validation, and acceptance
 - [ ] Phase 7 — Reporting, final export, and resumability
 - [ ] Phase 8 — Operator integration, documentation, and CI
 - [ ] Phase 9 — Synthetic truth, 0088 validation, and production regression
 
-Current phase: **Phase 5 next** (0088 Phase 4 campaign passed all 12 candidate banks)
+Current phase: **Phase 6 — Trials and held-out validation**
 
 ### Dependency flow
 
@@ -446,11 +446,31 @@ and input is auditable from the run manifest.
 
 Goal: estimate one shared intrinsic parameter block from independently reconstructed
 candidate banks. Each bank retains its own poses and points; gauge handling is per
-component. Unsupported parameters remain fixed at zero.
+disconnected observation component (including multiple OpenSfM components inside one
+bank). Unsupported parameters remain fixed at zero.
+
+Gauge mechanism: the joint `BundleAdjuster` receives one `add_gauge_fix_shots(origin,
+scale)` pair per multi-shot connected component discovered from the union observation
+graph. Single-shot components are gauge-fixed by freezing their rig instance. The
+legacy `set_gauge_fix_shots` API remains backward compatible (replaces all pairs).
+
+Geometry anchoring: bootstrap jointly refines poses and structure with intrinsics
+fixed (one gauge pair per disconnected component). Every intrinsic stage jointly
+re-optimizes bank-local poses, points, and the shared camera under the same gauges.
+Immutable geometry snapshots are written only for checkpoint/rollback; they are not
+fed back into Ceres as frozen inputs on later stages.
+
+Stage masks: each intrinsic stage optimizes the cumulative accepted Brown indices
+plus the newly released parameter(s). Covariance (`set_compute_covariances(True)`)
+is a hard acceptance gate on every intrinsic stage and on final polish; missing,
+invalid, degenerate, or ill-conditioned covariance rejects and rolls back. Polish
+prunes unsupported indices deterministically when needed; excluded parameters are reset
+to seed/zero and re-solved before each pruned polish attempt; `intrinsicK.candidate.csv`
+is emitted only after validated polish covariance on the exported partial mask.
 
 ### Solve schedule
 
-1. Fixed intrinsics: bootstrap poses and structure.
+1. Fixed intrinsics: bootstrap jointly optimizes poses and structure.
 2. Optimize common focal.
 3. Release aspect ratio for independent `fx` and `fy`.
 4. Add `k1`, then `k2`, then `k3`.
@@ -463,22 +483,22 @@ active only if it improves validation and remains stable.
 
 ### Deliverables
 
-- [ ] Stage state machine and immutable checkpoints.
-- [ ] Parameter masks for every stage.
-- [ ] Stage-specific priors, iteration bounds, and rollback.
-- [ ] NaN, foldover, runaway, singular covariance, and implausible-camera guards.
-- [ ] Radial monotonicity check over the complete sensor radius.
-- [ ] Accepted/fixed/rejected status for every intrinsic parameter.
-- [ ] Final joint-polish solve.
+- [x] Stage state machine and immutable checkpoints.
+- [x] Parameter masks for every stage.
+- [x] Stage-specific priors, iteration bounds, and rollback.
+- [x] NaN, foldover, runaway, singular covariance, and implausible-camera guards.
+- [x] Radial monotonicity check over the complete sensor radius.
+- [x] Accepted/fixed/rejected status for every intrinsic parameter.
+- [x] Final joint-polish solve.
 
 ### Tests
 
-- [ ] Recovery from known synthetic Brown intrinsics.
-- [ ] Wrong initial FOV.
-- [ ] Focal/distortion compensation trap.
-- [ ] Radial foldover rejection.
-- [ ] Stage rollback after divergence.
-- [ ] Unsupported `k3` or tangential terms remain fixed at zero.
+- [x] Recovery from known synthetic Brown intrinsics.
+- [x] Wrong initial FOV.
+- [x] Focal/distortion compensation trap.
+- [x] Radial foldover rejection.
+- [x] Stage rollback after divergence.
+- [x] Unsupported `k3` or tangential terms remain fixed at zero.
 
 ### Confidence visuals
 
@@ -805,6 +825,44 @@ decision that changes this plan.
   active union; target ≥5 active banks when feasible under 500-frame cap; flow defaults
   384 px max side / 8 Hz (quality retained on 0088).
 - Blockers: none for Phase 4 start.
+
+```text
+2026-07-30 — Phase 5 architecture remediation (completed)
+- Joint BA now keeps poses and structure free in every stage (bootstrap and intrinsic);
+  geometry snapshots are checkpoint/rollback only, not Ceres freeze inputs.
+- Stage masks are cumulative (accepted indices plus newly released parameters).
+- Covariance is a hard acceptance gate on every intrinsic stage and final polish;
+  missing/invalid/degenerate/ill-conditioned covariance rejects and rolls back.
+- `intrinsicK.candidate.csv` is written only when polish covariance validates.
+- Exact-fingerprint checkpoint resume wired through `phase5_resume.py`.
+- Final container verification: 26/26 passed in `odm-osfm:calibration`
+  (`test_phase5.py`, `test_opensfm_multi_gauge.py`, `test_phase5_components.py`).
+
+2026-07-30 — Phase 5 multi-component gauge fix (blocker remediation)
+- Patched vendored OpenSfM `BundleAdjuster` with `add_gauge_fix_shots`,
+  `clear_gauge_fix_shots`, and `get_gauge_fix_shots_count`; `set_gauge_fix_shots`
+  remains backward compatible (replaces all pairs).
+- Phase 5 joint solver now discovers one gauge pair per disconnected observation
+  component (including multiple OpenSfM components inside one bank), fixes lone-shot
+  components by freezing their rig instance, and computes shared-camera covariance
+  at every intrinsic stage after all gauges are fixed.
+- Added C++ regression tests (`multi_gauge_fix_test.cc`) and Python tests for
+  multi-bank/multi-component recovery + covariance validity.
+
+2026-07-30 — Phase 5 staged joint intrinsic solver (initial)
+- Added: `phase5_guards.py`, `phase5_stages.py`, `phase5_joint_ba.py`, `phase5_synthetic.py`,
+  `phase5_previews.py`, `phase5.py`, `scripts/run-phase5.sh`.
+- Behavior: one shared Brown camera across independent bank reconstructions via joint
+  `BundleAdjuster` (not averaged per-bank estimates); per-bank poses/points/reconstruction
+  instances; staged release bootstrap→focal→aspect→k1→k2→k3→principal→tangential→polish;
+  immutable checkpoints under `.internal/phase5/checkpoints/`; accepted/fixed/rejected/
+  unsupported parameter status; guard suite (NaN, implausible, runaway, foldover,
+  monotonicity, covariance conditioning, validation rollback).
+- Outputs: `phase5_summary.json`, `intrinsicK.candidate.csv`, confidence PNGs under
+  `calibration_report/`, manifest under `.internal/phase5/`.
+- Tests: focused Phase 5 suite (`tests/calibration/test_phase5.py`); OpenSfM-dependent
+  cases require `odm-osfm:calibration` (skipped on host without OpenSfM).
+- 0088 campaign: intentionally not started; parent verifies implementation first.
 
 2026-07-30 — Phase 4 pose-free per-bank OpenSfM runner
 - Added: `frame_extract.py`, `opensfm_config.py`, `opensfm_dataset.py`, `opensfm_runner.py`,

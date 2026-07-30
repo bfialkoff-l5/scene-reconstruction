@@ -26,6 +26,7 @@ CONTRACT_VERSIONS: dict[str, str] = {
     "frame_extract_manifest": "1",
     "opensfm_project_manifest": "1",
     "phase4_manifest": "1",
+    "phase5_manifest": "1",
 }
 
 
@@ -247,6 +248,22 @@ class Phase4Manifest(ManifestBase):
     opensfm_identity: dict[str, Any]
     shared_extract_fingerprint: str
     bank_results: list[dict[str, Any]]
+    parameters: dict[str, Any]
+
+
+@dataclass
+class Phase5Manifest(ManifestBase):
+    manifest_kind: ClassVar[str] = "phase5_manifest"
+
+    version: str
+    phase4_run_dir: str
+    phase4_run_ts: str
+    created_at: datetime
+    opensfm_identity: dict[str, Any]
+    bank_ids: list[str]
+    stage_history: list[dict[str, Any]]
+    accepted_mask: list[int]
+    parameter_status: dict[str, str]
     parameters: dict[str, Any]
 
 

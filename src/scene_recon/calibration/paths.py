@@ -241,6 +241,34 @@ def phase4_report_dir(run_dir_path: Path) -> Path:
     return phase4_internal_dir(run_dir_path) / "report"
 
 
+def phase5_summary_json(run_dir_path: Path) -> Path:
+    return run_dir_path / "phase5_summary.json"
+
+
+def phase5_internal_dir(run_dir_path: Path) -> Path:
+    return internal_dir(run_dir_path) / "phase5"
+
+
+def phase5_report_dir(run_dir_path: Path) -> Path:
+    return phase5_internal_dir(run_dir_path) / "report"
+
+
+def stage_convergence_png(report_dir_path: Path) -> Path:
+    return report_dir_path / "stage_convergence.png"
+
+
+def reprojection_by_stage_png(report_dir_path: Path) -> Path:
+    return report_dir_path / "reprojection_by_stage.png"
+
+
+def distortion_curve_by_stage_png(report_dir_path: Path) -> Path:
+    return report_dir_path / "distortion_curve_by_stage.png"
+
+
+def residual_vectors_by_stage_png(report_dir_path: Path) -> Path:
+    return report_dir_path / "residual_vectors_by_stage.png"
+
+
 def trials_dir(run_dir_path: Path) -> Path:
     return run_dir_path / "trials"
 
