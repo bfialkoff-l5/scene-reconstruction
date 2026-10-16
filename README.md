@@ -1,6 +1,8 @@
 # Scene Reconstruction
 
-Manual two-step pipeline: **build** (score all frames → select keyframes → ODM layout) then **odm** (stock OpenDroneMap).
+For the consolidated multi-flight workflow, see [regional execution](docs/REGION_EXECUTION.md).
+
+Legacy manual two-step pipeline: **build** (score all frames → select keyframes → ODM layout) then **odm** (stock OpenDroneMap).
 
 See [docs/PLAN.md](docs/PLAN.md) and [docs/BUILDER.md](docs/BUILDER.md).
 

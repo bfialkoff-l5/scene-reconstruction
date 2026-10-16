@@ -1,0 +1,204 @@
+{
+  "schema": "region-mission-v1",
+  "region_id": "eitan",
+  "projected_crs": "EPSG:32636",
+  "local_origin": "derive_from_region_and_record_transform_no_historical_origin_dependency",
+  "raw_root": "/opt/dlami/nvme/eitan_raw",
+  "flight_ids": [
+    "0088_20260122_eitan_1",
+    "0089_20260122_eitan_2",
+    "0090_20260122_eitan_3",
+    "0091_20260122_eitan_4",
+    "0092_20260122_eitan_5"
+  ],
+  "cold_certification_run": true,
+  "historical_geometry_and_selection_inputs_allowed": false,
+  "physical_camera_group": "eitan-avatar-s",
+  "calibration": {
+    "model": "brown",
+    "sharing": "one_model_across_all_flights",
+    "seed": "raw_intrinsicK.csv",
+    "per_flight_models": false,
+    "joint_adjustment": "all_registered_poses_and_landmarks_with_minimal_gauge_and_soft_priors",
+    "parameter_release": [
+      "focal",
+      "principal_point_and_k1_k2",
+      "p1_p2_k3_only_if_validated"
+    ],
+    "focal_ratio_bounds_from_seed": [
+      0.85,
+      1.15
+    ],
+    "principal_point_max_shift_fraction_of_max_image_dimension": 0.1,
+    "require_whole_image_invertibility": true,
+    "bound_hit_action": "flag_and_retain_previous_valid_checkpoint"
+  },
+  "telemetry": {
+    "role": "proposal_initialization_and_weak_georeferencing_not_ground_truth",
+    "covariance_floor_required": true,
+    "horizontal_sigma_floor_m": 3.0,
+    "vertical_sigma_floor_m_when_usable": 10.0,
+    "attitude_sigma_floor_deg": 5.0,
+    "robust_prior_loss": true,
+    "datum_policy": "verify_documented_conventions_never_import_old_SCAN_height_delta",
+    "unresolved_absolute_height": "label_unverified_and_weaken_or_omit_vertical_prior"
+  },
+  "terrain_retrieval_only": "/data/geo-resources/DSM/israelDTM.gpkg",
+  "aoi": {
+    "mode": "robust_non_grazing_all_flight_union_before_selection",
+    "freeze_after_preflight": true
+  },
+  "selection": {
+    "initial_backbone_spacing_m": 4.0,
+    "coverage_grid_m": 5.0,
+    "candidate_time_step_s": 0.1,
+    "initial_nominal_pixel_search_padding": 250,
+    "initial_nominal_ground_height_bracket_m": [
+      -20.0,
+      0.0,
+      20.0
+    ],
+    "nominal_retrieval_expansion_is_not_verified_coverage": true,
+    "expand_to_native_frame_rate_near_deficits": true,
+    "direct_view_max_off_vertical_deg": 70.0,
+    "direct_view_interior_margin_fraction": 0.06,
+    "target_independent_views": 3,
+    "minimum_triangulation_angle_deg": 2.0,
+    "desired_convergence_angle_deg": 10.0,
+    "pure_view_count_culling": false,
+    "context_and_bridge_views_have_separate_role": true,
+    "over_budget_action": "explicit_resource_replan_or_overlapping_blocks_never_silent_coverage_loss"
+  },
+  "features": {
+    "backend": "native_DSPSIFT",
+    "matcher": "FLANN",
+    "quality_profile": "high",
+    "geometric_verification": true
+  },
+  "refinement": {
+    "deficits": "automatic_over_full_frozen_AOI",
+    "search_all_flights": true,
+    "max_outer_rounds": 2,
+    "max_growth_iterations_per_batch": 10,
+    "max_proposals_per_round": 300,
+    "max_new_images_per_round": 150,
+    "discover_temporal_bridges": true,
+    "secondary_pose_verification": "disjoint_feature_geometry_to_at_least_two_registered_views",
+    "after_batch": "global_shared_camera_bundle_adjustment",
+    "stop": [
+      "no_qualified_proposals",
+      "no_accepted_growth",
+      "measured_gain_saturation",
+      "declared_budget_or_round_limit"
+    ],
+    "remaining_deficits_must_be_reported": true
+  },
+  "probe_depth": {
+    "resolution_level": 2,
+    "min_resolution": 320,
+    "max_resolution": 1024
+  },
+  "final_depth": {
+    "resolution_level": 0,
+    "max_resolution": 2048,
+    "neighbor_views": 8,
+    "minimum_fusion_views": 2,
+    "geometric_iterations": 2,
+    "min_resolution": 320,
+    "allowed_max_resolutions": [
+      2048,
+      1536,
+      1024,
+      768,
+      640,
+      512
+    ],
+    "memory_fraction": 0.75
+  },
+  "rectification": {
+    "canvas": "centered_expanded_valid_boundary_rays",
+    "focal": "derived_from_final_camera_for_near_native_sampling",
+    "explicit_validity_masks": true
+  },
+  "final_products": {
+    "extent": "whole_region",
+    "cloud": "colored_LAZ",
+    "mesh": "full_textured_3D_OBJ_complete_assets_and_local_to_CRS_transform",
+    "orthos": [
+      "full_3D_mesh",
+      "native_2_5D_mesh"
+    ],
+    "ortho_target_cm_per_pixel": 5.0,
+    "ortho_actual_grid_and_source_GSD_must_be_recorded": true,
+    "support_and_confidence_layers": true,
+    "fast_orthophoto_for_final": false,
+    "collapse_primary_cloud_to_XY_medians": false,
+    "mesh_projected_separation_px": 2.5,
+    "mesh_max_projected_separation_px": 6.0,
+    "mesh_memory_fraction": 0.65
+  },
+  "validation": {
+    "grid_m": 1.0,
+    "observation_split": {
+      "fit": 0.8,
+      "screen": 0.1,
+      "audit": 0.1,
+      "key": "flight_stream_frame_feature_id_extractor_hash"
+    },
+    "final_all_observation_refit": true,
+    "final_all_observation_refit_has_untouched_audit_claim": false,
+    "pose_min_fit_inliers": 35,
+    "pose_inlier_threshold_raw_px": 5.0,
+    "pose_fit_median_max_raw_px": 2.5,
+    "pose_fit_hull_min_fraction": 0.015,
+    "pose_min_screen_inliers": 8,
+    "pose_screen_median_max_raw_px": 4.0,
+    "secondary_pose_gate": {
+      "replaces_full_screen_median_only": true,
+      "screen_inlier_fraction_min": 0.25,
+      "disjoint_reference_pairs_min": 2,
+      "pair_inliers_min": 40,
+      "pair_consensus_min": 0.8,
+      "pair_hull_fraction_min": 0.05,
+      "pair_median_epipolar_max_raw_px": 1.5
+    },
+    "new_high_confidence_point_min_views": 3,
+    "new_high_confidence_point_max_reprojection_raw_px": 3.0,
+    "qualified_cell_min_measured_points": 3,
+    "depth_agreement_tolerance_m": "max(0.5, 0.01 * camera_Z)",
+    "minimum_new_qualified_cells_per_round": 20,
+    "minimum_bridge_high_confidence_points": 25,
+    "maximum_supported_coverage_loss_percentage_points": 0.5,
+    "minimum_observations_per_tile_quality_guard": 30,
+    "calibration_release_min_screen_median_gain_fraction": 0.01,
+    "calibration_release_min_screen_p90_gain_fraction": 0.02,
+    "dense_audit_sample_points_per_cell": 3,
+    "dense_audit_max_eligible_views_per_sample": 12,
+    "dense_audit_max_projections_per_block": 10000000,
+    "historical_Eitan_windows": "evaluation_only_not_selection_targets",
+    "reference_ortho": "evaluation_only_not_a_fitting_constraint",
+    "bounded_preview_max_side_px": 600,
+    "final_acceptance": "user_validates_downloaded_full_products"
+  },
+  "optional_modules": {
+    "SCAN": false,
+    "DA3": false,
+    "learned_matcher": false
+  },
+  "runtime_reference": {
+    "image_digest_verified_available": "sha256:6540018edf6468ba9f2cedc6ef73876e179123f803d603b1de3dada413ccc121",
+    "cpu_threads_total": 16,
+    "bulk_output_root": "/opt/dlami/nvme/eitan_recon/region-runs",
+    "require_free_space_preflight": true,
+    "write_full_bundle_on_root_disk": false
+  },
+  "execution": {
+    "threads": 16,
+    "min_free_gb": 30,
+    "max_initial_images": null,
+    "max_images": 3000,
+    "max_pairs": 200000,
+    "native_max_bootstrap_attempts": 64,
+    "native_max_grown_candidates": 8
+  }
+}

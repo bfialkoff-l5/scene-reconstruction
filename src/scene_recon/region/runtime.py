@@ -1,0 +1,116 @@
+"""Pinned native launcher; all bulk writes and caches stay on the requested output volume."""
+from __future__ import annotations
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import shutil
+import tempfile
+
+IMAGE = 'sha256:6540018edf6468ba9f2cedc6ef73876e179123f803d603b1de3dada413ccc121'
+NATIVE_BASE = '/code/SuperBuild/install/bin/opensfm'
+
+
+def source_digest(root):
+    root = Path(root)
+    digest = hashlib.sha256()
+    for prefix in ('src', 'scripts', 'docs/profiles'):
+        for path in sorted((root / prefix).rglob('*')):
+            if path.is_file() and '__pycache__' not in path.parts and path.suffix != '.pyc':
+                digest.update(str(path.relative_to(root)).encode() + b'\0')
+                digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def launch(root, mission_path, run, *, resume=False, smoke=False, stop_after=None, detach=False):
+    root, mission_path, run = map(lambda p: Path(p).resolve(), (root, mission_path, run))
+    mission = json.loads(mission_path.read_text())
+    output_base = Path(mission['runtime_reference']['bulk_output_root']).parent
+    runtime = output_base / 'region-runtime'
+    # Runtime path is a deployment resource, never an experiment-data input.
+    overlay = runtime / 'native-mask-overlay'
+    native_manifest = overlay / 'region-native-manifest.json'
+    ensure_runtime(root, output_base)
+    digest = source_digest(root)
+    snapshot = output_base / 'source-snapshots' / digest
+    if not snapshot.exists():
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        temporary = Path(tempfile.mkdtemp(prefix='snapshot-', dir=snapshot.parent))
+        try:
+            for prefix in ('src', 'scripts', 'docs/profiles'):
+                destination = temporary / prefix
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(root / prefix, destination, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+            if source_digest(temporary) != digest:
+                raise RuntimeError('Source changed while creating the execution snapshot; retry after edits finish')
+            temporary.rename(snapshot)
+        finally:
+            if temporary.exists():
+                shutil.rmtree(temporary)
+    if source_digest(snapshot) != digest:
+        raise RuntimeError('Saved execution source snapshot was modified')
+    mounts = {snapshot: False, Path(mission['raw_root']).resolve(): False,
+              output_base: True, mission_path.parent: False}
+    terrain = mission.get('terrain_retrieval_only')
+    if terrain:
+        mounts[Path(terrain).resolve().parent] = False
+    if not run.is_relative_to(output_base):
+        raise ValueError(f'Run directory must be under the bulk output volume: {output_base}')
+    name = 'region-' + hashlib.sha256(str(run).encode()).hexdigest()[:16]
+    args = ['docker', 'run', '--name', name, '--gpus', 'all', '--init', '--log-driver', 'local', '--log-opt', 'max-size=10m', '--log-opt', 'max-file=3', '--user', f'{os.getuid()}:{os.getgid()}',
+            '--cpus', str(mission.get('execution', {}).get('threads', 16)), '--shm-size', '8g',
+            '--workdir', str(output_base), '--mount', f'type=bind,source={output_base / "tmp"},target=/tmp']
+    args += ['-d'] if detach else ['--rm']
+    for path, writable in mounts.items():
+        args += ['--mount', f'type=bind,source={path},target={path}' + ('' if writable else ',readonly')]
+    env = {
+        'PYTHONPATH': f'{snapshot / "src"}:{overlay}:{runtime / "site"}:{NATIVE_BASE}:/code:/code/SuperBuild/install/local/lib/python3.12/dist-packages:/code/SuperBuild/install/lib/python3.12/dist-packages',
+        'REGION_IMAGE_DIGEST': IMAGE,
+        'REGION_SOURCE_DIGEST': digest,
+        'REGION_NATIVE_MANIFEST': str(native_manifest),
+        'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONHASHSEED': '0',
+        'OMP_NUM_THREADS': str(mission.get('execution', {}).get('threads', 16)),
+        'OPENBLAS_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1',
+        'HOME': str(output_base), 'TMPDIR': str(output_base / 'tmp'),
+    }
+    for key, value in env.items():
+        args += ['-e', f'{key}={value}']
+    args += ['--entrypoint', '/code/venv/bin/python', IMAGE, '-m', 'scene_recon.region.cli',
+             '_worker', '--mission', str(mission_path), '--run', str(run)]
+    if resume:
+        args += ['--resume']
+    if smoke:
+        args += ['--smoke']
+    if stop_after:
+        args += ['--stop-after', stop_after]
+    print('Native container:', name, flush=True)
+    subprocess.run(args, check=True)
+    return name
+
+
+def ensure_runtime(root, output_base):
+    """Build/prove the small native overlay once; never rebuild the engine image."""
+    runtime = output_base / 'region-runtime'
+    overlay = runtime / 'native-mask-overlay'
+    manifest = overlay / 'region-native-manifest.json'
+    if manifest.is_file():
+        if json.loads(manifest.read_text()).get('proof_passed') is not True:
+            raise RuntimeError('Existing native runtime lacks a successful capability proof')
+        return
+    runtime.mkdir(parents=True, exist_ok=True)
+    (output_base / 'tmp').mkdir(exist_ok=True)
+    (output_base / 'region-runs').mkdir(exist_ok=True)
+    prefix = ['docker', 'run', '--rm', '--user', f'{os.getuid()}:{os.getgid()}', '--cpus', '3',
+              '--mount', f'type=bind,source={root},target={root},readonly',
+              '--mount', f'type=bind,source={output_base},target={output_base}',
+              '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', f'TMPDIR={output_base / "tmp"}',
+              '-e', f'HOME={output_base}']
+    native_path = f'{root / "src"}:{NATIVE_BASE}:/code:/code/SuperBuild/install/local/lib/python3.12/dist-packages:/code/SuperBuild/install/lib/python3.12/dist-packages'
+    print('Building the exact-mask native runtime on the bulk volume', flush=True)
+    subprocess.run(prefix + ['-e', f'PYTHONPATH={native_path}', '--entrypoint', '/code/venv/bin/python', IMAGE,
+                             '-m', 'scene_recon.region.native_mask_build', '--source', NATIVE_BASE + '/opensfm',
+                             '--output', str(overlay), '--python', '/code/venv/bin/python',
+                             '--prefix', '/code/SuperBuild/install', '--jobs', '3'], check=True)
+    subprocess.run(prefix + ['-e', f'PYTHONPATH={overlay}:{native_path}', '--entrypoint', '/code/venv/bin/python', IMAGE,
+                             '-m', 'scene_recon.region.native_proof', '--output', str(overlay)], check=True)

@@ -1,0 +1,31 @@
+# Executable regional reconstruction
+
+The regional workflow lives on `feat/region-pipeline`, independently of the older manual single-flight commands. The recipe is defined in [the procedure](REGION_RECONSTRUCTION_PROCEDURE.md); the integration rationale is in [the consolidation plan](REGION_CONSOLIDATION_PLAN.md).
+
+The launcher requires Docker and the pinned native engine image. On first use, it builds and numerically proves the small native calibration overlay on the bulk volume. It supplies the Python environment, mounts raw inputs read-only, freezes the execution source into a content-addressed snapshot, and places generated data on the bulk output volume. It never imports an experimental reconstruction or saved frame list.
+
+```bash
+./scripts/run-region.sh --mission docs/profiles/eitan-region-v1.json \
+  --run /opt/dlami/nvme/eitan_recon/region-runs/eitan-cold-v1
+```
+
+A run directory must be new. To continue an interrupted run, repeat the same command with `--resume`. Input content hashes, effective mission, execution source and proven native runtime must match. A failed stage can retry; completed stages are reused only after checking their declared output files and hashes.
+
+```bash
+./scripts/run-region.sh status \
+  --run /opt/dlami/nvme/eitan_recon/region-runs/eitan-cold-v1
+```
+
+Use `--detach` for a Docker job that survives terminal disconnects. Its container name is printed by the launcher; `docker logs -f NAME` follows its output. A stopped detached container must be removed before resuming that run (`docker rm NAME`); its data remains on the bulk volume.
+
+A separate `--smoke` run exercises the same stages on an automatically chosen small overlapping source scope and explicitly reduced dense/ortho settings. Its mission fingerprint and products are marked as smoke, so they cannot stand in for full-region certification. `--stop-after sparse` deliberately stops at a recoverable checkpoint for a resume proof.
+
+Sparse initialization screens native two-view seeds for gross relative-attitude or motion-sign contradictions, retries within declared budgets, and explicitly aligns the resulting arbitrary SfM gauge to metric ENU before bundle adjustment. Separate pre/post checks validate metric camera scale, position and orientation against uncertain telemetry; low reprojection error alone cannot certify a world frame.
+
+The stages are raw-content/resource preflight, all-flight quality scoring and initial selection, native explicit-pair sparse reconstruction, staged shared-camera global bundle adjustment, probe dense coverage/support, bounded automatic cross-flight frame refinement, final dense reconstruction, full 3D and 2.5D surfaces, texturing, and common-grid orthos. Proposed growth must pass pose/geometry checks and a measured-coverage guard; rejected proposals leave the previous accepted checkpoint intact.
+
+`report.json`, `status.json` and `stages/*.json` describe actual outcomes. `deliverables/` contains a georeferenced colored `cloud.laz`, complete `mesh.zip` with OBJ/MTL/textures and transform metadata, `ortho_3d.tif`, `ortho_25d.tif`, support/confidence layers, camera/frame/provenance records and a small HTML report. Delivery completion does not assert survey accuracy or visual perfection. Absolute height is labeled unverified until the raw telemetry datum is established; the supplied terrain is retrieval-only.
+
+The Eitan mission declares at most 3,000 initial images and 200,000 pairs. The telemetry-only estimate is 2,430 images / 176,742 pairs / approximately 340 GB peak storage; actual quality selection and measured runtime quantities are recorded by the run. Exceeding these limits stops explicitly before silently dropping coverage. Full cloud points are retained; a recorded native projected-separation policy can thin mesh triangulation to fit RAM, up to the declared limit, without cropping the region or collapsing XY layers.
+
+Final stereo density is a declared resource decision based on the completed full-region probe. The engine retains every depth map during fusion; native-width stereo over about 2,430 images requires more than 120 GiB for map buffers alone. The mission therefore tries declared maximum widths from 2,048 down to 512 pixels and selects the highest predicted to fit 75% of available physical RAM, including the recorded allocation margin. It preserves every selected camera and the region extent, and keeps image rectification/texturing near the original sampling. The chosen depth dimensions and estimates are part of the product provenance; a 5 cm ortho grid does not imply 5 cm stereo geometry. If none fits, execution stops for an explicit resource replan.

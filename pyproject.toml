@@ -11,6 +11,7 @@ dependencies = [
     "pandas>=2.0",
     "pyarrow>=14.0",
     "rasterio>=1.4.4",
+    "scipy>=1.11",
     "tqdm>=4.66",
 ]
 
@@ -19,6 +20,7 @@ dev = ["pytest>=8.0"]
 
 [project.scripts]
 scene-recon = "scene_recon.cli:main"
+scene-recon-region = "scene_recon.region.cli:main"
 
 [build-system]
 requires = ["hatchling"]

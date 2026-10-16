@@ -1,0 +1,14 @@
+{
+  "method": "Metadata-only4mbackbone; qualitytieszero, noimagepixelsread",
+  "images": 2430,
+  "per_flight": {
+    "0088_20260122_eitan_1": 472,
+    "0089_20260122_eitan_2": 433,
+    "0090_20260122_eitan_3": 431,
+    "0091_20260122_eitan_4": 501,
+    "0092_20260122_eitan_5": 593
+  },
+  "pairs": 176742,
+  "pair_seconds": 14.39186406135559,
+  "peak_storage_gb": 340.4371
+}
