@@ -94,6 +94,8 @@ def evaluate(rec, full_tracks, extractor_hash, tiles=None):
             'by_tile':{key:{part:summary(values) for part,values in parts.items()} for key,parts in tile_errors.items()},
             'tile_policy':{'edge_m':20.,'coordinate_frame':'native_metric_ENU_XY','membership_key':'stable_track_ID','membership':'caller-frozen pre-calibration XY when supplied; current snapshot otherwise'},
             'behind_camera_observations':behind,'shots':len(rec.shots),'points':len(rec.points),
+            'partition_population':'All supplied candidate observations on reconstructed landmarks; original FIT includes native-rejected links and is not the global-BA objective population.',
+            'solver_population':'Preserved native-active observation graph; see checkpoint observation_graph counts and hashes.',
             'claim':'Conditional on descriptor/pair verification. Screen/audit observations excluded before triangulation, resection and bundle; final all-observation refit has no untouched audit.'}
 
 
@@ -106,6 +108,9 @@ def summary(values):
 
 def global_bundle(rec, tracks, seed, active_names, threads=16, priors=None, iterations=60):
     """Optimize a whole connected reconstruction via native Ceres sparse Schur."""
+    graph=active_tracks(rec)
+    if graph.num_tracks()==0:raise ValueError('Global BA requires an explicit native accepted observation graph; reconstruction JSON alone is insufficient')
+    if graph.num_tracks()!=len(rec.points):raise ValueError('Accepted observation graph must cover every optimized landmark; refusing an incomplete or stale membership graph')
     ba=pybundle.BundleAdjuster()
     ba.set_robust_telemetry_priors(True)
     cameras=dict(rec.cameras)
@@ -126,7 +131,7 @@ def global_bundle(rec, tracks, seed, active_names, threads=16, priors=None, iter
     for tid,point in rec.points.items(): ba.add_point(tid,point.coordinates,False)
     nobs=0
     for name in names:
-        for tid,obs in tracks.get_shot_observations(name).items():
+        for tid,obs in graph.get_shot_observations(name).items():
             if tid in rec.points:
                 ba.add_point_projection_observation(name,tid,obs.point,1./max(rec.shots[name].camera.width,rec.shots[name].camera.height));nobs+=1
     origin=names[0]
@@ -153,8 +158,40 @@ def global_bundle(rec, tracks, seed, active_names, threads=16, priors=None, iter
     for tid,point in rec.points.items():point.coordinates=ba.get_point(tid).p
     shifts=[float(np.linalg.norm(rec.shots[n].pose.get_origin()-old_centers[n])) for n in names]
     return {'brief_report':ba.brief_report(),'full_report':ba.full_report(), 'active_camera_parameters':list(active_names),
-            'variable_shots':len(names)-1,'variable_points':len(rec.points),'observations':nobs,
+            'observation_membership':'preserved_native_active_graph','candidate_observations_ignored':True,'variable_shots':len(names)-1,'variable_points':len(rec.points),'observations':nobs,
             'gauge':{'origin_shot':origin,'scale_shot':scale,'type':'one_pose_and_one_baseline_scalar'},
             'camera_shift_max_m':max(shifts),'camera_shift_median_m':float(np.median(shifts)),
             'camera_parameters':{cid:parameters(c) for cid,c in cameras.items()},
             'telemetry_prior_policy':'Cauchy(3), >=3m horizontal, vertical omitted by 1e6m sigma when datum unresolved; attitude >=5deg'}
+
+
+def active_tracks(rec, *, capture_native=False):
+    """Accepted observation graph, independent of lossy reconstruction JSON."""
+    if capture_native or not hasattr(rec,'_region_active_tracks'):
+        rec._region_active_tracks=rec.map.to_tracks_manager()
+    return rec._region_active_tracks
+
+
+def filter_rejected(tracks,rejected):
+    """Keep all candidate tracks, including unregistered/future bridge tracks."""
+    from opensfm import pymap
+    result=pymap.TracksManager()
+    for name in tracks.get_shot_ids():
+        banned=rejected.get(name,set())
+        for tid,obs in tracks.get_shot_observations(name).items():
+            if int(obs.id) not in banned:result.add_observation(name,tid,obs)
+    return result
+
+
+def extend_native_rejections(rec,candidates,rejected):
+    """Only classify links to existing native landmarks in registered shots.
+
+    Absent/new geometry and unregistered views stay eligible for later growth.
+    """
+    graph=active_tracks(rec)
+    for name in rec.shots:
+        accepted=graph.get_shot_observations(name)
+        for tid,obs in candidates.get_shot_observations(name).items():
+            if tid in rec.points and (tid not in accepted or accepted[tid].id!=obs.id):
+                rejected.setdefault(name,set()).add(int(obs.id))
+    return rejected

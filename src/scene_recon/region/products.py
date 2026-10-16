@@ -124,7 +124,13 @@ def _record_paths(run, checkpoint):
     run = Path(run['path'] if isinstance(run, dict) else run)
     checkpoint = mapping(checkpoint)
     rec_path = Path(checkpoint.get('reconstruction', checkpoint.get('reconstruction_path')))
-    tracks_path = Path(checkpoint.get('tracks', checkpoint.get('tracks_path')))
+    tracks_path = Path(checkpoint.get('active_tracks_path',
+                                      checkpoint.get('tracks', checkpoint.get('tracks_path'))))
+    if checkpoint.get('observation_graph'):
+        graph = checkpoint['observation_graph']
+        if (tracks_path.resolve() != Path(graph['active_tracks_path']).resolve() or
+                sha(tracks_path) != graph['active_tracks_sha256']):
+            raise ValueError('Product seed observations differ from the accepted native graph')
     return run, checkpoint, rec_path, tracks_path
 
 

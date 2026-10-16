@@ -76,6 +76,8 @@ The Eitan starting uncertainty floors are 3 m horizontal position, 10 m vertical
 
 Output: R0, shared camera C0, feature/pair/track graph, rejected observations, registration/component report and calibration diagnostics.
 
+Native outlier removal is authoritative for the fitting edges of reconstructed landmarks. Preserve that accepted-observation membership before flattening or serializing the scene, hash it with the checkpoint, and carry it through growth and later fitting. The original descriptor track graph is not an inlier graph: re-adding every putative observation can restore rejected edges and destroy calibration. The final all-observation refit must also handle grossly inconsistent edges explicitly; admitting screening/audit observations as training does not make rejected correspondences valid.
+
 ## Stage 4 — Measure actual weaknesses
 
 Compute metrics over the **whole frozen AOI**, stratified by flight, spatial tile and viewing conditions. The original five marked Eitan windows remain regression/evaluation windows only; they do not define where the algorithm is allowed to improve.

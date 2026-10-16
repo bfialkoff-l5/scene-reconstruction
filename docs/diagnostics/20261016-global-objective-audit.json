@@ -1,0 +1,198 @@
+{
+  "read_only": true,
+  "run": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-cold-v1-20261016",
+  "elapsed_s": 36.02918835800665,
+  "registered_shots": 2146,
+  "landmarks": 836840,
+  "wrapper_fit_observations": 4872948,
+  "reconstructed_soft_lone_a2_projection_cost": 263437462012720.88,
+  "initial_ceres_cost_from_report": 263437500000000.0,
+  "behind_fit_observations": 3,
+  "behind_projection_cost": 7037434618417.254,
+  "minimum_abs_camera_z_m": 5.478887554593143,
+  "counts_over_raw_px": {
+    "3.0": 425076,
+    "5.0": 149060,
+    "11.52": 46002,
+    "100.0": 30319,
+    "1000.0": 8019,
+    "1000000.0": 29,
+    "1000000000.0": 12,
+    "1000000000000.0": 4
+  },
+  "soft_lone_projection_cost_over_raw_px": {
+    "3.0": 263437459021550.88,
+    "5.0": 263437457782598.38,
+    "11.52": 263437456737504.44,
+    "100.0": 263437455804324.97,
+    "1000.0": 263437438452508.38,
+    "1000000.0": 263437380780618.28,
+    "1000000000.0": 263435418869204.97,
+    "1000000000000.0": 259780702724896.53
+  },
+  "largest_residuals": [
+    {
+      "raw_px": 124723560482488.31,
+      "shot": "0088_20260122_eitan_1__AvatarS0093__003815.png",
+      "track": "426000",
+      "feature_id": 3679,
+      "camera_z_m": 5.478887554593143,
+      "projection_cost": 249447120964972.62
+    },
+    {
+      "raw_px": 2743539045648.177,
+      "shot": "0092_20260122_eitan_5__AvatarS0097__007680.png",
+      "track": "282003",
+      "feature_id": 2771,
+      "camera_z_m": -8.017963078200424,
+      "projection_cost": 5487078091292.354
+    },
+    {
+      "raw_px": 1301555030191.8167,
+      "shot": "0088_20260122_eitan_1__AvatarS0093__003794.png",
+      "track": "426000",
+      "feature_id": 3612,
+      "camera_z_m": 10.326991126530686,
+      "projection_cost": 2603110060379.6333
+    },
+    {
+      "raw_px": 1121696804127.9539,
+      "shot": "0092_20260122_eitan_5__AvatarS0097__007707.png",
+      "track": "441647",
+      "feature_id": 1733,
+      "camera_z_m": 9.49363387498579,
+      "projection_cost": 2243393608251.9077
+    },
+    {
+      "raw_px": 980007777327.0017,
+      "shot": "0088_20260122_eitan_1__AvatarS0093__003992.png",
+      "track": "5145",
+      "feature_id": 3032,
+      "camera_z_m": 7.365627059415431,
+      "projection_cost": 1960015554650.0034
+    },
+    {
+      "raw_px": 750954304837.9175,
+      "shot": "0088_20260122_eitan_1__AvatarS0093__004016.png",
+      "track": "5145",
+      "feature_id": 3190,
+      "camera_z_m": -7.83120161392165,
+      "projection_cost": 1501908609671.835
+    },
+    {
+      "raw_px": 36354185408.06347,
+      "shot": "0088_20260122_eitan_1__AvatarS0093__003732.png",
+      "track": "426000",
+      "feature_id": 3958,
+      "camera_z_m": 16.607186108157833,
+      "projection_cost": 72708370812.12694
+    },
+    {
+      "raw_px": 24223958728.532555,
+      "shot": "0092_20260122_eitan_5__AvatarS0097__007707.png",
+      "track": "282003",
+      "feature_id": 2154,
+      "camera_z_m": -15.975602951730906,
+      "projection_cost": 48447917453.06511
+    },
+    {
+      "raw_px": 19495799515.346863,
+      "shot": "0088_20260122_eitan_1__AvatarS0093__003766.png",
+      "track": "426000",
+      "feature_id": 3563,
+      "camera_z_m": 18.435561861540947,
+      "projection_cost": 38991599026.693726
+    },
+    {
+      "raw_px": 7851687958.914881,
+      "shot": "0088_20260122_eitan_1__AvatarS0093__003775.png",
+      "track": "426000",
+      "feature_id": 3360,
+      "camera_z_m": 21.090750445991773,
+      "projection_cost": 15703375913.829762
+    },
+    {
+      "raw_px": 5828860137.4502125,
+      "shot": "0088_20260122_eitan_1__AvatarS0093__003720.png",
+      "track": "426000",
+      "feature_id": 3260,
+      "camera_z_m": 21.57497943205604,
+      "projection_cost": 11657720270.900425
+    },
+    {
+      "raw_px": 2641498256.9934473,
+      "shot": "0088_20260122_eitan_1__AvatarS0093__003969.png",
+      "track": "5145",
+      "feature_id": 2698,
+      "camera_z_m": 16.77974813630931,
+      "projection_cost": 5282996509.986895
+    },
+    {
+      "raw_px": 410797052.7333463,
+      "shot": "0088_20260122_eitan_1__AvatarS0093__003958.png",
+      "track": "5145",
+      "feature_id": 2789,
+      "camera_z_m": 21.67149860846135,
+      "projection_cost": 821594101.4666926
+    },
+    {
+      "raw_px": 190397597.87414262,
+      "shot": "0088_20260122_eitan_1__AvatarS0093__003708.png",
+      "track": "426000",
+      "feature_id": 3384,
+      "camera_z_m": 34.85912362292984,
+      "projection_cost": 380795191.7482853
+    },
+    {
+      "raw_px": 117517024.15347472,
+      "shot": "0088_20260122_eitan_1__AvatarS0093__003980.png",
+      "track": "42047",
+      "feature_id": 3929,
+      "camera_z_m": 32.609695459417026,
+      "projection_cost": 235034044.30694947
+    },
+    {
+      "raw_px": 108703221.10235474,
+      "shot": "0088_20260122_eitan_1__AvatarS0093__008172.png",
+      "track": "278601",
+      "feature_id": 986,
+      "camera_z_m": 44.29608560232322,
+      "projection_cost": 217406438.2047095
+    },
+    {
+      "raw_px": 45455234.75655343,
+      "shot": "0088_20260122_eitan_1__AvatarS0093__003969.png",
+      "track": "42047",
+      "feature_id": 3795,
+      "camera_z_m": 37.00038715616621,
+      "projection_cost": 90910465.51310694
+    },
+    {
+      "raw_px": 34944998.124261424,
+      "shot": "0090_20260122_eitan_3__AvatarS0095__007949.png",
+      "track": "81418",
+      "feature_id": 1776,
+      "camera_z_m": 16.76449392959219,
+      "projection_cost": 69889992.24852297
+    },
+    {
+      "raw_px": 18307689.430207424,
+      "shot": "0092_20260122_eitan_5__AvatarS0097__007680.png",
+      "track": "498313",
+      "feature_id": 2246,
+      "camera_z_m": 40.345660877539814,
+      "projection_cost": 36615374.860415064
+    },
+    {
+      "raw_px": 16685970.628896698,
+      "shot": "0088_20260122_eitan_1__AvatarS0093__003958.png",
+      "track": "42047",
+      "feature_id": 3671,
+      "camera_z_m": 42.214408554342526,
+      "projection_cost": 33371937.257793635
+    }
+  ],
+  "native_fixed_outlier_threshold_raw_px": 11.52,
+  "exact_native_active_membership_saved": false,
+  "interpretation": "Residual>11.52px gives a lower bound on native-inactive FIT links after final native outlier removal. JSON contains coordinates/colors only, so exact historical active-edge membership cannot be recovered."
+}

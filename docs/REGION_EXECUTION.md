@@ -2,7 +2,7 @@
 
 The regional workflow lives on `feat/region-pipeline`, independently of the older manual single-flight commands. The recipe is defined in [the procedure](REGION_RECONSTRUCTION_PROCEDURE.md); the integration rationale is in [the consolidation plan](REGION_CONSOLIDATION_PLAN.md).
 
-The launcher requires Docker and the pinned native engine image. On first use, it builds and numerically proves the small native calibration overlay on the bulk volume. It supplies the Python environment, mounts raw inputs read-only, freezes the execution source into a content-addressed snapshot, and places generated data on the bulk output volume. It never imports an experimental reconstruction or saved frame list.
+The launcher requires Docker and the pinned native engine image. On first use, it builds and numerically proves the small native calibration overlay on the bulk volume. A separately hashed LP64 BLAS bridge forwards three factorization kernels to the image's pinned SciPy OpenBLAS library; kernel, SuiteSparse and paired native numerical proofs gate activation. It supplies the Python environment, mounts raw inputs read-only, freezes the execution source into a content-addressed snapshot, and places generated data on the bulk output volume. It never imports an experimental reconstruction or saved frame list.
 
 ```bash
 ./scripts/run-region.sh --mission docs/profiles/eitan-region-v1.json \
@@ -10,6 +10,8 @@ The launcher requires Docker and the pinned native engine image. On first use, i
 ```
 
 A run directory must be new. To continue an interrupted run, repeat the same command with `--resume`. Input content hashes, effective mission, execution source and proven native runtime must match. A failed stage can retry; completed stages are reused only after checking their declared output files and hashes.
+
+When an adapter correction requires a new run identity, `--match-cache-run /path/to/prior-attempt` can validate and reuse only raw feature and verified-match artifacts. The new run recomputes selection and checks exact image bytes, camera, extractor, matching configuration and pair graph before importing those artifacts. Their original producer provenance is retained; this is recorded cache reuse, not a claim that descriptors were computed again. Tracks, poses, calibration and geometry are rebuilt. A mismatch fails explicitly.
 
 ```bash
 ./scripts/run-region.sh status \

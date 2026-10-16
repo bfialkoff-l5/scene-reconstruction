@@ -42,6 +42,8 @@ def prove(output):
         for j,c in enumerate(centers):
             uv=true.project(x-c);tm.add_observation(str(j),str(i),pymap.Observation(float(uv[0]),float(uv[1]),1/1920.,100,100,100,i))
     rec=io.reconstruction_from_json(data)
+    for name in tm.get_shot_ids():
+        for tid,obs in tm.get_shot_observations(name).items():rec.add_observation(name,tid,obs)
     report=global_bundle(rec,tm,true,[],threads=2,iterations=60)
     error=float(np.linalg.norm(rec.shots['3'].pose.get_origin()-centers[3]))
     assert error<.03,error

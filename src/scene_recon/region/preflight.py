@@ -68,6 +68,7 @@ def check_resources(run, mission):
 
 
 def native_provenance():
+    from .native_blas import provenance as blas_provenance
     path = Path(os.environ['REGION_NATIVE_MANIFEST'])
     native = json.loads(path.read_text())
     if native.get('proof_passed') is not True:
@@ -77,6 +78,7 @@ def native_provenance():
     return {'image_digest': os.environ['REGION_IMAGE_DIGEST'],
             'source_digest': os.environ['REGION_SOURCE_DIGEST'],
             'native_manifest': native, 'native_manifest_sha256': sha256(path),
+            'solver_blas': blas_provenance(),
             'python': sys.version,
             'packages': {name: importlib.metadata.version(name) for name in ['numpy', 'scipy', 'opencv-python-headless']
                          if _installed(name)}}

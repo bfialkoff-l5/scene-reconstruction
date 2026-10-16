@@ -32,7 +32,7 @@ def growth_decision(before, after, checkpoint, mission):
                        'supported_coverage_loss' if loss > max_loss else 'measured_gain_saturation')}
 
 
-def execute(mission_path, run, *, resume=False, smoke=False, stop_after=None):
+def execute(mission_path, run, *, resume=False, smoke=False, stop_after=None, match_cache_run=None):
     from .selection import prepare_selection
     from .sfm import run_sparse, run_growth, final_refit
     from .products import probe, finalize
@@ -42,6 +42,14 @@ def execute(mission_path, run, *, resume=False, smoke=False, stop_after=None):
     raw = inventory(mission)
     provenance = native_provenance()
     provenance['raw_inventory'] = raw
+    if match_cache_run is not None:
+        from .schema import fingerprint
+        donor = Path(match_cache_run).resolve()
+        donor_identity = json.loads((donor / 'mission.json').read_text())
+        provenance['matching_cache_request'] = {
+            'donor_run': str(donor), 'donor_mission_sha256': fingerprint(donor_identity),
+            'scope': 'raw feature and verified match artifacts only; no imported geometry',
+        }
     state = RunState(run, mission, provenance, resume=resume)
     handler = logging.FileHandler(run / 'pipeline.log')
     handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
@@ -58,7 +66,8 @@ def execute(mission_path, run, *, resume=False, smoke=False, stop_after=None):
         if stop_after == 'selection':
             return _paused(run, 'selection')
         checkpoint = state.stage('sparse-initial', {'selection': selection},
-                                 lambda: run_sparse(run, rows, mission, 'initial'))
+                                 lambda: run_sparse(run, rows, mission, 'initial',
+                                                    matching_cache_run=match_cache_run))
         if stop_after == 'sparse':
             return _paused(run, 'sparse')
         assessment = state.stage('probe-initial', {'checkpoint': checkpoint},

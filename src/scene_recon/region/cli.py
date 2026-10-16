@@ -12,6 +12,8 @@ def main():
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--smoke', action='store_true')
     parser.add_argument('--detach', action='store_true')
+    parser.add_argument('--match-cache-run', type=Path,
+                        help='Validate and reuse raw features/matches from a prior attempt; geometry is rebuilt')
     parser.add_argument('--stop-after', choices=['preflight', 'selection', 'sparse', 'probe', 'refinement'])
     args = parser.parse_args()
     if args.command == 'status':
@@ -24,10 +26,11 @@ def main():
         from .runtime import launch
         root = Path(__file__).resolve().parents[3]
         launch(root, args.mission, args.run, resume=args.resume, smoke=args.smoke,
-               stop_after=args.stop_after, detach=args.detach)
+               stop_after=args.stop_after, detach=args.detach, match_cache_run=args.match_cache_run)
     else:
         from .runner import execute
-        execute(args.mission, args.run, resume=args.resume, smoke=args.smoke, stop_after=args.stop_after)
+        execute(args.mission, args.run, resume=args.resume, smoke=args.smoke, stop_after=args.stop_after,
+                match_cache_run=args.match_cache_run)
 
 
 if __name__ == '__main__':

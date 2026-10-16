@@ -14,7 +14,7 @@ from opensfm import dataset,geo,io,matching,pymap,pygeometry,reconstruction,trac
 from opensfm.actions import detect_features,create_tracks
 from opensfm.align import apply_similarity
 from .schema import atomic_json,fingerprint
-from .native_ba import observation_partition,global_bundle,evaluate,camera_valid,parameters,fixed_tiles,screen_tile_regressions
+from .native_ba import observation_partition,global_bundle,evaluate,camera_valid,parameters,fixed_tiles,screen_tile_regressions,active_tracks,filter_rejected,extend_native_rejections
 from .georeference import metric_alignment,georeference_sanity,_rotation_mean,_targets,enu_to_grid_rotation
 
 logger=logging.getLogger(__name__)
@@ -24,7 +24,9 @@ CAMERA_ID='region-shared-brown'
 def _flat(rec):
     obj=io.reconstruction_to_json(rec)
     for key in ('rig_instances','rig_cameras','biases'):obj.pop(key,None)
-    return io.reconstruction_from_json(obj)
+    result=io.reconstruction_from_json(obj)
+    result._region_active_tracks=active_tracks(rec)
+    return result
 
 
 def _camera(row):
@@ -122,7 +124,8 @@ def _match_tracks(data,pairs,extractor):
     pending=[(a,b) for a,b in pairs if (a,b) not in cached and (b,a) not in cached]
     found=matching.match_images_with_pairs(data,{},exifs,pending) if pending else {}
     for key,value in found.items():cached[key]=value
-    matching.save_matches(data,data.images(),cached);matching.clear_cache()
+    if pending:matching.save_matches(data,data.images(),cached)
+    matching.clear_cache()
     create_tracks.run_dataset(data)
     full=data.load_tracks_manager();data.save_tracks_manager(full,'tracks-all.csv')
     fit,split=_fit_tracks(full,extractor);data.save_tracks_manager(fit)
@@ -175,6 +178,7 @@ def _clone(rec):return _flat(rec)
 
 
 def _calibrate(data,rec,full,fit,extractor,seed,rows,mission,world,path):
+    active_tracks(rec,capture_native=True)
     rec=_flat(rec)
     transform=_native_to_export(data.load_reference(),world,rec)
     priors=_priors(rows,data,world,transform,mission)
@@ -218,6 +222,7 @@ def _calibrate(data,rec,full,fit,extractor,seed,rows,mission,world,path):
 
 
 def _save_checkpoint(run,path,data,rec,full,fit,extractor,rows,mission,world,split,report,stages):
+    edge_state=_save_edge_state(path,data,rec,_load_rejected(path/'rejected-edges.tsv'),extractor)
     data.save_reconstruction([rec],minify=True)
     transform=_native_to_export(data.load_reference(),world,rec)
     exported=_clone(rec);apply_similarity(exported,transform['scale'],np.asarray(transform['rotation']),np.asarray(transform['translation']))
@@ -250,20 +255,27 @@ def _save_checkpoint(run,path,data,rec,full,fit,extractor,rows,mission,world,spl
     # Full tracks retain held observations for conditional evaluation, while fitting
     # always consumes dataset/tracks.csv. Products use all matched tracks for views.
     result={'checkpoint_dir':str(path),'dataset_path':str(data.data_path),'reconstruction_path':str(path/'reconstruction.json'),
-        'tracks_path':str(Path(data.data_path)/'tracks-all.csv'),'fit_tracks_path':str(Path(data.data_path)/'tracks.csv'),
+        'tracks_path':str(Path(data.data_path)/'tracks-all.csv'),'fit_tracks_path':str(Path(data.data_path)/'tracks.csv'),'active_tracks_path':edge_state['active_tracks_path'],'observation_graph':edge_state,
         'world_frame':world,'metrics':metrics,'all_rows':rows,'accepted_rows':accepted,'rejected_rows':rejected}
     result['required_outputs']=[str(path/'reconstruction.json'),str(path/'world.json'),str(path/'metrics.json'),str(path/'georeference-sanity.json'),str(Path(data.data_path)/'reconstruction.json'),result['tracks_path'],result['fit_tracks_path']]
-    for extra in (path/'calibration-stages.json',tile_path):
+    for extra in (path/'calibration-stages.json',tile_path,Path(edge_state['active_tracks_path']),Path(edge_state['rejected_edges_path']),path/'observation-graph.json'):
         if extra.exists():result['required_outputs'].append(str(extra))
+    cache_import=Path(data.data_path)/'matching-cache-import.json'
+    if cache_import.exists():
+        cache_provenance=json.loads(cache_import.read_text())
+        result['matching_cache']=cache_provenance
+        result['required_outputs'].extend(cache_provenance.get('required_outputs',[str(cache_import)]))
     atomic_json(path/'checkpoint.json',result)
     return result
 
 
-def run_sparse(run:Path,rows:list,mission:dict,checkpoint:str='initial')->dict:
+def run_sparse(run:Path,rows:list,mission:dict,checkpoint:str='initial',matching_cache_run=None)->dict:
     run=Path(run);path=run/'sparse'/checkpoint;path.mkdir(parents=True,exist_ok=True)
     if (path/'checkpoint.json').exists():return json.loads((path/'checkpoint.json').read_text())
     world=_world(run,rows,mission);data,seed,extractor=_prepare(path/'dataset',rows,mission,world)
     pairs=_pairs(json.loads((run/'pairs.json').read_text()))
+    from .cache import reuse_raw_matches
+    cache=reuse_raw_matches(run,data,rows,pairs,donor_run=matching_cache_run)
     full,fit,split=_match_tracks(data,pairs,extractor)
     logging.basicConfig(level=logging.INFO)
     report,recs=_cold_native(data,fit,rows,mission,world,path)
@@ -275,6 +287,9 @@ def run_sparse(run:Path,rows:list,mission:dict,checkpoint:str='initial')->dict:
     atomic_json(path/'metric-alignment.json',report['metric_alignment'])
     if not report['metric_alignment']['valid']:raise RuntimeError('Metric alignment rejected native scene: '+','.join(report['metric_alignment']['reasons']))
     # Disconnected components are explicitly reported, never silently merged by GPS.
+    native_graph=active_tracks(rec,capture_native=True)
+    rejected=extend_native_rejections(rec,fit,{})
+    _save_edge_state(path,data,rec,rejected,extractor)
     rec,stages=_calibrate(data,rec,full,fit,extractor,seed,rows,mission,world,path)
     return _save_checkpoint(run,path,data,rec,full,fit,extractor,rows,mission,world,split,report,stages)
 
@@ -287,6 +302,8 @@ def run_growth(run,checkpoint,oldrows,batch,mission,round_index):
     rows=list(byname.values());world=checkpoint['world_frame']
     olddata=dataset.DataSet(checkpoint['dataset_path']);oldrec=olddata.load_reconstruction()[0]
     oldfull=olddata.load_tracks_manager('tracks-all.csv')
+    oldactive=_load_active(checkpoint,olddata)
+    rejected=_load_rejected(Path(checkpoint['observation_graph']['rejected_edges_path']))
     data,seed,extractor=_prepare(path/'dataset',rows,mission,world,previous=olddata.data_path)
     # New-pair geometric verification uses the accepted camera; immutable raw
     # lab calibration remains `seed` for bounds and BA priors. Feature IDs do not change.
@@ -294,6 +311,7 @@ def run_growth(run,checkpoint,oldrows,batch,mission,round_index):
     atomic_json(path/'matching-camera.json',{'model':io.camera_to_json(oldrec.cameras[CAMERA_ID]),
         'source_checkpoint':checkpoint['checkpoint_dir'],'cached_previous_matches_retained':True})
     pairs=_pairs(batch['pairs']);full,fit,split=_match_tracks(data,pairs,extractor)
+    fit=filter_rejected(fit,rejected);data.save_tracks_manager(fit)
     # Stable observation keys map changing native track IDs after graph growth.
     lookup={}
     for tid in fit.get_track_ids():
@@ -305,7 +323,7 @@ def run_growth(run,checkpoint,oldrows,batch,mission,round_index):
     proposed={};collisions={};ambiguous=0;old_point_targets=set()
     for oldid,point in oldrec.points.items():
         votes={}
-        for name,obs in oldfull.get_track_observations(oldid).items():
+        for name,obs in oldactive.get_track_observations(oldid).items():
             tid=lookup.get((name,obs.id))
             if tid is not None:votes[tid]=votes.get(tid,0)+1
         old_point_targets.update(votes)
@@ -321,18 +339,21 @@ def run_growth(run,checkpoint,oldrows,batch,mission,round_index):
         if collisions[tid]!=1:continue
         point=oldrec.points[oldid];retained+=1
         new=rec.create_point(tid,point.coordinates);new.color=point.color
-        for name in fit.get_track_observations(tid):
-            if name in rec.shots:reconstruction.add_observation_to_reconstruction(fit,rec,name,tid)
+        for name,oldobs in oldactive.get_track_observations(oldid).items():
+            if name in rec.shots and lookup.get((name,oldobs.id))==tid:
+                reconstruction.add_observation_to_reconstruction(fit,rec,name,tid)
     atomic_json(path/'track-remap.json',{'old_landmarks':len(oldrec.points),'retained_unique':retained,
         'ambiguous_old_splits':ambiguous,'merged_track_targets_quarantined':sum(n>1 for n in collisions.values()),
         'key':'shot_name+feature_id','minimum_observation_votes':2})
     reconstruction.triangulate_shot_features(fit,rec,set(rec.shots),data.config)
     rec,report=_grow_bounded(data,rec,full,fit,extractor,mission,max_accept=min(int(batch.get('max_accept',mission['refinement']['max_new_images_per_round'])),mission['refinement']['max_new_images_per_round']))
     report['components']=1
+    active_tracks(rec,capture_native=True);extend_native_rejections(rec,fit,rejected)
+    _save_edge_state(path,data,rec,rejected,extractor)
     rec,stages=_calibrate(data,rec,full,fit,extractor,seed,rows,mission,world,path)
     result=_save_checkpoint(run,path,data,rec,full,fit,extractor,rows,mission,world,split,report,stages)
     result['newly_registered_images']=sorted(set(rec.shots)-set(oldrec.shots))
-    result['metrics']['new_bridge_high_confidence_points']=_bridge_points(rec,fit,rows,old_point_targets,set(result['newly_registered_images']),mission)
+    result['metrics']['new_bridge_high_confidence_points']=_bridge_points(rec,active_tracks(rec),rows,old_point_targets,set(result['newly_registered_images']),mission)
     result['metrics']['bridge_point_definition']='Previously untriangulated track, >=3 registered FIT views including newly accepted temporal bridge, every FIT reprojection<=3px, positive depth, >=minimum triangulation angle. Excludes every mapped old-landmark track; sparse support only.'
     atomic_json(path/'metrics.json',result['metrics'])
     atomic_json(path/'checkpoint.json',result)
@@ -340,25 +361,45 @@ def run_growth(run,checkpoint,oldrows,batch,mission,round_index):
 
 
 def final_refit(run,checkpoint,rows,mission):
-    """Final all-observation fit after search stops; conditional audit remains frozen."""
+    """All partitions become eligible, with fixed native inlier handling."""
     run=Path(run);path=run/'sparse'/'final-all-observation';path.mkdir(parents=True,exist_ok=True)
     if (path/'checkpoint.json').exists():return json.loads((path/'checkpoint.json').read_text())
     old=dataset.DataSet(checkpoint['dataset_path']);world=checkpoint['world_frame']
     data,seed,extractor=_prepare(path/'dataset',rows,mission,world,previous=old.data_path)
-    full=old.load_tracks_manager('tracks-all.csv');data.save_tracks_manager(full);data.save_tracks_manager(full,'tracks-all.csv')
-    rec=_flat(old.load_reconstruction()[0])
-    # Preserve accepted camera; release all poses and geometry with minimal gauge.
-    reconstruction.triangulate_shot_features(full,rec,set(rec.shots),data.config)
+    full=old.load_tracks_manager('tracks-all.csv');data.save_tracks_manager(full,'tracks-all.csv')
+    rejected=_load_rejected(Path(checkpoint['observation_graph']['rejected_edges_path']))
+    rec=old.load_reconstruction()[0];_restore_active(rec,_load_active(checkpoint,old))
+    candidates=filter_rejected(full,rejected)
+    threshold=float(data.config['bundle_outlier_fixed_threshold'])*max(seed.width,seed.height)
+    admitted,held_rejected=_admit_final_observations(rec,candidates,extractor,threshold,rejected)
+    reconstruction.triangulate_shot_features(candidates,rec,set(rec.shots),data.config)
+    active_tracks(rec,capture_native=True)
+    removed_before=_prune_active(rec,threshold,rejected)
+    extend_native_rejections(rec,candidates,rejected)
     transform=_native_to_export(data.load_reference(),world,rec)
-    report=global_bundle(rec,full,seed,[],threads=mission['execution']['threads'],priors=_priors(rows,data,world,transform,mission))
+    report=global_bundle(rec,active_tracks(rec),seed,[],threads=mission['execution']['threads'],priors=_priors(rows,data,world,transform,mission))
+    removed_after=_prune_active(rec,threshold,rejected)
+    cleanup=None
+    if removed_after:
+        cleanup=global_bundle(rec,active_tracks(rec),seed,[],threads=mission['execution']['threads'],priors=_priors(rows,data,world,transform,mission))
+        _prune_active(rec,threshold,rejected)
     physical=camera_valid(next(iter(rec.cameras.values())),seed,mission)
     if not physical['valid']:raise RuntimeError('Final fixed-camera refit camera failed physical validation')
-    result=_save_checkpoint(run,path,data,rec,full,full,extractor,rows,mission,world,
+    report.update(final_held_observations_admitted=admitted,final_held_observations_rejected=held_rejected,
+        active_outliers_removed_before=removed_before,active_outliers_removed_after=removed_after,
+        cleanup_bundle=cleanup,outlier_threshold_raw_px=threshold)
+    _save_edge_state(path,data,rec,rejected,extractor)
+    data.save_tracks_manager(active_tracks(rec))
+    result=_save_checkpoint(run,path,data,rec,full,active_tracks(rec),extractor,rows,mission,world,
         {'final_all_observation_refit':True,'untouched_audit_claim':False},report,[])
+    fitted=evaluate(rec,active_tracks(rec),extractor)
+    raw_partitions=result['metrics']['partitions']
+    result['metrics'].update(fitted)
     result['metrics'].update({'all_observation_refit':True,'all_observation_refit_has_untouched_audit_claim':False,
         'pre_refit_conditional_validation_path':str(Path(checkpoint['checkpoint_dir'])/'metrics.json'),
         'pre_refit_screen_audit_qualification':checkpoint['metrics']['partitions'],
-        'post_refit_errors_are_fitted':True})
+        'post_refit_errors_are_fitted':True,'putative_candidate_partitions_not_all_fitted':raw_partitions,
+        'claim':'Final robust training uses accepted FIT and geometrically valid SCREEN/AUD observations; active-graph errors are fitted and have no untouched-audit claim.'})
     atomic_json(path/'metrics.json',result['metrics']);atomic_json(path/'checkpoint.json',result)
     return result
 
@@ -563,3 +604,117 @@ def _cold_native(data,fit,rows,mission,world,path):
     return {'num_candidate_image_pairs':len(pairs),'seed_attempts':len(attempts),'grown_candidates':grown,
         'accepted_components':len(recs),'not_reconstructed_images':sorted(remaining),
         'bootstrap_attempt_budget':max_bootstrap,'grown_candidate_budget':max_grown},sorted(recs,key=lambda r:-len(r.shots))
+
+
+def _load_rejected(path):
+    result={};path=Path(path)
+    if not path.exists():return result
+    with path.open() as stream:
+        for line in stream:
+            if line.startswith('#'):continue
+            name,fid=line.rstrip('\n').split('\t')
+            result.setdefault(name,set()).add(int(fid))
+    return result
+
+
+def _save_edge_state(path,data,rec,rejected,extractor):
+    """Persist the exact accepted graph independently of lossy JSON exports."""
+    path=Path(path);graph=active_tracks(rec)
+    active_path=Path(data.data_path)/'tracks-active.csv'
+    data.save_tracks_manager(graph,'tracks-active.csv')
+    ledger=path/'rejected-edges.tsv'
+    with ledger.open('w') as stream:
+        stream.write('# stable shot_name\tfeature_id; cumulative native-inactive or refit-outlier edges\n')
+        for name in sorted(rejected):
+            for fid in sorted(rejected[name]):stream.write(f'{name}\t{fid}\n')
+    edges=0
+    for name in graph.get_shot_ids():
+        obs=graph.get_shot_observations(name);edges+=len(obs)
+        if any(int(o.id) in rejected.get(name,set()) for o in obs.values()):
+            raise ValueError('Rejected observation entered accepted graph')
+    evidence={'schema':'native-observation-graph-v1','active_tracks_path':str(active_path),
+        'active_tracks_sha256':_file_sha(active_path),
+        'active_observations':edges,'active_landmarks':graph.num_tracks(),
+        'rejected_edges_path':str(ledger),'rejected_edges_sha256':_file_sha(ledger),
+        'rejected_observations':sum(map(len,rejected.values())),'stable_rejection_key':'shot_name|feature_id|extractor_hash',
+        'extractor_hash':extractor,'source':'native reconstruction.map active observations preserved before JSON flattening',
+        'candidate_graph_preserved_separately':True}
+    atomic_json(path/'observation-graph.json',evidence)
+    return evidence
+
+
+def _load_active(checkpoint,data):
+    evidence=checkpoint.get('observation_graph')
+    if not evidence:raise ValueError('Checkpoint lacks native active observation graph; refusing to infer it from all candidate tracks')
+    for key,hashkey in [('active_tracks_path','active_tracks_sha256'),('rejected_edges_path','rejected_edges_sha256')]:
+        if _file_sha(Path(evidence[key]))!=evidence[hashkey]:raise ValueError('Observation graph provenance mismatch')
+    return data.load_tracks_manager(Path(evidence['active_tracks_path']).name)
+
+
+def _restore_active(rec,graph):
+    for name in graph.get_shot_ids():
+        if name not in rec.shots:continue
+        for tid in graph.get_shot_observations(name):
+            if tid in rec.points:reconstruction.add_observation_to_reconstruction(graph,rec,name,tid)
+    active_tracks(rec,capture_native=True)
+    return rec
+
+
+def _prune_active(rec,threshold_raw_px,rejected):
+    """Existing native fixed-threshold policy, applied only to active links."""
+    from opensfm import pymap
+    source=active_tracks(rec);kept=pymap.TracksManager();bytrack={};removed=0
+    for name in source.get_shot_ids():
+        if name not in rec.shots:continue
+        shot=rec.shots[name];obs=source.get_shot_observations(name)
+        ids=[tid for tid in obs if tid in rec.points]
+        if not ids:continue
+        X=np.asarray([rec.points[tid].coordinates for tid in ids]);uv=np.asarray([obs[tid].point for tid in ids])
+        errors=np.linalg.norm(shot.project_many(X)-uv,axis=1)*max(shot.camera.width,shot.camera.height)
+        positive=shot.pose.transform_many(X)[:,2]>0
+        for tid,error,front in zip(ids,errors,positive):
+            if front and np.isfinite(error) and error<=threshold_raw_px:
+                kept.add_observation(name,tid,obs[tid]);bytrack[tid]=bytrack.get(tid,0)+1
+            else:rejected.setdefault(name,set()).add(int(obs[tid].id));removed+=1
+    # Avoid introducing unobserved/free singleton landmarks into Schur elimination.
+    for tid in list(rec.points):
+        if bytrack.get(tid,0)<2:rec.remove_point(tid)
+    cleaned=pymap.TracksManager()
+    for name in kept.get_shot_ids():
+        for tid,obs in kept.get_shot_observations(name).items():
+            if tid in rec.points:cleaned.add_observation(name,tid,obs)
+    rec._region_active_tracks=cleaned
+    return removed
+
+
+def _admit_final_observations(rec,candidates,extractor,threshold,rejected):
+    """Admit held observations with the existing native fixed threshold only.
+
+    Native-rejected FIT feature IDs remain permanently excluded, even if their
+    residual happens to look smaller after geometry changes.
+    """
+    graph=active_tracks(rec);admitted=0;outliers=0
+    for name in rec.shots:
+        shot=rec.shots[name];known=graph.get_shot_observations(name)
+        obs=candidates.get_shot_observations(name)
+        ids=[tid for tid in obs if tid in rec.points and tid not in known]
+        if not ids:continue
+        X=np.asarray([rec.points[tid].coordinates for tid in ids]);uv=np.asarray([obs[tid].point for tid in ids])
+        errors=np.linalg.norm(shot.project_many(X)-uv,axis=1)*max(shot.camera.width,shot.camera.height)
+        positive=shot.pose.transform_many(X)[:,2]>0
+        for tid,error,front in zip(ids,errors,positive):
+            o=obs[tid];part=observation_partition(name,o.id,extractor)
+            if part=='fit' or int(o.id) in rejected.get(name,set()):
+                rejected.setdefault(name,set()).add(int(o.id));continue
+            if front and np.isfinite(error) and error<=threshold:
+                reconstruction.add_observation_to_reconstruction(candidates,rec,name,tid);admitted+=1
+            else:rejected.setdefault(name,set()).add(int(o.id));outliers+=1
+    active_tracks(rec,capture_native=True)
+    return admitted,outliers
+
+
+def _file_sha(path):
+    digest=hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda:stream.read(1<<20),b''):digest.update(block)
+    return digest.hexdigest()
