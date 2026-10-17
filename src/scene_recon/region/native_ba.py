@@ -106,7 +106,7 @@ def summary(values):
             'inliers_5px':int(np.count_nonzero(a<5))}
 
 
-def global_bundle(rec, tracks, seed, active_names, threads=16, priors=None, iterations=60):
+def global_bundle(rec, tracks, seed, active_names, threads=16, priors=None, iterations=60, gauge_origin=None):
     """Optimize a whole connected reconstruction via native Ceres sparse Schur."""
     graph=active_tracks(rec)
     if graph.num_tracks()==0:raise ValueError('Global BA requires an explicit native accepted observation graph; reconstruction JSON alone is insufficient')
@@ -134,7 +134,9 @@ def global_bundle(rec, tracks, seed, active_names, threads=16, priors=None, iter
         for tid,obs in graph.get_shot_observations(name).items():
             if tid in rec.points:
                 ba.add_point_projection_observation(name,tid,obs.point,1./max(rec.shots[name].camera.width,rec.shots[name].camera.height));nobs+=1
-    origin=names[0]
+    if gauge_origin is not None and gauge_origin not in rec.shots:
+        raise ValueError('Requested gauge origin is not a reconstructed shot')
+    origin=gauge_origin if gauge_origin is not None else names[0]
     if len(names)>1:
         center=rec.shots[origin].pose.get_origin()
         scale=max(names[1:],key=lambda n:np.linalg.norm(rec.shots[n].pose.get_origin()-center))
