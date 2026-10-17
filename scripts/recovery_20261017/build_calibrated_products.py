@@ -53,6 +53,13 @@ def main():
         summary=json.loads((root/'support-summary.json').read_text())
     p.write_support_layers(deliver,arrays,grid)
     if not (deliver/'cloud.laz').exists():p.export_laz(root,manifest,deliver/'cloud.laz')
+    # Independent terrain diagnostic only, after camera selection; no fitting.
+    with (root/'terrain-diagnostic.log').open('w') as log:
+        diagnostic=subprocess.run([sys.executable,str(TOOLS/'compare_terrain.py'),
+            '--baseline','/opt/dlami/nvme/eitan_recon/region-runs/eitan-cold-v2-20261016/sparse/final-all-observation/reconstruction.json',
+            '--candidate',checkpoint['reconstruction_path'],'--aoi',str(RUN/'aoi.json'),
+            '--world',str(RUN/'world.json'),'--out',str(deliver/'terrain-diagnostic.json')],stdout=log,stderr=subprocess.STDOUT)
+    p.dump(root/'terrain-diagnostic-status.json',{'returncode':diagnostic.returncode,'used_for_calibration_or_selection':False})
     from scipy.spatial.transform import Rotation
     nvm=[]
     for row in manifest['images']:
