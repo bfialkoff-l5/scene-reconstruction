@@ -2,7 +2,8 @@
 
 Start with [the supported main workflow](docs/MAIN_WORKFLOW.md) for fresh-machine
 setup, one/N-flight reconstruction, optional real-versus-rendered video, and
-verified durable checkpoints.
+verified durable checkpoints. The [main consolidation receipt](docs/MAIN_CONSOLIDATION_20261018.md)
+records validation and the preserved release.
 
 The accepted recipe is now available through the normal regional runner using
 `docs/profiles/eitan-odm-v1.json` (one or N flights). See

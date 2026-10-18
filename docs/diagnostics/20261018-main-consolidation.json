@@ -1,0 +1,64 @@
+{
+  "code_commit": "b7b019496bd05b78af0679476fb45bf6e2586489",
+  "main_worktree": "/home/ubuntu/scene-reconstruction-worktrees/regional-selection",
+  "recipe": "region-odm-v1",
+  "scan_constraints_applied": false,
+  "persistent_checkpoint": {
+    "path": "/home/ubuntu/eitan-results/20261018-main-e2e-v1",
+    "files": 53,
+    "total_bytes": 6125078841,
+    "complete": true,
+    "manifest_sha256": "7cbda589ff9b76fbd3369d50b923a69c610a2522891e656de3e5a411969844a6",
+    "reserve_gib_used": 32,
+    "not_an_execution_resume_directory": true
+  },
+  "renderer": {
+    "path": "/opt/dlami/nvme/eitan_recon/flight-render-main-20261018-v5",
+    "source": "b24655f7842b2589aa7e3b871bac0541b5bb58b86d3d6375f8a92d2946692e87",
+    "image": "sha256:055ac714c43f5a35df1ce899a9996331d8267ded212651594ff3660d063e72a3",
+    "video_fully_decoded": true,
+    "idempotent_reuse_verified": true,
+    "projection_check": {
+      "native_observations": 1239,
+      "median_reprojection_px": 0.9727979317733337,
+      "p90_reprojection_px": 2.495723675279556,
+      "convention": "Raw Brown bearings converted to the native rectified camera; original tracks remain raw"
+    }
+  },
+  "cold_selection": {
+    "run": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-main-consolidation-smoke-20261018-v2",
+    "status": "checkpoint",
+    "stage": "selection",
+    "selected_images": 23,
+    "container_exit_code": 0,
+    "experimental_runtime_site": false,
+    "completed_stage_resume_verified": true
+  },
+  "regional_product_tests": {
+    "passed": 67,
+    "failed": 0
+  },
+  "full_suite": {
+    "status": "passed",
+    "passed": 341,
+    "skipped": 22,
+    "failed": 0,
+    "warnings": 14,
+    "elapsed_seconds": 920.22,
+    "command": "./scripts/test-region.sh --all",
+    "source_digest": "b24655f7842b2589aa7e3b871bac0541b5bb58b86d3d6375f8a92d2946692e87",
+    "skip_scope": "Optional native calibration capabilities and environment-dependent checks",
+    "log_sha256": "0b1b991edcbdd6d39dd77e4621a69e3ce2a7dfe4bace9ad5282e1e55d296d89e"
+  },
+  "maintained_native_adapter": "odm_native.py; four source-hash-guarded OpenMVS depth flags; native engine archive separately preserved in accepted baseline",
+  "scan_reference_exact_registered_frames": 94,
+  "products_checkpoint_packaging_commit": "c065bd17bcf9c1ec126928576d26c3e26d434128",
+  "legacy_calibration_fix": {
+    "version": "3.0.1",
+    "reason": "Enforce max_total_pairs across all expansion rounds; old code evaluated 165 against a 120-pair cap",
+    "targeted_tests_passed": 2,
+    "used_by_accepted_odm_recipe": false
+  },
+  "final_release_checkpoint": "/home/ubuntu/eitan-results/20261018-main-release-v1",
+  "release_tag": "eitan-region-odm-v1-20261018"
+}

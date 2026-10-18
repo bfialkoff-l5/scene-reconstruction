@@ -133,3 +133,12 @@ old-fast area is present in the new saved pre-crop raster, so the coverage loss
 can be addressed at export without another reconstruction. Do not promote the
 new fast export over the preferred accepted map merely from camera agreement.
 See [the full measured comparison](BASELINE_COMPARISON_20261018.md).
+
+## Main release consolidation
+
+The supported renderer, reproducible test environment and durable product/camera
+checkpoint command are now part of the repository. The accepted path no longer
+uses the experiment runtime package site. Full-suite validation: 341 passed,
+22 skipped, zero failures; fresh input selection/resume and preview/reuse passed
+under the final implementation source. See [release receipt](MAIN_CONSOLIDATION_20261018.md)
+and [supported commands/recovery](MAIN_WORKFLOW.md). SCAN remains unapplied.

@@ -56,7 +56,7 @@ runtime reproduction is required.
 ```bash
 ./scripts/render-region.sh \
   --run /opt/dlami/nvme/eitan_recon/region-runs/eitan-integrated-five-20261018-v1 \
-  --output /opt/dlami/nvme/eitan_recon/flight-render-main-20261018-v4 \
+  --output /opt/dlami/nvme/eitan_recon/flight-render-main-20261018-v5 \
   --flight 0091_20260122_eitan_4 --frame 6890 \
   --start 109 --duration 12 --fps 30
 ```
@@ -81,8 +81,8 @@ separate from the reconstruction run, which remains unchanged.
 ```bash
 python3 scripts/preserve-region.py \
   --run /opt/dlami/nvme/eitan_recon/region-runs/eitan-integrated-five-20261018-v1 \
-  --preview /opt/dlami/nvme/eitan_recon/flight-render-main-20261018-v4 \
-  --destination /home/ubuntu/eitan-results/20261018-main-e2e-v1 \
+  --preview /opt/dlami/nvme/eitan_recon/flight-render-main-20261018-v5 \
+  --destination /home/ubuntu/eitan-results/MY_NEW_CHECKPOINT \
   --include-render-image
 ```
 
@@ -92,6 +92,16 @@ pre-crop fast ortho and a source archive. The optional compressed render image
 is verified by hashing its OCI blobs. Existing checkpoints are reverified, never
 overwritten. Copies preserve a 35 GiB free-disk reserve by default. Native engine
 and full accepted baseline remain in the separate accepted checkpoint.
+
+To restore the optional render image on a fresh server (Docker accepts the
+compressed archive), load it and restore its deterministic build tag:
+
+```bash
+docker load -i /home/ubuntu/eitan-results/20261018-main-e2e-v1/renderer-image.tar.gz
+EITAN_RENDER_IMAGE=$(python3 -c 'import json; print(json.load(open("/home/ubuntu/eitan-results/20261018-main-e2e-v1/preview-evidence.json"))["inputs"]["renderer_image"])')
+EITAN_RENDER_BUILD=$(docker image inspect --format '{{index .Config.Labels "scene_recon.render_build"}}' "$EITAN_RENDER_IMAGE")
+docker tag "$EITAN_RENDER_IMAGE" "scene-recon-render:${EITAN_RENDER_BUILD:0:24}"
+```
 
 This is a durable product/camera checkpoint, not a full directory for resuming
 execution: selected PNGs, features and depth caches are regenerable and omitted;
