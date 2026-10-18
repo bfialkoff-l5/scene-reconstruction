@@ -86,6 +86,32 @@ Use the remaining actual SCAN frames only if additional spatial coverage is
 needed; localize them into the accepted geometry rather than assigning their
 constraints to nearby captures.
 
+## Support in the existing weak-area windows
+
+A second read-only pass counted canonical reference-provider `CSV_SEED` final
+inlier flags whose lifted XY lies inside the five historical 20 m diagnostic
+windows. Each saved pose was checked against the canonical selected solution.
+No camera, match, depth map or reconstruction was changed. Evidence and script:
+[regional counts](diagnostics/20261018-scan-region-support.json),
+[read-only inventory script](../audits/odm-integrated-20261018/scan_region_inventory.py).
+
+| Historical window | Saved match observations inside window | Distinct flight/frame captures |
+|---|---:|---:|
+| 1 | 533 | 77 |
+| 2 | 372 | 83 |
+| 3 | 1,826 | 172 |
+| 4 | 734 | 116 |
+| 5 | 564 | 109 |
+
+These counts include actual SCAN frames beyond the 94 exact registered overlaps;
+using those additional frames would require proper localization. Observations
+are correlated and may repeat the same map features. Per-flight median reported
+3D lifting uncertainties in these windows are roughly 1.1–3.1 m. This establishes
+available local evidence, not sub-metre accuracy or a promised visual gain.
+The existing imagery is now strong enough that blindly imposing metre-level
+map points could make its local geometry worse. Start by measuring agreement on
+the exact overlapping frames and preserve stable areas as regression controls.
+
 ## Recommended order
 
 1. **Control audit, without changing the recon.** Obtain per-attempt metadata,
