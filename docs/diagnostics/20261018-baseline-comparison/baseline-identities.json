@@ -1,0 +1,16 @@
+{
+  "baseline_fast": {
+    "path": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018/odm_input/odm_orthophoto/odm_orthophoto.tif",
+    "bytes": 399668622,
+    "md5": "9f6de55be15a2046fef3e4735d5d22d5"
+  },
+  "baseline_dense": {
+    "path": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-dense-20261018/deliverables/ortho.tif",
+    "bytes": 545217622,
+    "md5": "301576b2f261de4aca168bae1fee2f12"
+  },
+  "cross_product": {
+    "old_fast_outline_retained_by_new_dense": 0.9988771951657611,
+    "metric": "native outline polygon area, not verified image support"
+  }
+}

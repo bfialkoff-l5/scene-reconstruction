@@ -1,0 +1,291 @@
+{
+  "method": "All LAZ points streamed into identical global 4m cells, exact per-cell mean/count/stdev; no interpolation, no fitted alignment. Compare cells with >=100 points in both.",
+  "grid_origin": [
+    663836,
+    3492024
+  ],
+  "width": 306,
+  "height": 317,
+  "groups": {
+    "all": {
+      "cells": 37899,
+      "signed_delta_m": {
+        "p10": -0.5483825683593749,
+        "median": 0.098419189453125,
+        "p90": 0.4662811279296879,
+        "p95": 0.6329971313476562,
+        "max": 4.2993011474609375
+      },
+      "absolute_delta_m": {
+        "p10": 0.03643798828125,
+        "median": 0.195343017578125,
+        "p90": 0.7259216308593757,
+        "p95": 0.8942245483398436,
+        "max": 6.0673675537109375
+      },
+      "fraction_abs_below_05m": 0.8019472809308953,
+      "fraction_abs_below_1m": 0.9712393466846091
+    },
+    "smooth_in_old": {
+      "cells": 10869,
+      "signed_delta_m": {
+        "p10": -0.7738433837890625,
+        "median": 0.08575439453125,
+        "p90": 0.40101928710937507,
+        "p95": 0.5784729003906252,
+        "max": 3.0433502197265625
+      },
+      "absolute_delta_m": {
+        "p10": 0.036245727539062494,
+        "median": 0.2097625732421875,
+        "p90": 0.8314300537109377,
+        "p95": 0.9361419677734377,
+        "max": 3.0433502197265625
+      },
+      "fraction_abs_below_05m": 0.7689759867513111,
+      "fraction_abs_below_1m": 0.9719385408041218
+    },
+    "rough_in_old": {
+      "cells": 27030,
+      "signed_delta_m": {
+        "p10": -0.45995178222656247,
+        "median": 0.10315704345703125,
+        "p90": 0.4862136840820314,
+        "p95": 0.6490440368652344,
+        "max": 4.2993011474609375
+      },
+      "absolute_delta_m": {
+        "p10": 0.036541748046875,
+        "median": 0.19033050537109375,
+        "p90": 0.6714706420898446,
+        "p95": 0.8491851806640622,
+        "max": 6.0673675537109375
+      },
+      "fraction_abs_below_05m": 0.8152053274139844,
+      "fraction_abs_below_1m": 0.9709581945985941
+    }
+  },
+  "worst_cells": [
+    {
+      "center_utm": [
+        664978.0,
+        3492634.0
+      ],
+      "delta_mean_z_m": -6.0673675537109375,
+      "old_std_z_m": 3.223567008972168,
+      "new_std_z_m": 2.5477705001831055,
+      "old_count": 219,
+      "new_count": 168
+    },
+    {
+      "center_utm": [
+        664450.0,
+        3492350.0
+      ],
+      "delta_mean_z_m": -5.898681640625,
+      "old_std_z_m": 4.386993408203125,
+      "new_std_z_m": 3.0046703815460205,
+      "old_count": 1071,
+      "new_count": 303
+    },
+    {
+      "center_utm": [
+        664442.0,
+        3492350.0
+      ],
+      "delta_mean_z_m": -5.6815338134765625,
+      "old_std_z_m": 4.951847553253174,
+      "new_std_z_m": 8.267304420471191,
+      "old_count": 389,
+      "new_count": 762
+    },
+    {
+      "center_utm": [
+        664966.0,
+        3492654.0
+      ],
+      "delta_mean_z_m": -5.1474456787109375,
+      "old_std_z_m": 4.2077131271362305,
+      "new_std_z_m": 0.3299056887626648,
+      "old_count": 408,
+      "new_count": 143
+    },
+    {
+      "center_utm": [
+        664970.0,
+        3492670.0
+      ],
+      "delta_mean_z_m": -4.465667724609375,
+      "old_std_z_m": 4.066886901855469,
+      "new_std_z_m": 0.3026314973831177,
+      "old_count": 323,
+      "new_count": 129
+    },
+    {
+      "center_utm": [
+        664610.0,
+        3492830.0
+      ],
+      "delta_mean_z_m": 4.2993011474609375,
+      "old_std_z_m": 2.2185099124908447,
+      "new_std_z_m": 4.532883167266846,
+      "old_count": 444,
+      "new_count": 1202
+    },
+    {
+      "center_utm": [
+        664970.0,
+        3492646.0
+      ],
+      "delta_mean_z_m": -3.9970550537109375,
+      "old_std_z_m": 4.016263961791992,
+      "new_std_z_m": 2.9747047424316406,
+      "old_count": 475,
+      "new_count": 190
+    },
+    {
+      "center_utm": [
+        664966.0,
+        3492662.0
+      ],
+      "delta_mean_z_m": -3.961395263671875,
+      "old_std_z_m": 3.6694602966308594,
+      "new_std_z_m": 0.9550836086273193,
+      "old_count": 429,
+      "new_count": 260
+    },
+    {
+      "center_utm": [
+        664966.0,
+        3492658.0
+      ],
+      "delta_mean_z_m": -3.9398040771484375,
+      "old_std_z_m": 4.447911262512207,
+      "new_std_z_m": 1.143662452697754,
+      "old_count": 451,
+      "new_count": 222
+    },
+    {
+      "center_utm": [
+        664962.0,
+        3492662.0
+      ],
+      "delta_mean_z_m": -3.932861328125,
+      "old_std_z_m": 4.65044641494751,
+      "new_std_z_m": 0.5873481035232544,
+      "old_count": 395,
+      "new_count": 195
+    },
+    {
+      "center_utm": [
+        664970.0,
+        3492662.0
+      ],
+      "delta_mean_z_m": -3.8809967041015625,
+      "old_std_z_m": 3.3483645915985107,
+      "new_std_z_m": 1.199960708618164,
+      "old_count": 372,
+      "new_count": 244
+    },
+    {
+      "center_utm": [
+        664430.0,
+        3492326.0
+      ],
+      "delta_mean_z_m": -3.8733367919921875,
+      "old_std_z_m": 5.416398525238037,
+      "new_std_z_m": 5.59039831161499,
+      "old_count": 334,
+      "new_count": 428
+    },
+    {
+      "center_utm": [
+        664974.0,
+        3492642.0
+      ],
+      "delta_mean_z_m": -3.732757568359375,
+      "old_std_z_m": 4.588566303253174,
+      "new_std_z_m": 2.557375431060791,
+      "old_count": 300,
+      "new_count": 237
+    },
+    {
+      "center_utm": [
+        664426.0,
+        3492318.0
+      ],
+      "delta_mean_z_m": -3.52850341796875,
+      "old_std_z_m": 8.14168643951416,
+      "new_std_z_m": 7.89521598815918,
+      "old_count": 156,
+      "new_count": 355
+    },
+    {
+      "center_utm": [
+        664974.0,
+        3492650.0
+      ],
+      "delta_mean_z_m": -3.5088348388671875,
+      "old_std_z_m": 3.5944015979766846,
+      "new_std_z_m": 1.8579370975494385,
+      "old_count": 386,
+      "new_count": 338
+    },
+    {
+      "center_utm": [
+        664442.0,
+        3492346.0
+      ],
+      "delta_mean_z_m": -3.4391632080078125,
+      "old_std_z_m": 8.916701316833496,
+      "new_std_z_m": 8.663158416748047,
+      "old_count": 667,
+      "new_count": 1138
+    },
+    {
+      "center_utm": [
+        664982.0,
+        3492630.0
+      ],
+      "delta_mean_z_m": -3.4240264892578125,
+      "old_std_z_m": 4.035772800445557,
+      "new_std_z_m": 0.6869440078735352,
+      "old_count": 273,
+      "new_count": 129
+    },
+    {
+      "center_utm": [
+        664610.0,
+        3492834.0
+      ],
+      "delta_mean_z_m": 3.420196533203125,
+      "old_std_z_m": 1.6687827110290527,
+      "new_std_z_m": 3.91255784034729,
+      "old_count": 707,
+      "new_count": 1502
+    },
+    {
+      "center_utm": [
+        664970.0,
+        3492666.0
+      ],
+      "delta_mean_z_m": -3.3823699951171875,
+      "old_std_z_m": 3.5367789268493652,
+      "new_std_z_m": 0.9235705733299255,
+      "old_count": 433,
+      "new_count": 212
+    },
+    {
+      "center_utm": [
+        664982.0,
+        3492654.0
+      ],
+      "delta_mean_z_m": -3.2922515869140625,
+      "old_std_z_m": 2.283916711807251,
+      "new_std_z_m": 0.9094697833061218,
+      "old_count": 247,
+      "new_count": 170
+    }
+  ],
+  "limits": "Vertical consistency relative to baseline, not ground truth. Rough cells can mix canopy and terrain; point-density/visibility changes affect mean height."
+}

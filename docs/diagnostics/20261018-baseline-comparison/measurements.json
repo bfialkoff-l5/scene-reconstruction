@@ -1,0 +1,2837 @@
+{
+  "schema": "eitan-fixed-patch-ortho-comparison-v1",
+  "paths": {
+    "old_fast": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018/odm_input/odm_orthophoto/odm_orthophoto.tif",
+    "new_fast": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-integrated-five-20261018-v1/fast/odm_input/odm_orthophoto/odm_orthophoto.tif",
+    "old_dense": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-dense-20261018/odm_input/odm_orthophoto/odm_orthophoto.tif",
+    "new_dense": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-integrated-five-20261018-v1/dense/odm_input/odm_orthophoto/odm_orthophoto.tif"
+  },
+  "coverage": {
+    "grid_m": 1,
+    "threshold_alpha": 127,
+    "units": "approximately m2; nearest samples at 1m grid centres, not surveyed or independently verified photographic support",
+    "bounds_utm": [
+      663916,
+      3492061,
+      665048,
+      3493259
+    ],
+    "products": {
+      "fast": {
+        "old_valid": 688571,
+        "new_valid": 667778,
+        "both": 611191,
+        "lost": 77380,
+        "gained": 56587,
+        "old_area_retained_fraction": 0.8876223366944004,
+        "new_area_change_fraction": -0.030197321699577784
+      },
+      "dense": {
+        "old_valid": 967942,
+        "new_valid": 975680,
+        "both": 948437,
+        "lost": 19505,
+        "gained": 27243,
+        "old_area_retained_fraction": 0.9798489992168953,
+        "new_area_change_fraction": 0.00799428064904717
+      }
+    },
+    "worst_loss_tiles": {
+      "fast": [
+        {
+          "center_utm": [
+            664412.0,
+            3492315.0
+          ],
+          "lost_m2": 1024,
+          "old_valid_m2": 1024,
+          "new_valid_m2": 0
+        },
+        {
+          "center_utm": [
+            664444.0,
+            3492315.0
+          ],
+          "lost_m2": 1024,
+          "old_valid_m2": 1024,
+          "new_valid_m2": 0
+        },
+        {
+          "center_utm": [
+            664476.0,
+            3492283.0
+          ],
+          "lost_m2": 1024,
+          "old_valid_m2": 1024,
+          "new_valid_m2": 0
+        },
+        {
+          "center_utm": [
+            664508.0,
+            3492283.0
+          ],
+          "lost_m2": 1024,
+          "old_valid_m2": 1024,
+          "new_valid_m2": 0
+        },
+        {
+          "center_utm": [
+            664540.0,
+            3492283.0
+          ],
+          "lost_m2": 1024,
+          "old_valid_m2": 1024,
+          "new_valid_m2": 0
+        },
+        {
+          "center_utm": [
+            664572.0,
+            3492283.0
+          ],
+          "lost_m2": 1024,
+          "old_valid_m2": 1024,
+          "new_valid_m2": 0
+        },
+        {
+          "center_utm": [
+            664604.0,
+            3492283.0
+          ],
+          "lost_m2": 1024,
+          "old_valid_m2": 1024,
+          "new_valid_m2": 0
+        },
+        {
+          "center_utm": [
+            664636.0,
+            3492283.0
+          ],
+          "lost_m2": 1024,
+          "old_valid_m2": 1024,
+          "new_valid_m2": 0
+        }
+      ],
+      "dense": [
+        {
+          "center_utm": [
+            664732.0,
+            3492091.0
+          ],
+          "lost_m2": 990,
+          "old_valid_m2": 1024,
+          "new_valid_m2": 34
+        },
+        {
+          "center_utm": [
+            664700.0,
+            3492091.0
+          ],
+          "lost_m2": 918,
+          "old_valid_m2": 1024,
+          "new_valid_m2": 106
+        },
+        {
+          "center_utm": [
+            664668.0,
+            3492091.0
+          ],
+          "lost_m2": 843,
+          "old_valid_m2": 1024,
+          "new_valid_m2": 181
+        },
+        {
+          "center_utm": [
+            664764.0,
+            3492123.0
+          ],
+          "lost_m2": 795,
+          "old_valid_m2": 1017,
+          "new_valid_m2": 222
+        },
+        {
+          "center_utm": [
+            664636.0,
+            3492091.0
+          ],
+          "lost_m2": 772,
+          "old_valid_m2": 1024,
+          "new_valid_m2": 252
+        },
+        {
+          "center_utm": [
+            664796.0,
+            3492155.0
+          ],
+          "lost_m2": 763,
+          "old_valid_m2": 787,
+          "new_valid_m2": 24
+        },
+        {
+          "center_utm": [
+            664828.0,
+            3492219.0
+          ],
+          "lost_m2": 726,
+          "old_valid_m2": 904,
+          "new_valid_m2": 178
+        },
+        {
+          "center_utm": [
+            664604.0,
+            3492091.0
+          ],
+          "lost_m2": 700,
+          "old_valid_m2": 1024,
+          "new_valid_m2": 324
+        }
+      ]
+    }
+  },
+  "patches": [
+    {
+      "product": "fast",
+      "site": "grid-0-4",
+      "center_utm": [
+        664682.1627088829,
+        3492116.094086715
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 0.0,
+      "common_valid_fraction": 0.0,
+      "status": "insufficient_common_valid_area"
+    },
+    {
+      "product": "fast",
+      "site": "grid-1-3",
+      "center_utm": [
+        664535.7679827753,
+        3492284.3536101473
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 0.0,
+      "common_valid_fraction": 0.0,
+      "status": "insufficient_common_valid_area"
+    },
+    {
+      "product": "fast",
+      "site": "grid-1-4",
+      "center_utm": [
+        664682.1627088829,
+        3492284.3536101473
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 0.0,
+      "common_valid_fraction": 0.0,
+      "status": "insufficient_common_valid_area"
+    },
+    {
+      "product": "fast",
+      "site": "grid-1-5",
+      "center_utm": [
+        664828.5574349907,
+        3492284.3536101473
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 0.513310546875,
+      "new_valid_fraction": 0.0,
+      "common_valid_fraction": 0.0,
+      "status": "insufficient_common_valid_area"
+    },
+    {
+      "product": "fast",
+      "site": "grid-2-1",
+      "center_utm": [
+        664242.9785305599,
+        3492452.6131335795
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 613,
+      "new_keypoints": 120,
+      "mutual_ratio_matches": 9,
+      "status": "insufficient_matches"
+    },
+    {
+      "product": "fast",
+      "site": "grid-2-2",
+      "center_utm": [
+        664389.3732566676,
+        3492452.6131335795
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 949,
+      "mutual_ratio_matches": 279,
+      "inliers": 186,
+      "inlier_fraction": 0.6666666666666666,
+      "inlier_hull_fraction": 0.670149724269518,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.0453063141664318,
+          0.01915513190903589,
+          -7.117714536866274
+        ],
+        [
+          0.003488770158628949,
+          1.00144968521357,
+          -0.7762394847334335
+        ]
+      ],
+      "centre_displacement_m": 0.15819534047571487,
+      "centre_displacement_xy_m": [
+        0.15819430560854075,
+        0.0005722073566147402
+      ],
+      "rotation_deg": -0.43854708614207777,
+      "principal_scales": [
+        1.0480866639425492,
+        0.9987292916060987
+      ],
+      "inlier_residual_median_px": 0.9434522780220347,
+      "aligned_ssim": 0.6896038055419922,
+      "raw_ssim": 0.4946056008338928,
+      "gradient_energy_ratio": 0.774024486541748,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "fast",
+      "site": "grid-2-3",
+      "center_utm": [
+        664535.7679827753,
+        3492452.6131335795
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 828,
+      "new_keypoints": 777,
+      "mutual_ratio_matches": 324,
+      "inliers": 181,
+      "inlier_fraction": 0.558641975308642,
+      "inlier_hull_fraction": 0.46409189796207473,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.0010740474580953,
+          -0.027871469397429016,
+          37.05515166426498
+        ],
+        [
+          -0.008716663625801684,
+          0.9936988938584871,
+          -4.715673680021886
+        ]
+      ],
+      "centre_displacement_m": 1.677168715819981,
+      "centre_displacement_xy_m": [
+        1.6390481432470638,
+        -0.35555039789542775
+      ],
+      "rotation_deg": 0.550165773159806,
+      "principal_scales": [
+        1.0160944758255108,
+        0.9787704303756478
+      ],
+      "inlier_residual_median_px": 0.8782471002942168,
+      "aligned_ssim": 0.7934663891792297,
+      "raw_ssim": 0.33908867835998535,
+      "gradient_energy_ratio": 0.8986005783081055,
+      "old_black_fraction": 9.765625e-06,
+      "new_black_fraction": 2.9296875e-05
+    },
+    {
+      "product": "fast",
+      "site": "grid-2-4",
+      "center_utm": [
+        664682.1627088829,
+        3492452.6131335795
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 155,
+      "inliers": 92,
+      "inlier_fraction": 0.5935483870967742,
+      "inlier_hull_fraction": 0.3163493501239114,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9880811081783372,
+          0.014977755489892617,
+          -4.76049596851647
+        ],
+        [
+          0.005147897186948012,
+          0.9935865632932671,
+          -1.1390916091603527
+        ]
+      ],
+      "centre_displacement_m": 0.22390459089362078,
+      "centre_displacement_xy_m": [
+        -0.21363036067169078,
+        -0.06704725812830077
+      ],
+      "rotation_deg": -0.28420747978573946,
+      "principal_scales": [
+        1.0012785700733344,
+        0.9804134812479465
+      ],
+      "inlier_residual_median_px": 0.8289430658659362,
+      "aligned_ssim": 0.34278982877731323,
+      "raw_ssim": 0.24503229558467865,
+      "gradient_energy_ratio": 1.040400505065918,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "fast",
+      "site": "grid-2-5",
+      "center_utm": [
+        664828.5574349907,
+        3492452.6131335795
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 438,
+      "inliers": 202,
+      "inlier_fraction": 0.4611872146118721,
+      "inlier_hull_fraction": 0.5567622311825088,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "fast",
+      "site": "grid-3-0",
+      "center_utm": [
+        664096.5838044522,
+        3492620.8726570117
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 211,
+      "new_keypoints": 176,
+      "mutual_ratio_matches": 59,
+      "inliers": 30,
+      "inlier_fraction": 0.5084745762711864,
+      "inlier_hull_fraction": 0.37126813834249617,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.077544175161788,
+          -0.006580477880279678,
+          -37.38974452577067
+        ],
+        [
+          0.03292374143082384,
+          0.9946480844090895,
+          -14.43841458988871
+        ]
+      ],
+      "centre_displacement_m": 1.3968846414173735,
+      "centre_displacement_xy_m": [
+        -1.3035517404685053,
+        -0.5020354184211258
+      ],
+      "rotation_deg": 1.0921529535231471,
+      "principal_scales": [
+        1.0797749902329805,
+        0.9927937888353618
+      ],
+      "inlier_residual_median_px": 1.0091129008896547,
+      "aligned_ssim": 0.8387680649757385,
+      "raw_ssim": 0.5045216083526611,
+      "gradient_energy_ratio": 0.7111655473709106,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "fast",
+      "site": "grid-3-1",
+      "center_utm": [
+        664242.9785305599,
+        3492620.8726570117
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1043,
+      "new_keypoints": 1099,
+      "mutual_ratio_matches": 348,
+      "inliers": 286,
+      "inlier_fraction": 0.8218390804597702,
+      "inlier_hull_fraction": 0.7445495522376316,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9730616993185381,
+          0.017583131704469172,
+          17.74212325748813
+        ],
+        [
+          -0.006548511766953169,
+          0.9976724810748007,
+          1.083400236952163
+        ]
+      ],
+      "centre_displacement_m": 0.8126685820377197,
+      "centre_displacement_xy_m": [
+        0.8124986902828909,
+        -0.016616332922308175
+      ],
+      "rotation_deg": -0.7015518577562253,
+      "principal_scales": [
+        0.9989266326047318,
+        0.97195528825893
+      ],
+      "inlier_residual_median_px": 0.8203540621812319,
+      "aligned_ssim": 0.8017457723617554,
+      "raw_ssim": 0.028419876471161842,
+      "gradient_energy_ratio": 0.9124327898025513,
+      "old_black_fraction": 0.000146484375,
+      "new_black_fraction": 1.953125e-05
+    },
+    {
+      "product": "fast",
+      "site": "grid-3-2",
+      "center_utm": [
+        664389.3732566676,
+        3492620.8726570117
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 461,
+      "new_keypoints": 268,
+      "mutual_ratio_matches": 92,
+      "inliers": 30,
+      "inlier_fraction": 0.32608695652173914,
+      "inlier_hull_fraction": 0.1917274379662507,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "fast",
+      "site": "grid-3-3",
+      "center_utm": [
+        664535.7679827753,
+        3492620.8726570117
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 445,
+      "new_keypoints": 318,
+      "mutual_ratio_matches": 119,
+      "inliers": 95,
+      "inlier_fraction": 0.7983193277310925,
+      "inlier_hull_fraction": 0.48410607175749903,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9998069251396672,
+          0.00038656693943656464,
+          -2.709159136310766
+        ],
+        [
+          0.025934176896944106,
+          0.9860951012974845,
+          -12.471606904717538
+        ]
+      ],
+      "centre_displacement_m": 0.5443752282165274,
+      "centre_displacement_xy_m": [
+        -0.13391485748468598,
+        -0.5276468516353078
+      ],
+      "rotation_deg": 0.7370401292972631,
+      "principal_scales": [
+        1.007872275000533,
+        0.9781940730809521
+      ],
+      "inlier_residual_median_px": 1.0075782294408244,
+      "aligned_ssim": 0.923012375831604,
+      "raw_ssim": 0.7427735924720764,
+      "gradient_energy_ratio": 0.8589761257171631,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "fast",
+      "site": "grid-3-4",
+      "center_utm": [
+        664682.1627088829,
+        3492620.8726570117
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 882,
+      "mutual_ratio_matches": 611,
+      "inliers": 570,
+      "inlier_fraction": 0.9328968903436988,
+      "inlier_hull_fraction": 0.7006567858337513,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.005890802022974,
+          0.019183058713829602,
+          -4.200722646787533
+        ],
+        [
+          0.0014793326030647972,
+          1.0069217616757262,
+          -1.7760429400524467
+        ]
+      ],
+      "centre_displacement_m": 0.02401741422376391,
+      "centre_displacement_xy_m": [
+        -0.010072092963368107,
+        -0.021803420129262466
+      ],
+      "rotation_deg": -0.5039329792849724,
+      "principal_scales": [
+        1.0167892571678894,
+        0.9961011617326376
+      ],
+      "inlier_residual_median_px": 0.47311309601143814,
+      "aligned_ssim": 0.8467405438423157,
+      "raw_ssim": 0.7636682391166687,
+      "gradient_energy_ratio": 0.7301222681999207,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "fast",
+      "site": "grid-3-5",
+      "center_utm": [
+        664828.5574349907,
+        3492620.8726570117
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 280,
+      "new_keypoints": 257,
+      "mutual_ratio_matches": 104,
+      "inliers": 84,
+      "inlier_fraction": 0.8076923076923077,
+      "inlier_hull_fraction": 0.3100291784237919,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9884829793396906,
+          0.034127022483726246,
+          -8.12544463349447
+        ],
+        [
+          0.006458906678798049,
+          0.953633880446227,
+          5.873788185651299
+        ]
+      ],
+      "centre_displacement_m": 0.22728944541217358,
+      "centre_displacement_xy_m": [
+        -0.22595746713297446,
+        -0.024570613395358976
+      ],
+      "rotation_deg": -0.8162016717583193,
+      "principal_scales": [
+        0.9979042913320336,
+        0.9444096435654403
+      ],
+      "inlier_residual_median_px": 0.6278435162386335,
+      "aligned_ssim": 0.9217261075973511,
+      "raw_ssim": 0.8369093537330627,
+      "gradient_energy_ratio": 0.7154605984687805,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "fast",
+      "site": "grid-3-6",
+      "center_utm": [
+        664974.9521610984,
+        3492620.8726570117
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 358,
+      "new_keypoints": 242,
+      "mutual_ratio_matches": 46,
+      "inliers": 16,
+      "inlier_fraction": 0.34782608695652173,
+      "inlier_hull_fraction": 0.030549297882911334,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "fast",
+      "site": "grid-4-0",
+      "center_utm": [
+        664096.5838044522,
+        3492789.132180444
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 453,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 3,
+      "status": "insufficient_matches"
+    },
+    {
+      "product": "fast",
+      "site": "grid-4-1",
+      "center_utm": [
+        664242.9785305599,
+        3492789.132180444
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1201,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 502,
+      "inliers": 361,
+      "inlier_fraction": 0.7191235059760956,
+      "inlier_hull_fraction": 0.6963064367810605,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9941839225328772,
+          0.0008771581079725713,
+          1.4017877353698156
+        ],
+        [
+          0.007870366649576306,
+          0.9983373146146713,
+          -1.1215228284824628
+        ]
+      ],
+      "centre_displacement_m": 0.031396588492635484,
+      "centre_displacement_xy_m": [
+        0.030701504879267816,
+        -0.006569883341748551
+      ],
+      "rotation_deg": 0.20109180369441199,
+      "principal_scales": [
+        1.0011084964345605,
+        0.9914250128068034
+      ],
+      "inlier_residual_median_px": 0.7634794755270482,
+      "aligned_ssim": 0.5975210666656494,
+      "raw_ssim": 0.5429655313491821,
+      "gradient_energy_ratio": 1.1791636943817139,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 2.9296875e-05
+    },
+    {
+      "product": "fast",
+      "site": "grid-4-2",
+      "center_utm": [
+        664389.3732566676,
+        3492789.132180444
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 493,
+      "inliers": 356,
+      "inlier_fraction": 0.7221095334685599,
+      "inlier_hull_fraction": 0.5456517372559687,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.0037550845552954,
+          0.009322379305261651,
+          5.772095784447116
+        ],
+        [
+          0.004149527415667389,
+          0.9895564225364402,
+          -13.70700703661055
+        ]
+      ],
+      "centre_displacement_m": 0.8339037907872653,
+      "centre_displacement_xy_m": [
+        0.3928975635102987,
+        -0.7355454009624709
+      ],
+      "rotation_deg": -0.14868820800564309,
+      "principal_scales": [
+        1.0064455066762938,
+        0.9868727124500447
+      ],
+      "inlier_residual_median_px": 0.6645366461599655,
+      "aligned_ssim": 0.6161581873893738,
+      "raw_ssim": 0.1485598236322403,
+      "gradient_energy_ratio": 1.0845950841903687,
+      "old_black_fraction": 2.9296875e-05,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "fast",
+      "site": "grid-4-3",
+      "center_utm": [
+        664535.7679827753,
+        3492789.132180444
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1199,
+      "new_keypoints": 970,
+      "mutual_ratio_matches": 347,
+      "inliers": 163,
+      "inlier_fraction": 0.4697406340057637,
+      "inlier_hull_fraction": 0.6305303454325719,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "fast",
+      "site": "grid-4-4",
+      "center_utm": [
+        664682.1627088829,
+        3492789.132180444
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1157,
+      "new_keypoints": 879,
+      "mutual_ratio_matches": 271,
+      "inliers": 139,
+      "inlier_fraction": 0.5129151291512916,
+      "inlier_hull_fraction": 0.4851246457550562,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9751730163076868,
+          0.011384382363439515,
+          -0.9228233721234106
+        ],
+        [
+          -0.030511466001591995,
+          1.0119523405047617,
+          -9.357954377113224
+        ]
+      ],
+      "centre_displacement_m": 0.6347094512934447,
+      "centre_displacement_xy_m": [
+        -0.15334591420393764,
+        -0.6159067446928831
+      ],
+      "rotation_deg": -1.2078250088576257,
+      "principal_scales": [
+        1.014511266573047,
+        0.9730556997949358
+      ],
+      "inlier_residual_median_px": 0.8923888863815108,
+      "aligned_ssim": 0.5703972578048706,
+      "raw_ssim": 0.28143206238746643,
+      "gradient_energy_ratio": 0.7823731899261475,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "fast",
+      "site": "grid-4-5",
+      "center_utm": [
+        664828.5574349907,
+        3492789.132180444
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 621,
+      "inliers": 540,
+      "inlier_fraction": 0.8695652173913043,
+      "inlier_hull_fraction": 0.624278802732546,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.0201943620588783,
+          -0.0378613268285669,
+          -3.941089183662543
+        ],
+        [
+          0.007984907156991967,
+          0.9846237126000954,
+          -1.1760467582515948
+        ]
+      ],
+      "centre_displacement_m": 0.35787417137372884,
+      "centre_displacement_xy_m": [
+        -0.3379485032213936,
+        -0.11774859534980778
+      ],
+      "rotation_deg": 1.3100131126145487,
+      "principal_scales": [
+        1.0258975543476878,
+        0.9794446582559299
+      ],
+      "inlier_residual_median_px": 0.7479425624549455,
+      "aligned_ssim": 0.677770733833313,
+      "raw_ssim": 0.37234702706336975,
+      "gradient_energy_ratio": 1.0938482284545898,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "fast",
+      "site": "grid-4-6",
+      "center_utm": [
+        664974.9521610984,
+        3492789.132180444
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 0.919267578125,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 0.919267578125,
+      "old_keypoints": 157,
+      "new_keypoints": 168,
+      "mutual_ratio_matches": 55,
+      "inliers": 40,
+      "inlier_fraction": 0.7272727272727273,
+      "inlier_hull_fraction": 0.4508127225815571,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9704287280482998,
+          0.024766102140712707,
+          -5.305579461262561
+        ],
+        [
+          -0.011408798313059043,
+          1.0109101960890352,
+          -0.43593764358663123
+        ]
+      ],
+      "centre_displacement_m": 0.30469220941488767,
+      "centre_displacement_xy_m": [
+        -0.30360020230575346,
+        -0.025773234915922674
+      ],
+      "rotation_deg": -1.0459789765321243,
+      "principal_scales": [
+        1.0121486867355514,
+        0.969520447031368
+      ],
+      "inlier_residual_median_px": 0.6965122529029775,
+      "aligned_ssim": 0.7863729000091553,
+      "raw_ssim": 0.5040848851203918,
+      "gradient_energy_ratio": 0.7990947961807251,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "fast",
+      "site": "grid-5-1",
+      "center_utm": [
+        664242.9785305599,
+        3492957.391703876
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 136,
+      "new_keypoints": 127,
+      "mutual_ratio_matches": 31,
+      "inliers": 14,
+      "inlier_fraction": 0.45161290322580644,
+      "inlier_hull_fraction": 0.24523483591398304,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "fast",
+      "site": "grid-5-2",
+      "center_utm": [
+        664389.3732566676,
+        3492957.391703876
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1201,
+      "mutual_ratio_matches": 510,
+      "inliers": 449,
+      "inlier_fraction": 0.8803921568627451,
+      "inlier_hull_fraction": 0.7275896442902229,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.005248976832437,
+          0.001033630435781865,
+          5.150436324164852
+        ],
+        [
+          0.01946679837391377,
+          0.9982588752744216,
+          -22.78930321314577
+        ]
+      ],
+      "centre_displacement_m": 1.044434268386552,
+      "centre_displacement_xy_m": [
+        0.30762560917228826,
+        -0.9981029133118142
+      ],
+      "rotation_deg": 0.5271319132145558,
+      "principal_scales": [
+        1.0126260176485709,
+        0.9909666293568213
+      ],
+      "inlier_residual_median_px": 0.7792090872849082,
+      "aligned_ssim": 0.7572230696678162,
+      "raw_ssim": 0.11984862387180328,
+      "gradient_energy_ratio": 1.0022995471954346,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "fast",
+      "site": "grid-5-3",
+      "center_utm": [
+        664535.7679827753,
+        3492957.391703876
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 695,
+      "inliers": 512,
+      "inlier_fraction": 0.7366906474820144,
+      "inlier_hull_fraction": 0.6390467412129257,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9883105874384889,
+          -0.0022438251225890375,
+          -15.919974817743917
+        ],
+        [
+          -0.00029629706000544034,
+          0.9911255222264864,
+          4.193958960162634
+        ]
+      ],
+      "centre_displacement_m": 0.9173379498700263,
+      "centre_displacement_xy_m": [
+        -0.9071163114178944,
+        0.13656101871081747
+      ],
+      "rotation_deg": 0.056372166759493664,
+      "principal_scales": [
+        0.9916143238439925,
+        0.9878227438879337
+      ],
+      "inlier_residual_median_px": 0.7860025695990778,
+      "aligned_ssim": 0.7581236362457275,
+      "raw_ssim": 0.16078807413578033,
+      "gradient_energy_ratio": 1.0273234844207764,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 1.953125e-05
+    },
+    {
+      "product": "fast",
+      "site": "grid-5-4",
+      "center_utm": [
+        664682.1627088829,
+        3492957.391703876
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 763,
+      "inliers": 449,
+      "inlier_fraction": 0.5884665792922673,
+      "inlier_hull_fraction": 0.6376824833377787,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.926482936333461,
+          0.027644075079484885,
+          -6.710166734358915
+        ],
+        [
+          0.015125413349582359,
+          0.9857532951859185,
+          3.9805579357065644
+        ]
+      ],
+      "centre_displacement_m": 0.7309829454332464,
+      "centre_displacement_xy_m": [
+        -0.7013454206997025,
+        0.20603559735594673
+      ],
+      "rotation_deg": -0.37508767161082346,
+      "principal_scales": [
+        0.9926837974165956,
+        0.919593411051608
+      ],
+      "inlier_residual_median_px": 0.7470478828606426,
+      "aligned_ssim": 0.6595673561096191,
+      "raw_ssim": 0.17848461866378784,
+      "gradient_energy_ratio": 0.9516352415084839,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "fast",
+      "site": "grid-5-5",
+      "center_utm": [
+        664828.5574349907,
+        3492957.391703876
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 256,
+      "new_keypoints": 242,
+      "mutual_ratio_matches": 56,
+      "inliers": 34,
+      "inlier_fraction": 0.6071428571428571,
+      "inlier_hull_fraction": 0.17880072967433705,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.060416830088237,
+          -0.10503388433522888,
+          -2.455899744391931
+        ],
+        [
+          -0.014765275128872973,
+          0.9999846517363904,
+          5.551998637344903
+        ]
+      ],
+      "centre_displacement_m": 0.5045643405335825,
+      "centre_displacement_xy_m": [
+        -0.4786159948393561,
+        0.15972446031219648
+      ],
+      "rotation_deg": 2.5085912121109777,
+      "principal_scales": [
+        1.0982782419261663,
+        0.9640996788519753
+      ],
+      "inlier_residual_median_px": 0.8352008863747158,
+      "aligned_ssim": 0.6874342560768127,
+      "raw_ssim": 0.5210529565811157,
+      "gradient_energy_ratio": 0.9771509170532227,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "fast",
+      "site": "grid-6-3",
+      "center_utm": [
+        664535.7679827753,
+        3493125.6512273084
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 110,
+      "new_keypoints": 98,
+      "mutual_ratio_matches": 16,
+      "inliers": 8,
+      "inlier_fraction": 0.5,
+      "inlier_hull_fraction": 0.1401778916689301,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "fast",
+      "site": "grid-6-4",
+      "center_utm": [
+        664682.1627088829,
+        3493125.6512273084
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 0.967841796875,
+      "common_valid_fraction": 0.967841796875,
+      "old_keypoints": 480,
+      "new_keypoints": 357,
+      "mutual_ratio_matches": 99,
+      "inliers": 41,
+      "inlier_fraction": 0.41414141414141414,
+      "inlier_hull_fraction": 0.41374914341739055,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "fast",
+      "site": "weak-1",
+      "center_utm": [
+        664697.6625471612,
+        3492574.917232297
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 649,
+      "inliers": 462,
+      "inlier_fraction": 0.711864406779661,
+      "inlier_hull_fraction": 0.729140248172662,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.0258567608571245,
+          -0.001445027591555873,
+          -11.672842751785511
+        ],
+        [
+          -0.06469138492517851,
+          1.0029829839952922,
+          17.1703222020852
+        ]
+      ],
+      "centre_displacement_m": 0.5343515499901427,
+      "centre_displacement_xy_m": [
+        -0.38895856479636565,
+        0.36639161268841747
+      ],
+      "rotation_deg": -1.7855408187830604,
+      "principal_scales": [
+        1.049902780456119,
+        0.979922535182838
+      ],
+      "inlier_residual_median_px": 0.880890954609021,
+      "aligned_ssim": 0.7423872351646423,
+      "raw_ssim": 0.06369557976722717,
+      "gradient_energy_ratio": 0.8281970024108887,
+      "old_black_fraction": 6.8359375e-05,
+      "new_black_fraction": 5.859375e-05
+    },
+    {
+      "product": "fast",
+      "site": "weak-2",
+      "center_utm": [
+        664732.6607358538,
+        3492554.9174004346
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 275,
+      "inliers": 180,
+      "inlier_fraction": 0.6545454545454545,
+      "inlier_hull_fraction": 0.5087192931719707,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.0411666546840925,
+          -0.019013071716576346,
+          -17.616984889120946
+        ],
+        [
+          0.032958522266525736,
+          0.9912480974519696,
+          -6.102036000905197
+        ]
+      ],
+      "centre_displacement_m": 0.713034161069977,
+      "centre_displacement_xy_m": [
+        -0.7041744202901058,
+        -0.11205400779025894
+      ],
+      "rotation_deg": 1.4648113512220842,
+      "principal_scales": [
+        1.0424545149287787,
+        0.9906246205899143
+      ],
+      "inlier_residual_median_px": 0.8519894134923243,
+      "aligned_ssim": 0.5094797611236572,
+      "raw_ssim": 0.08962229639291763,
+      "gradient_energy_ratio": 0.6371744275093079,
+      "old_black_fraction": 1.953125e-05,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "fast",
+      "site": "weak-3",
+      "center_utm": [
+        664765.1590539255,
+        3492529.917610607
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 183,
+      "inliers": 107,
+      "inlier_fraction": 0.5846994535519126,
+      "inlier_hull_fraction": 0.4838551203510872,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.0020285863023735,
+          0.026957700499537714,
+          -2.7511794545964623
+        ],
+        [
+          0.015223031948827482,
+          1.0155187675214872,
+          3.5495434872035223
+        ]
+      ],
+      "centre_displacement_m": 0.4328848973315627,
+      "centre_displacement_xy_m": [
+        0.09360666451541846,
+        0.4226430251359361
+      ],
+      "rotation_deg": -0.3332459082677025,
+      "principal_scales": [
+        1.030933454127279,
+        0.9866480256072216
+      ],
+      "inlier_residual_median_px": 0.6589976377270229,
+      "aligned_ssim": 0.3023843467235565,
+      "raw_ssim": 0.19911155104637146,
+      "gradient_energy_ratio": 0.9519771933555603,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "fast",
+      "site": "weak-4",
+      "center_utm": [
+        664563.8694715305,
+        3492826.715115443
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1201,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 243,
+      "inliers": 145,
+      "inlier_fraction": 0.5967078189300411,
+      "inlier_hull_fraction": 0.2930748822945064,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9678852679280303,
+          0.026946152495648922,
+          20.204502079521806
+        ],
+        [
+          0.017220621755507846,
+          0.9864933498375642,
+          -10.545937466211594
+        ]
+      ],
+      "centre_displacement_m": 1.089337116433588,
+      "centre_displacement_xy_m": [
+        0.9690056818549323,
+        -0.49767794985583014
+      ],
+      "rotation_deg": -0.28511735663562165,
+      "principal_scales": [
+        1.0011647376330708,
+        0.9532380784536061
+      ],
+      "inlier_residual_median_px": 0.8614316579768867,
+      "aligned_ssim": 0.48243868350982666,
+      "raw_ssim": 0.23687511682510376,
+      "gradient_energy_ratio": 1.073415994644165,
+      "old_black_fraction": 9.765625e-06,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "fast",
+      "site": "weak-5",
+      "center_utm": [
+        664588.0182217285,
+        3492814.0152222104
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1201,
+      "mutual_ratio_matches": 356,
+      "inliers": 285,
+      "inlier_fraction": 0.800561797752809,
+      "inlier_hull_fraction": 0.4221839180372322,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.0057271275640665,
+          -0.024533810487916835,
+          3.0756446742098222
+        ],
+        [
+          0.0014786174871461112,
+          1.034901685656809,
+          0.18900459521596538
+        ]
+      ],
+      "centre_displacement_m": 0.29960723304313513,
+      "centre_displacement_xy_m": [
+        0.0037989373927842965,
+        0.2995831473338399
+      ],
+      "rotation_deg": 0.7303246967759436,
+      "principal_scales": [
+        1.038989615421303,
+        1.0018049846686707
+      ],
+      "inlier_residual_median_px": 0.6905427804224747,
+      "aligned_ssim": 0.4271417558193207,
+      "raw_ssim": 0.07685942947864532,
+      "gradient_energy_ratio": 0.9067959785461426,
+      "old_black_fraction": 1.953125e-05,
+      "new_black_fraction": 0.000126953125
+    },
+    {
+      "product": "dense",
+      "site": "grid-0-4",
+      "center_utm": [
+        664682.1627088829,
+        3492116.094086715
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 27,
+      "new_keypoints": 39,
+      "mutual_ratio_matches": 1,
+      "status": "insufficient_matches"
+    },
+    {
+      "product": "dense",
+      "site": "grid-1-3",
+      "center_utm": [
+        664535.7679827753,
+        3492284.3536101473
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 112,
+      "new_keypoints": 108,
+      "mutual_ratio_matches": 42,
+      "inliers": 21,
+      "inlier_fraction": 0.5,
+      "inlier_hull_fraction": 0.35300563144164715,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.009857070783774,
+          0.010666415124134198,
+          -0.34289712924230614
+        ],
+        [
+          -0.0013379025255470676,
+          1.0045957807532366,
+          1.453101765438875
+        ]
+      ],
+      "centre_displacement_m": 0.17663583014533246,
+      "centre_displacement_xy_m": [
+        0.14652994365345223,
+        0.09863666713776809
+      ],
+      "rotation_deg": -0.3414270011334978,
+      "principal_scales": [
+        1.012599267781573,
+        1.0018893508777202
+      ],
+      "inlier_residual_median_px": 1.0119972326656834,
+      "aligned_ssim": 0.7745903134346008,
+      "raw_ssim": 0.6107875108718872,
+      "gradient_energy_ratio": 1.302724003791809,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "dense",
+      "site": "grid-1-4",
+      "center_utm": [
+        664682.1627088829,
+        3492284.3536101473
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 144,
+      "new_keypoints": 108,
+      "mutual_ratio_matches": 34,
+      "inliers": 17,
+      "inlier_fraction": 0.5,
+      "inlier_hull_fraction": 0.2035066448733113,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.0241968191841218,
+          -0.002952543015066636,
+          18.144698762588828
+        ],
+        [
+          0.0279215713609928,
+          1.014966291606108,
+          39.846590244450006
+        ]
+      ],
+      "centre_displacement_m": 2.5706867117928436,
+      "centre_displacement_xy_m": [
+        1.0766580405776567,
+        2.3343602193851285
+      ],
+      "rotation_deg": 0.867425116204016,
+      "principal_scales": [
+        1.0330086992306027,
+        1.0063881241821908
+      ],
+      "inlier_residual_median_px": 0.8017186634630343,
+      "aligned_ssim": 0.8274857997894287,
+      "raw_ssim": 0.517941415309906,
+      "gradient_energy_ratio": 0.9571288824081421,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "dense",
+      "site": "grid-1-5",
+      "center_utm": [
+        664828.5574349907,
+        3492284.3536101473
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 6,
+      "new_keypoints": 15,
+      "mutual_ratio_matches": 0,
+      "status": "insufficient_matches"
+    },
+    {
+      "product": "dense",
+      "site": "grid-2-1",
+      "center_utm": [
+        664242.9785305599,
+        3492452.6131335795
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 815,
+      "new_keypoints": 871,
+      "mutual_ratio_matches": 54,
+      "inliers": 16,
+      "inlier_fraction": 0.2962962962962963,
+      "inlier_hull_fraction": 0.20675991358852944,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "dense",
+      "site": "grid-2-2",
+      "center_utm": [
+        664389.3732566676,
+        3492452.6131335795
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 373,
+      "inliers": 242,
+      "inlier_fraction": 0.6487935656836461,
+      "inlier_hull_fraction": 0.7855706097941154,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.000938979747783,
+          -0.006673576799004778,
+          -9.757692185300609
+        ],
+        [
+          -0.000835638117931395,
+          1.0027609371802828,
+          -0.9818729565988854
+        ]
+      ],
+      "centre_displacement_m": 0.5346835871402921,
+      "centre_displacement_xy_m": [
+        -0.5336180207485243,
+        -0.03373938780769237
+      ],
+      "rotation_deg": 0.1669353270785255,
+      "principal_scales": [
+        1.005717753116242,
+        0.9979906684425391
+      ],
+      "inlier_residual_median_px": 0.824084334312678,
+      "aligned_ssim": 0.7159595489501953,
+      "raw_ssim": 0.1616213470697403,
+      "gradient_energy_ratio": 1.0035139322280884,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "dense",
+      "site": "grid-2-3",
+      "center_utm": [
+        664535.7679827753,
+        3492452.6131335795
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 713,
+      "new_keypoints": 652,
+      "mutual_ratio_matches": 118,
+      "inliers": 85,
+      "inlier_fraction": 0.7203389830508474,
+      "inlier_hull_fraction": 0.2060347016651503,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9996991922720705,
+          0.016733336232219696,
+          -9.37909908444593
+        ],
+        [
+          0.0030563970742917765,
+          0.9969914437837356,
+          -0.36900353775591455
+        ]
+      ],
+      "centre_displacement_m": 0.33838828219590966,
+      "centre_displacement_xy_m": [
+        -0.33790553940058177,
+        -0.018068646045027493
+      ],
+      "rotation_deg": -0.3924587117618158,
+      "principal_scales": [
+        1.0083557985458989,
+        0.9883816791355486
+      ],
+      "inlier_residual_median_px": 0.9098578440380144,
+      "aligned_ssim": 0.6238568425178528,
+      "raw_ssim": 0.4511910378932953,
+      "gradient_energy_ratio": 0.9143049120903015,
+      "old_black_fraction": 0.000107421875,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "dense",
+      "site": "grid-2-4",
+      "center_utm": [
+        664682.1627088829,
+        3492452.6131335795
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 132,
+      "inliers": 56,
+      "inlier_fraction": 0.42424242424242425,
+      "inlier_hull_fraction": 0.45571379728062766,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "dense",
+      "site": "grid-2-5",
+      "center_utm": [
+        664828.5574349907,
+        3492452.6131335795
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1201,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 56,
+      "inliers": 25,
+      "inlier_fraction": 0.44642857142857145,
+      "inlier_hull_fraction": 0.34118667687093757,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "dense",
+      "site": "grid-3-0",
+      "center_utm": [
+        664096.5838044522,
+        3492620.8726570117
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 444,
+      "new_keypoints": 436,
+      "mutual_ratio_matches": 20,
+      "inliers": 12,
+      "inlier_fraction": 0.6,
+      "inlier_hull_fraction": 0.08703258019393217,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.978937003917673,
+          0.012894810241881478,
+          10.81204070764608
+        ],
+        [
+          0.007000668541249042,
+          1.0333583748834358,
+          1.8535260655304242
+        ]
+      ],
+      "centre_displacement_m": 0.6307979626956346,
+      "centre_displacement_xy_m": [
+        0.4754607533047505,
+        0.4145396745883829
+      ],
+      "rotation_deg": -0.16782251804469026,
+      "principal_scales": [
+        1.0351240423933887,
+        0.9771799685479715
+      ],
+      "inlier_residual_median_px": 0.8013833214868411,
+      "aligned_ssim": 0.5760819315910339,
+      "raw_ssim": 0.4357541799545288,
+      "gradient_energy_ratio": 1.0513041019439697,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "dense",
+      "site": "grid-3-1",
+      "center_utm": [
+        664242.9785305599,
+        3492620.8726570117
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 2,
+      "status": "insufficient_matches"
+    },
+    {
+      "product": "dense",
+      "site": "grid-3-2",
+      "center_utm": [
+        664389.3732566676,
+        3492620.8726570117
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 331,
+      "new_keypoints": 411,
+      "mutual_ratio_matches": 20,
+      "inliers": 8,
+      "inlier_fraction": 0.4,
+      "inlier_hull_fraction": 0.05910294573093949,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "dense",
+      "site": "grid-3-3",
+      "center_utm": [
+        664535.7679827753,
+        3492620.8726570117
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 454,
+      "new_keypoints": 424,
+      "mutual_ratio_matches": 12,
+      "inliers": 8,
+      "inlier_fraction": 0.6666666666666666,
+      "inlier_hull_fraction": 0.15900139972559543,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "dense",
+      "site": "grid-3-4",
+      "center_utm": [
+        664682.1627088829,
+        3492620.8726570117
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1180,
+      "mutual_ratio_matches": 184,
+      "inliers": 68,
+      "inlier_fraction": 0.3695652173913043,
+      "inlier_hull_fraction": 0.31282829008523405,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "dense",
+      "site": "grid-3-5",
+      "center_utm": [
+        664828.5574349907,
+        3492620.8726570117
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 238,
+      "new_keypoints": 236,
+      "mutual_ratio_matches": 91,
+      "inliers": 71,
+      "inlier_fraction": 0.7802197802197802,
+      "inlier_hull_fraction": 0.07601642475823436,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.0183418199786716,
+          0.01873294912832576,
+          0.21382239367025724
+        ],
+        [
+          -0.0038714364223044074,
+          0.9919721780792689,
+          3.3140857706403715
+        ]
+      ],
+      "centre_displacement_m": 0.3144386315356451,
+      "centre_displacement_xy_m": [
+        0.30636240331181597,
+        0.07080770324630947
+      ],
+      "rotation_deg": -0.6442184224181668,
+      "principal_scales": [
+        1.0203551234651085,
+        0.9900859547646969
+      ],
+      "inlier_residual_median_px": 0.5910364329808874,
+      "aligned_ssim": 0.908199667930603,
+      "raw_ssim": 0.838448703289032,
+      "gradient_energy_ratio": 1.102940320968628,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "dense",
+      "site": "grid-3-6",
+      "center_utm": [
+        664974.9521610984,
+        3492620.8726570117
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 847,
+      "new_keypoints": 782,
+      "mutual_ratio_matches": 34,
+      "inliers": 17,
+      "inlier_fraction": 0.5,
+      "inlier_hull_fraction": 0.046185815550819596,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "dense",
+      "site": "grid-4-0",
+      "center_utm": [
+        664096.5838044522,
+        3492789.132180444
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 123,
+      "inliers": 51,
+      "inlier_fraction": 0.4146341463414634,
+      "inlier_hull_fraction": 0.45524061134327787,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "dense",
+      "site": "grid-4-1",
+      "center_utm": [
+        664242.9785305599,
+        3492789.132180444
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 178,
+      "inliers": 88,
+      "inlier_fraction": 0.4943820224719101,
+      "inlier_hull_fraction": 0.6771080489441814,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "dense",
+      "site": "grid-4-2",
+      "center_utm": [
+        664389.3732566676,
+        3492789.132180444
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 388,
+      "inliers": 297,
+      "inlier_fraction": 0.7654639175257731,
+      "inlier_hull_fraction": 0.81728368393466,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9986986616288454,
+          0.0015233789584513861,
+          -0.6194120210348302
+        ],
+        [
+          0.002003427859531302,
+          0.9959383856149037,
+          0.4143929886015315
+        ]
+      ],
+      "centre_displacement_m": 0.029515558813277217,
+      "centre_displacement_xy_m": [
+        -0.029199827368050536,
+        0.0043056118886951825
+      ],
+      "rotation_deg": 0.013789363583083608,
+      "principal_scales": [
+        0.9995578319654492,
+        0.9950792730449356
+      ],
+      "inlier_residual_median_px": 0.8202030047515931,
+      "aligned_ssim": 0.6269355416297913,
+      "raw_ssim": 0.6045120358467102,
+      "gradient_energy_ratio": 1.1695585250854492,
+      "old_black_fraction": 5.859375e-05,
+      "new_black_fraction": 9.765625e-06
+    },
+    {
+      "product": "dense",
+      "site": "grid-4-3",
+      "center_utm": [
+        664535.7679827753,
+        3492789.132180444
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 408,
+      "inliers": 210,
+      "inlier_fraction": 0.5147058823529411,
+      "inlier_hull_fraction": 0.6814778988001621,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9919797825611522,
+          -0.005916711876755217,
+          8.287892197553976
+        ],
+        [
+          0.007629423212226421,
+          1.0052026922556934,
+          -4.90299793676216
+        ]
+      ],
+      "centre_displacement_m": 0.33519379567365504,
+      "centre_displacement_xy_m": [
+        0.30324759858576444,
+        -0.1428137759814476
+      ],
+      "rotation_deg": 0.38860969272607443,
+      "principal_scales": [
+        1.00528089107527,
+        0.9919475223745761
+      ],
+      "inlier_residual_median_px": 0.7101586035253318,
+      "aligned_ssim": 0.5996866822242737,
+      "raw_ssim": 0.2251569628715515,
+      "gradient_energy_ratio": 1.1188256740570068,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "dense",
+      "site": "grid-4-4",
+      "center_utm": [
+        664682.1627088829,
+        3492789.132180444
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 626,
+      "inliers": 519,
+      "inlier_fraction": 0.829073482428115,
+      "inlier_hull_fraction": 0.9025460123905811,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.0052515069222239,
+          -0.0033405475276513793,
+          0.10355361006979691
+        ],
+        [
+          0.004325190831474131,
+          0.993389267875703,
+          -0.28381208251108214
+        ]
+      ],
+      "centre_displacement_m": 0.038311762355702855,
+      "centre_displacement_xy_m": [
+        0.020417581675205555,
+        -0.032417795935815265
+      ],
+      "rotation_deg": 0.21975549915912443,
+      "principal_scales": [
+        1.0052792552142895,
+        0.993376220406621
+      ],
+      "inlier_residual_median_px": 0.7539353811856123,
+      "aligned_ssim": 0.7474615573883057,
+      "raw_ssim": 0.6893423199653625,
+      "gradient_energy_ratio": 1.1380815505981445,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "dense",
+      "site": "grid-4-5",
+      "center_utm": [
+        664828.5574349907,
+        3492789.132180444
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 296,
+      "inliers": 219,
+      "inlier_fraction": 0.7398648648648649,
+      "inlier_hull_fraction": 0.6283000591773537,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9976550267136647,
+          0.005441472790648757,
+          -0.2794439251229275
+        ],
+        [
+          -0.0044190283569642275,
+          1.005227514796045,
+          -0.8165616680774264
+        ]
+      ],
+      "centre_displacement_m": 0.036013633140873705,
+      "centre_displacement_xy_m": [
+        0.010722387290752523,
+        -0.03438040405220022
+      ],
+      "rotation_deg": -0.2820737230271869,
+      "principal_scales": [
+        1.0052740078873394,
+        0.9976328058629348
+      ],
+      "inlier_residual_median_px": 0.7317593066678398,
+      "aligned_ssim": 0.5148179531097412,
+      "raw_ssim": 0.4779435098171234,
+      "gradient_energy_ratio": 1.0641120672225952,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "dense",
+      "site": "grid-4-6",
+      "center_utm": [
+        664974.9521610984,
+        3492789.132180444
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 295,
+      "new_keypoints": 292,
+      "mutual_ratio_matches": 12,
+      "inliers": 5,
+      "inlier_fraction": 0.4166666666666667,
+      "inlier_hull_fraction": 0.142779637939012,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "dense",
+      "site": "grid-5-1",
+      "center_utm": [
+        664242.9785305599,
+        3492957.391703876
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 376,
+      "new_keypoints": 363,
+      "mutual_ratio_matches": 32,
+      "inliers": 17,
+      "inlier_fraction": 0.53125,
+      "inlier_hull_fraction": 0.08296979442676616,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9632411596507692,
+          -0.0045901717332330096,
+          -1.925041503430678
+        ],
+        [
+          0.04840414496731915,
+          0.9991918778686656,
+          8.912157573036863
+        ]
+      ],
+      "centre_displacement_m": 0.9286641483746335,
+      "centre_displacement_xy_m": [
+        -0.4260104465291832,
+        0.8251861607688227
+      ],
+      "rotation_deg": 1.546861919065876,
+      "principal_scales": [
+        1.0099120002890378,
+        0.9532364465560585
+      ],
+      "inlier_residual_median_px": 0.7583724916432083,
+      "aligned_ssim": 0.43543770909309387,
+      "raw_ssim": 0.2730545997619629,
+      "gradient_energy_ratio": 1.0112427473068237,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.000458984375
+    },
+    {
+      "product": "dense",
+      "site": "grid-5-2",
+      "center_utm": [
+        664389.3732566676,
+        3492957.391703876
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 223,
+      "inliers": 120,
+      "inlier_fraction": 0.5381165919282511,
+      "inlier_hull_fraction": 0.7100373549743783,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9919565350455042,
+          0.0009655851836870276,
+          1.3744947272207135
+        ],
+        [
+          0.011158717730359041,
+          0.9942931423397927,
+          0.275971239622524
+        ]
+      ],
+      "centre_displacement_m": 0.05857846520887984,
+      "centre_displacement_xy_m": [
+        0.012278645188835924,
+        0.05727714604058605
+      ],
+      "rotation_deg": 0.2940306824213179,
+      "principal_scales": [
+        0.9993116194120137,
+        0.9869642126073738
+      ],
+      "inlier_residual_median_px": 1.0147925591314948,
+      "aligned_ssim": 0.4808213710784912,
+      "raw_ssim": 0.4607224762439728,
+      "gradient_energy_ratio": 0.975852906703949,
+      "old_black_fraction": 9.765625e-06,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "dense",
+      "site": "grid-5-3",
+      "center_utm": [
+        664535.7679827753,
+        3492957.391703876
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 249,
+      "inliers": 128,
+      "inlier_fraction": 0.5140562248995983,
+      "inlier_hull_fraction": 0.7777203117436207,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9991122107366881,
+          0.002969425626143545,
+          -0.013259487240896867
+        ],
+        [
+          0.002444197566874062,
+          0.9995865223945065,
+          -0.05486989167427813
+        ]
+      ],
+      "centre_displacement_m": 0.020855815239187052,
+      "centre_displacement_xy_m": [
+        0.015938075631537176,
+        0.013451497108296451
+      ],
+      "rotation_deg": -0.015056471436360646,
+      "principal_scales": [
+        1.002066581945875,
+        0.9966322201963479
+      ],
+      "inlier_residual_median_px": 1.011160819699054,
+      "aligned_ssim": 0.5377802848815918,
+      "raw_ssim": 0.512450098991394,
+      "gradient_energy_ratio": 0.9582491517066956,
+      "old_black_fraction": 1.953125e-05,
+      "new_black_fraction": 9.765625e-06
+    },
+    {
+      "product": "dense",
+      "site": "grid-5-4",
+      "center_utm": [
+        664682.1627088829,
+        3492957.391703876
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 278,
+      "inliers": 140,
+      "inlier_fraction": 0.5035971223021583,
+      "inlier_hull_fraction": 0.5270338299751598,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.0051158462424408,
+          0.016008030763026277,
+          -5.597369709451675
+        ],
+        [
+          -0.0024568468620345366,
+          0.9970589015700253,
+          1.9452075304562668
+        ]
+      ],
+      "centre_displacement_m": 0.12389558282117984,
+      "centre_displacement_xy_m": [
+        -0.11140556635398441,
+        0.05421176281903968
+      ],
+      "rotation_deg": -0.5283902245130528,
+      "principal_scales": [
+        1.0090126632009186,
+        0.9932472281427651
+      ],
+      "inlier_residual_median_px": 0.8456169828332134,
+      "aligned_ssim": 0.49141478538513184,
+      "raw_ssim": 0.4196721017360687,
+      "gradient_energy_ratio": 0.9840282797813416,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "dense",
+      "site": "grid-5-5",
+      "center_utm": [
+        664828.5574349907,
+        3492957.391703876
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 315,
+      "new_keypoints": 271,
+      "mutual_ratio_matches": 83,
+      "inliers": 44,
+      "inlier_fraction": 0.5301204819277109,
+      "inlier_hull_fraction": 0.45882920933391175,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.0058440784981098,
+          0.03143289710698891,
+          -9.192695153866536
+        ],
+        [
+          -0.005908220135552445,
+          0.9871765121694678,
+          7.074198751702706
+        ]
+      ],
+      "centre_displacement_m": 0.2609719062267061,
+      "centre_displacement_xy_m": [
+        -0.16235087724266464,
+        0.20432456655561
+      ],
+      "rotation_deg": -1.0733647898907337,
+      "principal_scales": [
+        1.0124964720820417,
+        0.9808738983864925
+      ],
+      "inlier_residual_median_px": 0.7474439685511374,
+      "aligned_ssim": 0.722573459148407,
+      "raw_ssim": 0.5175520181655884,
+      "gradient_energy_ratio": 0.8675655126571655,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "dense",
+      "site": "grid-6-3",
+      "center_utm": [
+        664535.7679827753,
+        3493125.6512273084
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 179,
+      "new_keypoints": 253,
+      "mutual_ratio_matches": 5,
+      "status": "insufficient_matches"
+    },
+    {
+      "product": "dense",
+      "site": "grid-6-4",
+      "center_utm": [
+        664682.1627088829,
+        3493125.6512273084
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 587,
+      "new_keypoints": 524,
+      "mutual_ratio_matches": 104,
+      "inliers": 42,
+      "inlier_fraction": 0.40384615384615385,
+      "inlier_hull_fraction": 0.2018572040604484,
+      "status": "weak_geometry"
+    },
+    {
+      "product": "dense",
+      "site": "weak-1",
+      "center_utm": [
+        664697.6625471612,
+        3492574.917232297
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 278,
+      "inliers": 182,
+      "inlier_fraction": 0.6546762589928058,
+      "inlier_hull_fraction": 0.7775704462734438,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9953714168338135,
+          -0.0013992229526435653,
+          -4.877645325178725
+        ],
+        [
+          0.010861141242878023,
+          0.9771954610486336,
+          4.707823128977689
+        ]
+      ],
+      "centre_displacement_m": 0.32384732031178065,
+      "centre_displacement_xy_m": [
+        -0.29195402005660614,
+        0.14014255972368944
+      ],
+      "rotation_deg": 0.35611369427375383,
+      "principal_scales": [
+        0.9965481383031206,
+        0.9760568409689869
+      ],
+      "inlier_residual_median_px": 0.7490176110874539,
+      "aligned_ssim": 0.6475970149040222,
+      "raw_ssim": 0.03779038041830063,
+      "gradient_energy_ratio": 1.4218450784683228,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "dense",
+      "site": "weak-2",
+      "center_utm": [
+        664732.6607358538,
+        3492554.9174004346
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 304,
+      "inliers": 174,
+      "inlier_fraction": 0.5723684210526315,
+      "inlier_hull_fraction": 0.4341868957147374,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          0.9486738971866898,
+          0.019928631821522307,
+          -9.118102187363622
+        ],
+        [
+          -0.028610480787097086,
+          1.0045437495329783,
+          -0.41518331068538084
+        ]
+      ],
+      "centre_displacement_m": 0.7376294565699608,
+      "centre_displacement_xy_m": [
+        -0.7062999405276899,
+        -0.2126913472858675
+      ],
+      "rotation_deg": -1.4235556443776505,
+      "principal_scales": [
+        1.0051805277980121,
+        0.9486401448610604
+      ],
+      "inlier_residual_median_px": 0.794538089504125,
+      "aligned_ssim": 0.26932770013809204,
+      "raw_ssim": 0.09600919485092163,
+      "gradient_energy_ratio": 1.048909068107605,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "dense",
+      "site": "weak-3",
+      "center_utm": [
+        664765.1590539255,
+        3492529.917610607
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1202,
+      "mutual_ratio_matches": 167,
+      "inliers": 108,
+      "inlier_fraction": 0.6467065868263473,
+      "inlier_hull_fraction": 0.6845856915965617,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.0084238086637773,
+          -0.0019336964751401212,
+          -5.199285240703696
+        ],
+        [
+          0.0038297155581212853,
+          1.001905444659081,
+          6.389809074726076
+        ]
+      ],
+      "centre_displacement_m": 0.42040615059341946,
+      "centre_displacement_xy_m": [
+        -0.20820561733080326,
+        0.36522835646849217
+      ],
+      "rotation_deg": 0.16426079452234085,
+      "principal_scales": [
+        1.0085630157349723,
+        1.001774499132595
+      ],
+      "inlier_residual_median_px": 0.9041880124271782,
+      "aligned_ssim": 0.520534873008728,
+      "raw_ssim": 0.24353212118148804,
+      "gradient_energy_ratio": 1.0614527463912964,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "dense",
+      "site": "weak-4",
+      "center_utm": [
+        664563.8694715305,
+        3492826.715115443
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1200,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 245,
+      "inliers": 162,
+      "inlier_fraction": 0.6612244897959184,
+      "inlier_hull_fraction": 0.5456020777516577,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.0039254202708516,
+          0.016720105587460475,
+          0.2550875810651897
+        ],
+        [
+          -0.002276916976537117,
+          0.9943551136068945,
+          0.3991836910475084
+        ]
+      ],
+      "centre_displacement_m": 0.1825906750636498,
+      "centre_displacement_xy_m": [
+        0.17740244777329936,
+        -0.04321719732052429
+      ],
+      "rotation_deg": -0.5446764902529916,
+      "principal_scales": [
+        1.007848504922808,
+        0.990522326264694
+      ],
+      "inlier_residual_median_px": 0.9859350357845627,
+      "aligned_ssim": 0.5064924359321594,
+      "raw_ssim": 0.35158494114875793,
+      "gradient_energy_ratio": 1.0722064971923828,
+      "old_black_fraction": 0.0,
+      "new_black_fraction": 0.0
+    },
+    {
+      "product": "dense",
+      "site": "weak-5",
+      "center_utm": [
+        664588.0182217285,
+        3492814.0152222104
+      ],
+      "side_m": 16,
+      "pixel_size_m": 0.05,
+      "old_valid_fraction": 1.0,
+      "new_valid_fraction": 1.0,
+      "common_valid_fraction": 1.0,
+      "old_keypoints": 1201,
+      "new_keypoints": 1200,
+      "mutual_ratio_matches": 350,
+      "inliers": 239,
+      "inlier_fraction": 0.6828571428571428,
+      "inlier_hull_fraction": 0.6037209229464843,
+      "status": "measured",
+      "affine_old_to_new_pixels": [
+        [
+          1.0028364837759203,
+          -0.007433865462244139,
+          6.109198188314153
+        ],
+        [
+          -0.006531116622368191,
+          1.0210197143224475,
+          -3.109548791716331
+        ]
+      ],
+      "centre_displacement_m": 0.27174556405890726,
+      "centre_displacement_xy_m": [
+        0.2687957904672743,
+        -0.039930872927683936
+      ],
+      "rotation_deg": 0.0255570010870538,
+      "principal_scales": [
+        1.023391735360591,
+        1.0004646640750625
+      ],
+      "inlier_residual_median_px": 0.7464503550189835,
+      "aligned_ssim": 0.4933816194534302,
+      "raw_ssim": 0.1230386421084404,
+      "gradient_energy_ratio": 1.0304914712905884,
+      "old_black_fraction": 2.9296875e-05,
+      "new_black_fraction": 3.90625e-05
+    }
+  ],
+  "limits": "Raster correspondence and texture measures are not independent geographic truth; vegetation/seam choices can differ. Alpha validity does not prove geometric support.",
+  "summary": {
+    "fast": {
+      "sites": 35,
+      "measured": 22,
+      "status_counts": {
+        "insufficient_common_valid_area": 4,
+        "insufficient_matches": 2,
+        "measured": 22,
+        "weak_geometry": 7
+      },
+      "metrics": {
+        "centre_displacement_m": {
+          "p10": 0.16476626551750548,
+          "median": 0.539363389103335,
+          "p90": 1.0848468316288846,
+          "min": 0.02401741422376391,
+          "max": 1.677168715819981
+        },
+        "rotation_deg": {
+          "p10": -1.0230012460547437,
+          "median": -0.21644784389569127,
+          "p90": 1.288227096705409,
+          "min": -1.7855408187830604,
+          "max": 2.5085912121109777
+        },
+        "inlier_residual_median_px": {
+          "p10": 0.6595515385703172,
+          "median": 0.8031783158901549,
+          "p90": 0.9383459388579825,
+          "min": 0.47311309601143814,
+          "max": 1.0091129008896547
+        },
+        "aligned_ssim": {
+          "p10": 0.43267144858837125,
+          "median": 0.6885190308094025,
+          "p90": 0.845943295955658,
+          "min": 0.3023843467235565,
+          "max": 0.923012375831604
+        },
+        "raw_ssim": {
+          "p10": 0.07813571617007256,
+          "median": 0.26323217898607254,
+          "p90": 0.7227927863597874,
+          "min": 0.028419876471161842,
+          "max": 0.8369093537330627
+        },
+        "gradient_energy_ratio": {
+          "p10": 0.7169267654418945,
+          "median": 0.9096143841743469,
+          "p90": 1.0834771752357484,
+          "min": 0.6371744275093079,
+          "max": 1.1791636943817139
+        }
+      }
+    },
+    "dense": {
+      "sites": 35,
+      "measured": 20,
+      "status_counts": {
+        "insufficient_matches": 4,
+        "measured": 20,
+        "weak_geometry": 11
+      },
+      "metrics": {
+        "centre_displacement_m": {
+          "p10": 0.035363825708114055,
+          "median": 0.2930920977972762,
+          "p90": 0.7567329257504284,
+          "min": 0.020855815239187052,
+          "max": 2.5706867117928436
+        },
+        "rotation_deg": {
+          "p10": -0.6871330591654234,
+          "median": -0.0006335539266385179,
+          "p90": 0.4364912350738693,
+          "min": -1.4235556443776505,
+          "max": 1.546861919065876
+        },
+        "inlier_residual_median_px": {
+          "p10": 0.729599236353589,
+          "median": 0.8015509924749378,
+          "p90": 1.011244460995717,
+          "min": 0.5910364329808874,
+          "max": 1.0147925591314948
+        },
+        "aligned_ssim": {
+          "p10": 0.4762830048799515,
+          "median": 0.5878843069076538,
+          "p90": 0.7798798620700836,
+          "min": 0.26932770013809204,
+          "max": 0.908199667930603
+        },
+        "raw_ssim": {
+          "p10": 0.12033569738268853,
+          "median": 0.44347260892391205,
+          "p90": 0.6186429917812348,
+          "min": 0.03779038041830063,
+          "max": 0.838448703289032
+        },
+        "gradient_energy_ratio": {
+          "p10": 0.9528464853763581,
+          "median": 1.0501065850257874,
+          "p90": 1.1828750729560853,
+          "min": 0.8675655126571655,
+          "max": 1.4218450784683228
+        }
+      }
+    }
+  },
+  "elapsed_seconds": 27.1613929271698
+}

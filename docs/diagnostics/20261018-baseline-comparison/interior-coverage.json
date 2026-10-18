@@ -1,0 +1,30 @@
+{
+  "fast": {
+    "25": {
+      "old_core_area_m2": 612755.8999811262,
+      "retained_fraction": 0.9262401964106302
+    },
+    "50": {
+      "old_core_area_m2": 541328.4043194205,
+      "retained_fraction": 0.9484540563289392
+    },
+    "100": {
+      "old_core_area_m2": 411480.5310122147,
+      "retained_fraction": 0.9814448514370342
+    }
+  },
+  "dense": {
+    "25": {
+      "old_core_area_m2": 879948.8490839899,
+      "retained_fraction": 0.9976808481284662
+    },
+    "50": {
+      "old_core_area_m2": 795720.1353776082,
+      "retained_fraction": 1.0000000000000515
+    },
+    "100": {
+      "old_core_area_m2": 639434.564873904,
+      "retained_fraction": 0.9999999999999796
+    }
+  }
+}

@@ -1,0 +1,641 @@
+{
+  "method": "Native 320px windows centred to nearest native pixel, no image warp/resampling; mean Sobel gradient energy after Gaussian sigma 0/1/2 native pixels. Texture proxy, not accuracy or guaranteed perceptual sharpness.",
+  "summary": {
+    "fast": {
+      "0.0": {
+        "sites": 31,
+        "median": 0.9386333888060073,
+        "p10": 0.7395694905950405,
+        "p90": 1.0982528010254156
+      },
+      "1.0": {
+        "sites": 31,
+        "median": 0.9572059072262605,
+        "p10": 0.7673025422664296,
+        "p90": 1.1303581110755516
+      },
+      "2.0": {
+        "sites": 31,
+        "median": 0.9783110121583644,
+        "p10": 0.8369914396771714,
+        "p90": 1.119006424973307
+      }
+    },
+    "dense": {
+      "0.0": {
+        "sites": 35,
+        "median": 0.9894330664862159,
+        "p10": 0.8616933442401673,
+        "p90": 1.13666663458706
+      },
+      "1.0": {
+        "sites": 35,
+        "median": 0.9983347365581144,
+        "p10": 0.9014913835148561,
+        "p90": 1.1503350333735014
+      },
+      "2.0": {
+        "sites": 35,
+        "median": 1.0047090636675606,
+        "p10": 0.8840644741195391,
+        "p90": 1.1438655694011448
+      }
+    }
+  },
+  "sites": [
+    {
+      "product": "fast",
+      "site": "grid-2-1",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.2726143327670875,
+        "1.0": 0.3699501648395946,
+        "2.0": 0.6445053720598861
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-2-2",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.7573501145272316,
+        "1.0": 0.8416289754086759,
+        "2.0": 0.9978334813517569
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-2-3",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.8966683408703965,
+        "1.0": 0.9121746744534682,
+        "2.0": 0.9563385845234026
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-2-4",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.0462932876099251,
+        "1.0": 1.1303581110755516,
+        "2.0": 1.272386485187679
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-2-5",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9704506802192026,
+        "1.0": 0.9287416669662807,
+        "2.0": 0.9233817129918669
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-3-0",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.7395694905950405,
+        "1.0": 0.7673025422664296,
+        "2.0": 0.821760099813939
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-3-1",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9890603250430424,
+        "1.0": 0.9813378314673147,
+        "2.0": 0.9883719018764765
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-3-2",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.7587700624015918,
+        "1.0": 0.819749077782965,
+        "2.0": 0.9164210157666874
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-3-3",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9284405843091561,
+        "1.0": 0.9347962695127425,
+        "2.0": 0.9510730830663611
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-3-4",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.8213348029322872,
+        "1.0": 0.8656645092897,
+        "2.0": 0.9125399963833256
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-3-5",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.852119362175732,
+        "1.0": 0.9062859608061499,
+        "2.0": 0.9399569395873948
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-3-6",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.6400536839083719,
+        "1.0": 0.6674474736043046,
+        "2.0": 0.7394251014262699
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-4-0",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.4282554488400219,
+        "1.0": 1.1969964524109296,
+        "2.0": 0.8947738312055656
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-4-1",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.068523651225647,
+        "1.0": 1.0344129931260626,
+        "2.0": 1.009582556107699
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-4-2",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.0367687377996457,
+        "1.0": 1.0594018319873286,
+        "2.0": 1.1037636517933362
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-4-3",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9228249484931574,
+        "1.0": 0.9591541620336221,
+        "2.0": 1.0170818108673902
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-4-4",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.7939723629375469,
+        "1.0": 0.8333358324360726,
+        "2.0": 0.9037206479441344
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-4-5",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.000973732530603,
+        "1.0": 1.0258559576595534,
+        "2.0": 1.0440408510920804
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-4-6",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9505394246533241,
+        "1.0": 0.9655209358232527,
+        "2.0": 0.9881916772222743
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-5-1",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.1800505273880808,
+        "1.0": 1.1631572977572266,
+        "2.0": 1.119006424973307
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-5-2",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.0088072244793662,
+        "1.0": 1.0685846854907222,
+        "2.0": 1.1263545389702145
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-5-3",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.015358618547951,
+        "1.0": 1.014470891734357,
+        "2.0": 1.0203894319801212
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-5-4",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9362841886878593,
+        "1.0": 0.9572059072262605,
+        "2.0": 0.9783110121583644
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-5-5",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9629003516174124,
+        "1.0": 1.017205345593546,
+        "2.0": 1.0705078584987235
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-6-3",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.8055756992654947,
+        "1.0": 0.8140484690268145,
+        "2.0": 0.8369914396771714
+      }
+    },
+    {
+      "product": "fast",
+      "site": "grid-6-4",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9386333888060073,
+        "1.0": 0.927717842384986,
+        "2.0": 0.9063451986112087
+      }
+    },
+    {
+      "product": "fast",
+      "site": "weak-1",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9152021273228023,
+        "1.0": 0.9365696211801166,
+        "2.0": 0.9647856314575662
+      }
+    },
+    {
+      "product": "fast",
+      "site": "weak-2",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.6748559060910729,
+        "1.0": 0.7562943168764764,
+        "2.0": 0.893005026088491
+      }
+    },
+    {
+      "product": "fast",
+      "site": "weak-3",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.0982528010254156,
+        "1.0": 1.1094457295990356,
+        "2.0": 1.099726310340074
+      }
+    },
+    {
+      "product": "fast",
+      "site": "weak-4",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.1721144674307722,
+        "1.0": 1.223934284406783,
+        "2.0": 1.2738859146315706
+      }
+    },
+    {
+      "product": "fast",
+      "site": "weak-5",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9977415217824739,
+        "1.0": 1.0139328991624266,
+        "2.0": 1.055329168630739
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-0-4",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.7607138076378815,
+        "1.0": 0.7760296511968557,
+        "2.0": 0.8315491648637402
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-1-3",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.2775829445183278,
+        "1.0": 1.2420672231389387,
+        "2.0": 1.1924529739522236
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-1-4",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9327903578535459,
+        "1.0": 0.9520976937920052,
+        "2.0": 0.995550312654811
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-1-5",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.4116175077230184,
+        "1.0": 1.256232730500032,
+        "2.0": 1.1568646732710892
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-2-1",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.992592444934331,
+        "1.0": 1.0266350218898084,
+        "2.0": 1.0189417354115224
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-2-2",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9863231915095692,
+        "1.0": 1.002313278796721,
+        "2.0": 1.026314697525638
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-2-3",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.8533116947055355,
+        "1.0": 0.8236829915740027,
+        "2.0": 0.8354760370203169
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-2-4",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.0772342546946398,
+        "1.0": 1.000187706701499,
+        "2.0": 0.8935158656738157
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-2-5",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.7878284937480513,
+        "1.0": 0.9029415275579411,
+        "2.0": 0.893347569292296
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-3-0",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9797681338970595,
+        "1.0": 1.0467619942452915,
+        "2.0": 1.124366913596228
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-3-1",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.0835399376078703,
+        "1.0": 0.9956156640182015,
+        "2.0": 0.9726484582233716
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-3-2",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.1241039959588746,
+        "1.0": 1.0748787001804312,
+        "2.0": 1.014482899008151
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-3-3",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.1450417270058502,
+        "1.0": 1.1999347291691396,
+        "2.0": 1.4343896218085683
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-3-4",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.6938529756681261,
+        "1.0": 0.7504151701385456,
+        "2.0": 0.808609744419347
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-3-5",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.0129381349024034,
+        "1.0": 0.9663243994615944,
+        "2.0": 0.9648369830095973
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-3-6",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.8742658185421149,
+        "1.0": 0.9117444977500876,
+        "2.0": 0.8778757440043679
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-4-0",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9658787917636347,
+        "1.0": 0.9957959398911962,
+        "2.0": 1.0047090636675606
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-4-1",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9859040306492745,
+        "1.0": 1.0093656195909095,
+        "2.0": 1.010969436946257
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-4-2",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9965328378195286,
+        "1.0": 1.0105808391090454,
+        "2.0": 1.0192057977799507
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-4-3",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.0177777454191308,
+        "1.0": 0.9951311339851885,
+        "2.0": 0.9775561839924671
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-4-4",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.0278803524000832,
+        "1.0": 1.0107269668071874,
+        "2.0": 0.9946827701033792
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-4-5",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9246070416627039,
+        "1.0": 0.9379153201683886,
+        "2.0": 0.9439924573508204
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-4-6",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9701088681042471,
+        "1.0": 1.0017464435851553,
+        "2.0": 1.0247029841400157
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-5-1",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9952790813266469,
+        "1.0": 0.9983347365581144,
+        "2.0": 1.020039463017779
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-5-2",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9385854337399394,
+        "1.0": 0.9605596312374572,
+        "2.0": 0.98268456967096
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-5-3",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.0546558213793096,
+        "1.0": 1.0551053144424367,
+        "2.0": 1.0325065738662982
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-5-4",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.0723112653494633,
+        "1.0": 1.0759354896800437,
+        "2.0": 1.0671016987675739
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-5-5",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9249460947904575,
+        "1.0": 0.9353325458465778,
+        "2.0": 0.9554016721262981
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-6-3",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.0412607836104755,
+        "1.0": 1.0261269402895568,
+        "2.0": 1.0282425090626373
+      }
+    },
+    {
+      "product": "dense",
+      "site": "grid-6-4",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9894330664862159,
+        "1.0": 0.9948560266132047,
+        "2.0": 1.0130611354938033
+      }
+    },
+    {
+      "product": "dense",
+      "site": "weak-1",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.3015692687182954,
+        "1.0": 1.2979047226332652,
+        "2.0": 1.2434314044775603
+      }
+    },
+    {
+      "product": "dense",
+      "site": "weak-2",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9766183339349659,
+        "1.0": 1.0084930369345921,
+        "2.0": 1.011872331625094
+      }
+    },
+    {
+      "product": "dense",
+      "site": "weak-3",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 1.0180125706822118,
+        "1.0": 0.9629968642494515,
+        "2.0": 0.9504190867285727
+      }
+    },
+    {
+      "product": "dense",
+      "site": "weak-4",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9727944062530848,
+        "1.0": 0.9476071675735823,
+        "2.0": 0.9688372979348114
+      }
+    },
+    {
+      "product": "dense",
+      "site": "weak-5",
+      "new_to_old_gradient_energy_ratio_by_sigma_px": {
+        "0.0": 0.9059445569899641,
+        "1.0": 0.9005246208194662,
+        "2.0": 0.9078224872621163
+      }
+    }
+  ]
+}

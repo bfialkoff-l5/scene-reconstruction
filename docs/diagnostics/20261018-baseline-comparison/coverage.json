@@ -1,0 +1,181 @@
+{
+  "grid_m": 1,
+  "threshold_alpha": 127,
+  "units": "approximately m2; nearest samples at 1m grid centres, not surveyed or independently verified photographic support",
+  "bounds_utm": [
+    663916,
+    3492061,
+    665048,
+    3493259
+  ],
+  "products": {
+    "fast": {
+      "old_valid": 688571,
+      "new_valid": 667778,
+      "both": 611191,
+      "lost": 77380,
+      "gained": 56587,
+      "old_area_retained_fraction": 0.8876223366944004,
+      "new_area_change_fraction": -0.030197321699577784
+    },
+    "dense": {
+      "old_valid": 967942,
+      "new_valid": 975680,
+      "both": 948437,
+      "lost": 19505,
+      "gained": 27243,
+      "old_area_retained_fraction": 0.9798489992168953,
+      "new_area_change_fraction": 0.00799428064904717
+    }
+  },
+  "worst_loss_tiles": {
+    "fast": [
+      {
+        "center_utm": [
+          664412.0,
+          3492315.0
+        ],
+        "lost_m2": 1024,
+        "old_valid_m2": 1024,
+        "new_valid_m2": 0
+      },
+      {
+        "center_utm": [
+          664444.0,
+          3492315.0
+        ],
+        "lost_m2": 1024,
+        "old_valid_m2": 1024,
+        "new_valid_m2": 0
+      },
+      {
+        "center_utm": [
+          664476.0,
+          3492283.0
+        ],
+        "lost_m2": 1024,
+        "old_valid_m2": 1024,
+        "new_valid_m2": 0
+      },
+      {
+        "center_utm": [
+          664508.0,
+          3492283.0
+        ],
+        "lost_m2": 1024,
+        "old_valid_m2": 1024,
+        "new_valid_m2": 0
+      },
+      {
+        "center_utm": [
+          664540.0,
+          3492283.0
+        ],
+        "lost_m2": 1024,
+        "old_valid_m2": 1024,
+        "new_valid_m2": 0
+      },
+      {
+        "center_utm": [
+          664572.0,
+          3492283.0
+        ],
+        "lost_m2": 1024,
+        "old_valid_m2": 1024,
+        "new_valid_m2": 0
+      },
+      {
+        "center_utm": [
+          664604.0,
+          3492283.0
+        ],
+        "lost_m2": 1024,
+        "old_valid_m2": 1024,
+        "new_valid_m2": 0
+      },
+      {
+        "center_utm": [
+          664636.0,
+          3492283.0
+        ],
+        "lost_m2": 1024,
+        "old_valid_m2": 1024,
+        "new_valid_m2": 0
+      }
+    ],
+    "dense": [
+      {
+        "center_utm": [
+          664732.0,
+          3492091.0
+        ],
+        "lost_m2": 990,
+        "old_valid_m2": 1024,
+        "new_valid_m2": 34
+      },
+      {
+        "center_utm": [
+          664700.0,
+          3492091.0
+        ],
+        "lost_m2": 918,
+        "old_valid_m2": 1024,
+        "new_valid_m2": 106
+      },
+      {
+        "center_utm": [
+          664668.0,
+          3492091.0
+        ],
+        "lost_m2": 843,
+        "old_valid_m2": 1024,
+        "new_valid_m2": 181
+      },
+      {
+        "center_utm": [
+          664764.0,
+          3492123.0
+        ],
+        "lost_m2": 795,
+        "old_valid_m2": 1017,
+        "new_valid_m2": 222
+      },
+      {
+        "center_utm": [
+          664636.0,
+          3492091.0
+        ],
+        "lost_m2": 772,
+        "old_valid_m2": 1024,
+        "new_valid_m2": 252
+      },
+      {
+        "center_utm": [
+          664796.0,
+          3492155.0
+        ],
+        "lost_m2": 763,
+        "old_valid_m2": 787,
+        "new_valid_m2": 24
+      },
+      {
+        "center_utm": [
+          664828.0,
+          3492219.0
+        ],
+        "lost_m2": 726,
+        "old_valid_m2": 904,
+        "new_valid_m2": 178
+      },
+      {
+        "center_utm": [
+          664604.0,
+          3492091.0
+        ],
+        "lost_m2": 700,
+        "old_valid_m2": 1024,
+        "new_valid_m2": 324
+      }
+    ]
+  }
+}

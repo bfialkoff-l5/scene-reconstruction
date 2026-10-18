@@ -123,3 +123,13 @@ change to the frozen recipe.
 Detailed evidence: `diagnostics/20261018-odm-integration.json` and
 `diagnostics/20261018-odm-geometry-agreement.json`. The recommended subsequent
 SCAN control audit is in `SCAN_IMPROVEMENT_PLAN.md`; no corrections were applied.
+
+## Broader baseline comparison
+
+A subsequent fixed-patch and streamed mask/cloud audit found that the camera
+network and dense products reproduce broadly, while the fast ortho has a
+substantial automatic-crop change and some local texture variation. All measured
+old-fast area is present in the new saved pre-crop raster, so the coverage loss
+can be addressed at export without another reconstruction. Do not promote the
+new fast export over the preferred accepted map merely from camera agreement.
+See [the full measured comparison](BASELINE_COMPARISON_20261018.md).

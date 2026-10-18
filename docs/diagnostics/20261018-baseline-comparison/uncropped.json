@@ -1,0 +1,12 @@
+{
+  "method": "Same common 1m alpha grid; compare existing original.tif before automatic cropping. Read-only, no export or reconstruction rerun.",
+  "source": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-integrated-five-20261018-v1/fast/odm_input/odm_orthophoto/odm_orthophoto.original.tif",
+  "counts": {
+    "old_valid": 688571,
+    "new_uncut_within_old": 688571,
+    "current_fast_lost": 77380,
+    "current_fast_lost_present_in_uncut": 77380,
+    "old_valid_fraction_present_in_new_uncut": 1.0,
+    "lost_fraction_recoverable_from_existing_uncut": 1.0
+  }
+}
