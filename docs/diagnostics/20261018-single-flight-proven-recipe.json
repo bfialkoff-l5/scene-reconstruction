@@ -1,0 +1,705 @@
+{
+  "schema": "eitan-proven-recipe-single-flight-v1",
+  "date_utc": "2026-10-18",
+  "completed_utc": "2026-10-18T08:39:50Z",
+  "run": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-single-proven-20261018",
+  "purpose": "Hold all 416 image bytes and selected frame IDs fixed; restore complete proven ODM recipe rather than changing selection.",
+  "input_selection_sha256": "ac4b94ae34fc0a824149705b210a83a3841291f2d38886d27ac77bc0050f2b8e",
+  "camera_seed_source": "/home/ubuntu/scene-reconstruction-worktrees/experiments/20261015-corpus-frames/frame-only/odm_input/cameras.json",
+  "camera_seed_sha256": "54e6bafcc5491304d1cabeff5db71c2a499e6c7c35221564f22a45d3363b2347",
+  "camera_mode": "one shared physical camera; exact historical lab seed with self-calibration during native reconstruction",
+  "recipe": {
+    "image": "sha256:6540018edf6468ba9f2cedc6ef73876e179123f803d603b1de3dada413ccc121",
+    "feature_quality": "high",
+    "feature_type": "dspsift",
+    "matcher_type": "flann",
+    "matcher_neighbors": 64,
+    "gps_accuracy": 0.5,
+    "max_concurrency": 16,
+    "sfm_algorithm": "incremental",
+    "auto_boundary": true,
+    "fast_orthophoto": true
+  },
+  "selected_images": 416,
+  "registered_images": 415,
+  "landmarks": 63982,
+  "reconstruction_statistics": {
+    "components": 1,
+    "has_gps": true,
+    "has_gcp": false,
+    "initial_points_count": 76285,
+    "initial_shots_count": 416,
+    "reconstructed_points_count": 63982,
+    "reconstructed_shots_count": 415,
+    "observations_count": 426968,
+    "average_track_length": 6.673251852083398,
+    "average_track_length_over_two": 7.957085649393342,
+    "histogram_track_length": {
+      "2": 13789,
+      "3": 10344,
+      "4": 7768,
+      "5": 5597,
+      "6": 4515,
+      "7": 3489,
+      "8": 2842,
+      "9": 2310,
+      "10": 1896,
+      "11": 1624,
+      "12": 1336,
+      "13": 1168,
+      "14": 1021,
+      "15": 934,
+      "16": 697,
+      "17": 643,
+      "18": 579,
+      "19": 465,
+      "20": 417,
+      "21": 350,
+      "22": 312,
+      "23": 284,
+      "24": 260,
+      "25": 209,
+      "26": 147,
+      "27": 138,
+      "28": 131,
+      "29": 91,
+      "30": 113,
+      "31": 91,
+      "32": 72,
+      "33": 57,
+      "34": 46,
+      "35": 33,
+      "36": 39,
+      "37": 19,
+      "38": 16,
+      "39": 15,
+      "40": 16,
+      "41": 17,
+      "42": 15,
+      "43": 10,
+      "44": 12,
+      "45": 8,
+      "46": 8,
+      "47": 1,
+      "48": 3,
+      "49": 3,
+      "50": 4,
+      "51": 3,
+      "52": 4,
+      "53": 3,
+      "54": 2,
+      "55": 1,
+      "56": 2,
+      "57": 3,
+      "58": 3,
+      "59": 2,
+      "60": 2,
+      "61": 1,
+      "62": 1,
+      "65": 1
+    },
+    "reprojection_error_normalized": 0.18552438811082764,
+    "reprojection_error_pixels": 1.111456701553397,
+    "reprojection_error_angular": 0.0004908494640717688,
+    "reprojection_histogram_normalized": [
+      [
+        28657.0,
+        54598.0,
+        60764.0,
+        55718.0,
+        46863.0,
+        37458.0,
+        28851.0,
+        21941.0,
+        16477.0,
+        12117.0,
+        9113.0,
+        6657.0,
+        4983.0,
+        3663.0,
+        2676.0,
+        2075.0,
+        1561.0,
+        1111.0,
+        902.0,
+        649.0,
+        543.0,
+        399.0,
+        297.0,
+        219.0,
+        148.0,
+        131.0,
+        57.0,
+        49.0,
+        18.0,
+        7.0
+      ],
+      [
+        1.4980836502257079e-05,
+        0.03817267432123341,
+        0.07633036780596457,
+        0.11448806129069572,
+        0.15264575477542688,
+        0.19080344826015805,
+        0.22896114174488919,
+        0.2671188352296204,
+        0.3052765287143515,
+        0.34343422219908265,
+        0.38159191568381384,
+        0.419749609168545,
+        0.4579073026532761,
+        0.4960649961380073,
+        0.5342226896227386,
+        0.5723803831074696,
+        0.6105380765922008,
+        0.648695770076932,
+        0.6868534635616631,
+        0.7250111570463943,
+        0.7631688505311255,
+        0.8013265440158566,
+        0.8394842375005878,
+        0.877641930985319,
+        0.91579962447005,
+        0.9539573179547812,
+        0.9921150114395124,
+        1.0302727049242435,
+        1.0684303984089747,
+        1.1065880918937057,
+        1.1447457853784369
+      ]
+    ],
+    "reprojection_histogram_pixels": [
+      [
+        11589.0,
+        23292.0,
+        31069.0,
+        35503.0,
+        35670.0,
+        34266.0,
+        31479.0,
+        28057.0,
+        24619.0,
+        21608.0,
+        18365.0,
+        15615.0,
+        13365.0,
+        11388.0,
+        9580.0,
+        8125.0,
+        7039.0,
+        5892.0,
+        5069.0,
+        4319.0,
+        3774.0,
+        3293.0,
+        2903.0,
+        2582.0,
+        2202.0,
+        2007.0,
+        1770.0,
+        1605.0,
+        1413.0,
+        1244.0
+      ],
+      [
+        5.4430790619083317e-05,
+        0.1333846288729214,
+        0.2667148269552237,
+        0.40004502503752604,
+        0.5333752231198283,
+        0.6667054212021306,
+        0.800035619284433,
+        0.9333658173667353,
+        1.0666960154490377,
+        1.20002621353134,
+        1.3333564116136423,
+        1.4666866096959446,
+        1.600016807778247,
+        1.7333470058605494,
+        1.8666772039428516,
+        2.0000074020251537,
+        2.133337600107456,
+        2.2666677981897587,
+        2.399997996272061,
+        2.5333281943543633,
+        2.6666583924366654,
+        2.799988590518968,
+        2.93331878860127,
+        3.0666489866835724,
+        3.199979184765875,
+        3.333309382848177,
+        3.4666395809304795,
+        3.5999697790127816,
+        3.733299977095084,
+        3.866630175177386,
+        3.9999603732596882
+      ]
+    ],
+    "reprojection_histogram_angular": [
+      [
+        12362.0,
+        24911.0,
+        32946.0,
+        37136.0,
+        36949.0,
+        35132.0,
+        32013.0,
+        28017.0,
+        24527.0,
+        21332.0,
+        17860.0,
+        15059.0,
+        12842.0,
+        10748.0,
+        9076.0,
+        7716.0,
+        6449.0,
+        5548.0,
+        4665.0,
+        4025.0,
+        3476.0,
+        3003.0,
+        2771.0,
+        2325.0,
+        2028.0,
+        1795.0,
+        1606.0,
+        1204.0,
+        856.0,
+        325.0
+      ],
+      [
+        2.1073424255447017e-08,
+        6.141162312616941e-05,
+        0.00012280217282808337,
+        0.00018419272252999733,
+        0.0002455832722319113,
+        0.00030697382193382524,
+        0.0003683643716357392,
+        0.00042975492133765316,
+        0.0004911454710395671,
+        0.000552536020741481,
+        0.000613926570443395,
+        0.000675317120145309,
+        0.0007367076698472229,
+        0.0007980982195491368,
+        0.0008594887692510508,
+        0.0009208793189529648,
+        0.0009822698686548787,
+        0.0010436604183567926,
+        0.0011050509680587065,
+        0.0011664415177606207,
+        0.0012278320674625346,
+        0.0012892226171644485,
+        0.0013506131668663626,
+        0.0014120037165682765,
+        0.0014733942662701904,
+        0.0015347848159721043,
+        0.0015961753656740182,
+        0.0016575659153759323,
+        0.0017189564650778462,
+        0.0017803470147797601,
+        0.0018417375644816743
+      ]
+    ]
+  },
+  "final_camera": {
+    "v2   1920 1080 brown 0.85": {
+      "projection_type": "brown",
+      "width": 1920,
+      "height": 1080,
+      "focal_x": 1.1306306613194046,
+      "focal_y": 1.1315728614581055,
+      "c_x": 0.013767411068361676,
+      "c_y": 0.036797179703823304,
+      "k1": -0.10034371969466656,
+      "k2": 0.03071106440612364,
+      "p1": 0.0066817132211542726,
+      "p2": 0.0020202674954091712,
+      "k3": 0.5607614465705607
+    }
+  },
+  "baseline_comparisons": {
+    "corpus380": {
+      "cameras": 27,
+      "raw_horizontal_disagreement_m": {
+        "median": 0.24158625272844267,
+        "p90": 0.8160868874151758,
+        "p95": 0.885850456132495,
+        "max": 1.1630830445367795
+      },
+      "raw_median_offset_enu_m": [
+        -0.006884881528094411,
+        -0.051012296695262194,
+        -0.09584509022533894
+      ],
+      "diagnostic_similarity": {
+        "scale": 1.0001792010507953,
+        "rotation": [
+          [
+            0.9999994297633794,
+            0.0002070145460478003,
+            0.0010476726082518197
+          ],
+          [
+            -0.0002067261117090935,
+            0.9999999407067077,
+            -0.00027541041410621446
+          ],
+          [
+            -0.0010477295600937063,
+            0.00027519367577246757,
+            0.9999994132654333
+          ]
+        ],
+        "rotation_angle_deg": 0.06318829923967675,
+        "translation_m": [
+          -842.1459862720221,
+          -488.1625278056599,
+          -264.9599112349327
+        ]
+      },
+      "after_similarity_3d_disagreement_m": {
+        "median": 0.2637974064277418,
+        "p90": 1.0132373124536815,
+        "p95": 1.2250567309204103,
+        "max": 1.6675519638330412
+      },
+      "after_similarity_horizontal_disagreement_m": {
+        "median": 0.21851191827555316,
+        "p90": 0.8196499424439597,
+        "p95": 0.9349639422256171,
+        "max": 1.123126543034613
+      },
+      "after_similarity_vertical_absolute_disagreement_m": {
+        "median": 0.12196438050273173,
+        "p90": 0.5954518689623741,
+        "p95": 0.7886326354860386,
+        "max": 1.2326055007237926
+      },
+      "raw_orientation_disagreement_deg": {
+        "median": 0.1545608546714272,
+        "p90": 0.46246556016154017,
+        "p95": 0.49303373658533967,
+        "max": 0.7137899688681829
+      },
+      "after_similarity_orientation_disagreement_deg": {
+        "median": 0.1563766801528016,
+        "p90": 0.51317045013366,
+        "p95": 0.5408336986800516,
+        "max": 0.7555710755182568
+      }
+    },
+    "july475": {
+      "cameras": 37,
+      "raw_horizontal_disagreement_m": {
+        "median": 0.11672570405729572,
+        "p90": 0.3682597763953461,
+        "p95": 0.46296423330800346,
+        "max": 2.405377865858092
+      },
+      "raw_median_offset_enu_m": [
+        -0.024741629720665514,
+        -0.005695450585335493,
+        -0.001316070556640625
+      ],
+      "diagnostic_similarity": {
+        "scale": 1.0000030802251736,
+        "rotation": [
+          [
+            0.9999999669613834,
+            0.00010316063435290913,
+            0.00023544663003762702
+          ],
+          [
+            -0.00010318546628791065,
+            0.9999999891157225,
+            0.00010545765190965052
+          ],
+          [
+            -0.00023543574839664415,
+            -0.00010548194309573801,
+            0.9999999667217846
+          ]
+        ],
+        "rotation_angle_deg": 0.01591968260179627,
+        "translation_m": [
+          -362.39321792835835,
+          57.83811410097405,
+          524.8873872391554
+        ]
+      },
+      "after_similarity_3d_disagreement_m": {
+        "median": 0.11652252781292204,
+        "p90": 0.43974812253617507,
+        "p95": 0.4836326670653849,
+        "max": 2.4143476193047326
+      },
+      "after_similarity_horizontal_disagreement_m": {
+        "median": 0.10052766763549627,
+        "p90": 0.36723735489621967,
+        "p95": 0.4714647393270447,
+        "max": 2.410452287622952
+      },
+      "after_similarity_vertical_absolute_disagreement_m": {
+        "median": 0.05669126217367193,
+        "p90": 0.19877133535820798,
+        "p95": 0.2365326532723656,
+        "max": 0.29221864048008683
+      },
+      "raw_orientation_disagreement_deg": {
+        "median": 0.09762816461891081,
+        "p90": 0.24891381492752013,
+        "p95": 0.4311231879066686,
+        "max": 0.5524906135262804
+      },
+      "after_similarity_orientation_disagreement_deg": {
+        "median": 0.10041326289589259,
+        "p90": 0.2595734712756594,
+        "p95": 0.43919264473990566,
+        "max": 0.5376602997135572
+      }
+    }
+  },
+  "coordinate_policy": "Read explicit reconstruction.topocentric.json for native ENU and project to UTM once; regional exported checkpoints use their declared UTM origin directly.",
+  "historical_common_frame_pixel_comparisons": [
+    {
+      "name": "004108.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 1.6965395126028806,
+      "max_absolute_channel_difference": 10.0
+    },
+    {
+      "name": "004221.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 1.305812114197531,
+      "max_absolute_channel_difference": 9.0
+    },
+    {
+      "name": "004233.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 1.2502536651234568,
+      "max_absolute_channel_difference": 9.0
+    },
+    {
+      "name": "004245.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 1.2206746720679011,
+      "max_absolute_channel_difference": 9.0
+    },
+    {
+      "name": "004281.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 1.2045817258230453,
+      "max_absolute_channel_difference": 8.0
+    },
+    {
+      "name": "004306.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 1.194065072016461,
+      "max_absolute_channel_difference": 8.0
+    },
+    {
+      "name": "004455.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 1.3395735275205762,
+      "max_absolute_channel_difference": 6.0
+    },
+    {
+      "name": "004467.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 1.3380237268518518,
+      "max_absolute_channel_difference": 6.0
+    },
+    {
+      "name": "004564.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 1.2129885223765433,
+      "max_absolute_channel_difference": 7.0
+    },
+    {
+      "name": "004683.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 1.574775591563786,
+      "max_absolute_channel_difference": 8.0
+    },
+    {
+      "name": "004883.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 1.8794749871399177,
+      "max_absolute_channel_difference": 11.0
+    },
+    {
+      "name": "005009.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 1.7382582626028806,
+      "max_absolute_channel_difference": 10.0
+    },
+    {
+      "name": "005027.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 1.685080697016461,
+      "max_absolute_channel_difference": 10.0
+    },
+    {
+      "name": "005705.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 2.152345679012346,
+      "max_absolute_channel_difference": 14.0
+    },
+    {
+      "name": "006423.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 2.454747299382716,
+      "max_absolute_channel_difference": 14.0
+    },
+    {
+      "name": "006888.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 3.651892682613169,
+      "max_absolute_channel_difference": 14.0
+    },
+    {
+      "name": "007955.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 2.6121894290123455,
+      "max_absolute_channel_difference": 11.0
+    },
+    {
+      "name": "008529.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 1.56881735468107,
+      "max_absolute_channel_difference": 11.0
+    },
+    {
+      "name": "008607.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 2.128332851080247,
+      "max_absolute_channel_difference": 11.0
+    },
+    {
+      "name": "008643.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 2.4735566165123455,
+      "max_absolute_channel_difference": 11.0
+    },
+    {
+      "name": "008715.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 1.7203303433641974,
+      "max_absolute_channel_difference": 10.0
+    },
+    {
+      "name": "008831.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 3.1410352366255143,
+      "max_absolute_channel_difference": 11.0
+    },
+    {
+      "name": "008884.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 3.5368537808641975,
+      "max_absolute_channel_difference": 12.0
+    },
+    {
+      "name": "009121.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 4.134941004372428,
+      "max_absolute_channel_difference": 13.0
+    },
+    {
+      "name": "009401.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 5.208705471965021,
+      "max_absolute_channel_difference": 14.0
+    },
+    {
+      "name": "009968.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 2.950500417952675,
+      "max_absolute_channel_difference": 12.0
+    },
+    {
+      "name": "010139.png",
+      "identical": false,
+      "mean_absolute_channel_difference": 1.9249826388888889,
+      "max_absolute_channel_difference": 12.0
+    }
+  ],
+  "historical_common_frames_rotation_identical": [
+    "004108.png",
+    "004221.png",
+    "004233.png",
+    "004245.png",
+    "004281.png",
+    "004306.png",
+    "004455.png",
+    "004467.png",
+    "004564.png",
+    "004683.png",
+    "004883.png",
+    "005009.png",
+    "005027.png",
+    "005705.png",
+    "006423.png",
+    "006888.png",
+    "007955.png",
+    "008529.png",
+    "008607.png",
+    "008643.png",
+    "008715.png",
+    "008831.png",
+    "008884.png",
+    "009121.png",
+    "009401.png",
+    "009968.png",
+    "010139.png"
+  ],
+  "pixel_policy": "Preserve exact bytes from the preceding 416-frame run to isolate reconstruction recipe. Historical extraction used another decoder build; record any pixel differences explicitly.",
+  "historical_geometry_imported": false,
+  "product_recovery": {
+    "first_container": "eitan-single-proven-20261018",
+    "first_failure": "Meshing temp files attempted in unwritable default /code workdir. No OOM.",
+    "completed_container": "eitan-single-proven-products-20261018",
+    "resume_stage": "odm_meshing",
+    "fix": "Writable NVMe working directory; complete sparse solve reused unchanged.",
+    "sparse_reconstruction_sha256_before_and_after": "7905d4ef936f4c8cc4691c5f48e689b4eaa1c5a3897d44f34ffee660b6d36218",
+    "exit_code": 0,
+    "oom_killed": false,
+    "memory_limit_gib": 40
+  },
+  "ortho": {
+    "path": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-single-proven-20261018/odm_input/odm_orthophoto/odm_orthophoto.tif",
+    "bytes": 185053964,
+    "md5": "cfae55922022f5654f83f703ea32326a",
+    "metadata": {
+      "path": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-single-proven-20261018/odm_input/odm_orthophoto/odm_orthophoto.tif",
+      "width": 13575,
+      "height": 12347,
+      "bands": 4,
+      "geotransform": [
+        664277.9811020957,
+        0.04999929700343497,
+        0.0,
+        3493059.642599279,
+        0.0,
+        -0.049998910618935244
+      ],
+      "crs_wkt": "PROJCS[\"WGS 84 / UTM zone 36N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",33],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32636\"]]",
+      "overview_levels": 0
+    }
+  },
+  "bounded_visual_review": {
+    "preview_policy": "No full-resolution raster array loaded. At most 300x300 returned pixels per source/window; paired outputs 600x325.",
+    "previews": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-single-proven-20261018/review",
+    "observations": [
+      "Broad road and field arrangement resembles the known-good baseline.",
+      "Coverage-hole flat-color fill remains; some vegetation patches retain or show more local warp/blur.",
+      "Close camera agreement establishes recovery of the reconstruction recipe; it does not prove the new selection improves weak-region ortho quality."
+    ],
+    "full_visual_acceptance": "pending_user_review"
+  },
+  "next_step": "Use the proven seeded-self-calibrating recipe for future selection comparisons. Assess weak-region and boundary changes before declaring selection or multi-flight aggregation an improvement.",
+  "five_flight_run_started": false,
+  "new_dense_reconstruction_started": false
+}

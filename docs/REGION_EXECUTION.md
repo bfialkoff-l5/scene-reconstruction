@@ -2,6 +2,21 @@
 
 The regional workflow supports one or N flights through the same entry point, independently of the older manual single-flight commands. Regional consolidation is implemented on `feat/regional-keyframe-consolidation`. The recipe is defined in [the procedure](REGION_RECONSTRUCTION_PROCEDURE.md); the integration rationale is in [the consolidation plan](REGION_CONSOLIDATION_PLAN.md).
 
+**Execution status, 2026-10-18:** the consolidated selector is validated, but the
+regional native SfM adapter has failed a real single-flight baseline comparison
+and is not promoted for production or five-flight processing. Its fixed-camera
+initialization and later gated calibration are not equivalent to the proven ODM
+recipe. Holding all 416 selected image files fixed and restoring stock ODM with
+960-pixel DSPSIFT, 64-neighbor matching, the exact historical camera seed and
+self-calibration throughout reconstruction restored close camera agreement and
+produced a completed fast ortho. See
+[the failed control](diagnostics/20261018-single-flight-regression.json) and
+[the proven-recipe rerun](diagnostics/20261018-single-flight-proven-recipe.json).
+The regional commands below still exercise the experimental native adapter;
+they do not yet route reconstruction through the proven ODM recipe. Integrate
+that recipe before treating this entry point as an accepted end-to-end procedure.
+The new ortho still has weak-area defects and awaits full user review.
+
 The launcher requires Docker and the pinned native engine image. On first use, it builds and numerically proves the small native calibration overlay on the bulk volume. A separately hashed LP64 BLAS bridge forwards three factorization kernels to the image's pinned SciPy OpenBLAS library; kernel, SuiteSparse and paired native numerical proofs gate activation. It supplies the Python environment, mounts raw inputs read-only, freezes the execution source into a content-addressed snapshot, and places generated data on the bulk output volume. It never imports an experimental reconstruction or saved frame list.
 
 ```bash
