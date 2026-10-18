@@ -60,7 +60,10 @@ def verify_engine(path):
             if metadata:
                 value=json.loads(b''.join(chunks))
                 children=value.get('manifests',[])+value.get('layers',[])
-                if 'config' in value:children.append(value['config'])
+                # An OCI manifest has a config descriptor; a config blob itself
+                # has a runtime-settings object also named "config".
+                if isinstance(value.get('config'),dict) and 'digest' in value['config']:
+                    children.append(value['config'])
                 for child in children:
                     visit(child['digest'],child.get('mediaType','').endswith('json'))
         visit(IMAGE)
