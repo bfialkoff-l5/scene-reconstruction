@@ -24,6 +24,6 @@ exec docker run --rm --cpus 4 --memory 12g --memory-swap 12g \
   --user "$(id -u):$(id -g)" \
   --mount "type=bind,source=$REGION_REPO_ROOT,target=/workspace,readonly" \
   --workdir /workspace -e PYTHONPATH=/workspace/src:/workspace \
-  -e PYTHONDONTWRITEBYTECODE=1 -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=4 \
+  -e PYTHONDONTWRITEBYTECODE=1 -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=4 -e OPENCV_FOR_THREADS_NUM=4 \
   --entrypoint /code/venv/bin/python "$REGION_TEST_IMAGE" \
   -m pytest "${REGION_TEST_TARGETS[@]}" -q -p no:cacheprovider "$@"

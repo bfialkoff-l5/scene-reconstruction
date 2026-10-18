@@ -44,7 +44,7 @@ def test_default_max_total_pairs_in_strategic_range() -> None:
 
 
 def test_pair_geometry_version_bumped() -> None:
-    assert PAIR_GEOMETRY_VERSION == "3.0.0"
+    assert PAIR_GEOMETRY_VERSION == "3.0.1"
 
 
 def test_no_duplicate_forward_knn_in_evaluate(tmp_path: Path) -> None:

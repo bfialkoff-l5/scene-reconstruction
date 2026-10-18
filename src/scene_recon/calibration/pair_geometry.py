@@ -21,7 +21,7 @@ from scene_recon.calibration.matching import MATCHING_ALGORITHM_VERSION, mutual_
 from scene_recon.calibration.scan import FrameMetrics, ScanResult, resize_for_scan
 from scene_recon.calibration.schema import PAIR_EDGE_COLUMNS
 
-PAIR_GEOMETRY_VERSION = "3.0.0"
+PAIR_GEOMETRY_VERSION = "3.0.1"
 SPATIAL_BINS = 8
 
 
@@ -1725,7 +1725,9 @@ def build_pair_geometry(
         appearance_pairs_proposed += len(appearance_stage.get("appearance_pairs", ()))
         round_appearance_pairs = set(appearance_stage.get("appearance_pairs", ()))
 
-        new_pairs = [pair for pair in pair_list if pair not in evaluated_pairs]
+        # The budget spans all expansion rounds, not each candidate pool.
+        remaining_pairs = max(0, params.max_total_pairs - len(evaluated_pairs))
+        new_pairs = [pair for pair in pair_list if pair not in evaluated_pairs][:remaining_pairs]
         eval_start = time.perf_counter()
         new_edges = _evaluate_pair_list(
             new_pairs,
@@ -1744,7 +1746,7 @@ def build_pair_geometry(
         timings.pair_count = len(pair_list)
         timings.unique_pairs_evaluated = len(evaluated_pairs)
 
-        if len(pool) >= candidate_params.hard_cap_candidates:
+        if len(evaluated_pairs) >= params.max_total_pairs or len(pool) >= candidate_params.hard_cap_candidates:
             break
         active_fraction = graph_largest_component_fraction(pool_set, tuple(edge_by_pair.values()))
         if active_fraction >= candidate_params.min_graph_component_fraction:
