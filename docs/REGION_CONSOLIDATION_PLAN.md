@@ -1,6 +1,13 @@
 # Consolidation plan: one executable regional reconstruction
 
-Status: implementation, native numerical proofs and complete raw-data smoke/resume validation passed, 2026-10-16. The full-region run and human quality review remain the final gates. Current commands are documented in [regional execution](REGION_EXECUTION.md); actual completion is recorded in each run’s stage manifests.
+Status, 2026-10-18: historical implementation and smoke/resume proofs passed,
+but the default regional reconstruction adapter failed the later baseline
+comparison. The user-accepted result uses the consolidated selector and proven
+stock ODM recipe through separate recorded launchers. The remaining integration
+work and preserved checkpoint are documented in
+[Accepted Eitan baseline](ACCEPTED_EITAN_BASELINE.md). Current execution limits are
+documented in [regional execution](REGION_EXECUTION.md); actual completion is
+recorded in each run's manifests.
 
 The behavior to implement is [Region reconstruction procedure v1](REGION_RECONSTRUCTION_PROCEDURE.md), with [the Eitan profile](profiles/eitan-region-v1.json) as the initial mission contract. The goal is one cold end-to-end run over all five raw Eitan flights, followed by download and human inspection of full products. This is consolidation of a defined recipe, not another matcher/depth/calibration experiment sweep.
 

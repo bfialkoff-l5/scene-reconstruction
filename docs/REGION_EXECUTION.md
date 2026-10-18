@@ -1,5 +1,9 @@
 # Executable regional reconstruction
 
+For the current user-accepted result and the precise consolidation status, start
+with [Accepted Eitan baseline](ACCEPTED_EITAN_BASELINE.md). Its successful recipe
+is preserved, but the public runner has not yet been rewired to that recipe.
+
 The regional workflow supports one or N flights through the same entry point, independently of the older manual single-flight commands. Regional consolidation is implemented on `feat/regional-keyframe-consolidation`. The recipe is defined in [the procedure](REGION_RECONSTRUCTION_PROCEDURE.md); the integration rationale is in [the consolidation plan](REGION_CONSOLIDATION_PLAN.md).
 
 **Execution status, 2026-10-18:** the consolidated selector is validated, but the

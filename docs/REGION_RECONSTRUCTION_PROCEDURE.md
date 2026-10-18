@@ -1,6 +1,13 @@
 # Region reconstruction procedure v1
 
-Status: implemented on `feat/region-pipeline`, 2026-10-16. The raw-data multi-flight smoke run completed all stages, including resume and asset validation. Full-region execution and human quality acceptance are separate gates; see [execution instructions](REGION_EXECUTION.md) and each run's manifests for actual outcomes.
+Status, 2026-10-18: this describes the experimental regional orchestrator, whose
+smoke run completed on `feat/region-pipeline`. Its full reconstruction adapter
+subsequently failed the baseline comparison. The user-accepted result uses the
+consolidated selector with a different, proven stock ODM reconstruction recipe
+through recorded audit launchers. See the [accepted baseline](ACCEPTED_EITAN_BASELINE.md)
+for what is preserved and the integration work still required. Smoke completion
+does not promote the default regional reconstruction path. See also
+[execution instructions](REGION_EXECUTION.md) and each run's actual manifests.
 
 Mission profile: [profiles/eitan-region-v1.json](profiles/eitan-region-v1.json). This is the runnable contract for `scripts/run-region.sh`. Parameter values are initial operating defaults frozen for the certification run, not claimed universal optima.
 
