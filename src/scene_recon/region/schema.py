@@ -81,6 +81,9 @@ def atomic_json(path, value):
 
 def load_mission(path, *, smoke=False):
     mission = json.loads(Path(path).read_text())
+    if mission.get('schema') == 'region-odm-v1':
+        from .odm_schema import load
+        return load(path, smoke=smoke)
     validate_keys(mission)
     if mission.get('schema') not in (SCHEMA, 'region-procedure-design-v1'):
         raise ValueError('Unsupported region mission schema')

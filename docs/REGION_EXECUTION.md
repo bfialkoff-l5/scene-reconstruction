@@ -1,5 +1,11 @@
 # Executable regional reconstruction
 
+> Historical experimental-engine documentation. For the integrated accepted
+> recipe, use [the native procedure](PROVEN_REGION_PIPELINE.md) and
+> `profiles/eitan-odm-v1.json`. The older `eitan-region-v1.json` still selects
+> the experimental engine described below. New one/N-flight validation is
+> recorded separately; these historical results do not certify the new path.
+
 For the current user-accepted result and the precise consolidation status, start
 with [Accepted Eitan baseline](ACCEPTED_EITAN_BASELINE.md). Its successful recipe
 is preserved, but the public runner has not yet been rewired to that recipe.

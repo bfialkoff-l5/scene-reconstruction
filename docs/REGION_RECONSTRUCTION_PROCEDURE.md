@@ -1,5 +1,11 @@
 # Region reconstruction procedure v1
 
+> Historical experimental-engine documentation. For the integrated accepted
+> recipe, use [the native procedure](PROVEN_REGION_PIPELINE.md) and
+> `profiles/eitan-odm-v1.json`. The older `eitan-region-v1.json` still selects
+> the experimental engine described below. New one/N-flight validation is
+> recorded separately; these historical results do not certify the new path.
+
 Status, 2026-10-18: this describes the experimental regional orchestrator, whose
 smoke run completed on `feat/region-pipeline`. Its full reconstruction adapter
 subsequently failed the baseline comparison. The user-accepted result uses the

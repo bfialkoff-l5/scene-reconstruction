@@ -14,7 +14,7 @@ def main():
     parser.add_argument('--detach', action='store_true')
     parser.add_argument('--match-cache-run', type=Path,
                         help='Validate and reuse raw features/matches from a prior attempt; geometry is rebuilt')
-    parser.add_argument('--stop-after', choices=['preflight', 'selection', 'sparse', 'probe', 'refinement'])
+    parser.add_argument('--stop-after', choices=['preflight', 'selection', 'sparse', 'fast-ortho', 'depth', 'probe', 'refinement'])
     args = parser.parse_args()
     if args.command == 'status':
         path = args.run / 'status.json'

@@ -1,0 +1,130 @@
+{
+  "schema": "region-odm-integration-validation-v1",
+  "unit_tests": {
+    "regional_and_products": 64,
+    "passed": 64,
+    "runtime": "pinned native Python3.12/OpenCV4.12"
+  },
+  "smoke": {
+    "run": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-integrated-smoke-single-20261018-v1",
+    "status": "complete",
+    "stages": {
+      "delivery": {
+        "status": "complete",
+        "seconds": 15.104613065719604,
+        "outputs": 11
+      },
+      "dense-products": {
+        "status": "complete",
+        "seconds": 300.386922121048,
+        "outputs": 3
+      },
+      "depth": {
+        "status": "complete",
+        "seconds": 10.708760499954224,
+        "outputs": 2
+      },
+      "fast-ortho": {
+        "status": "complete",
+        "seconds": 16.13984251022339,
+        "outputs": 1
+      },
+      "preflight": {
+        "status": "complete",
+        "seconds": 0.0008974075317382812,
+        "outputs": 0
+      },
+      "prepare": {
+        "status": "complete",
+        "seconds": 0.08051061630249023,
+        "outputs": 5
+      },
+      "selection": {
+        "status": "complete",
+        "seconds": 11.577716588973999,
+        "outputs": 32
+      },
+      "sparse": {
+        "status": "complete",
+        "seconds": 35.95753049850464,
+        "outputs": 5
+      }
+    },
+    "sparse_metrics": {
+      "selected_images": 24,
+      "registered_images": 24,
+      "landmarks": 4222,
+      "registered_fraction": 1.0,
+      "native_component_sizes": [
+        24
+      ],
+      "largest_native_component_fraction": 1.0,
+      "mean_reprojection_px": 1.1145113013712393,
+      "average_track_length": 5.40383704405495,
+      "camera_models": {
+        "v2   1920 1080 brown 0.85": {
+          "projection_type": "brown",
+          "width": 1920,
+          "height": 1080,
+          "focal_x": 1.1729137066498407,
+          "focal_y": 1.1738911429558754,
+          "c_x": 0.001975906695863856,
+          "c_y": 0.010923264397431737,
+          "k1": -0.07829786659342704,
+          "k2": 0.11523141900354619,
+          "p1": 0.0009232987835758923,
+          "p2": -0.00021831072388550887,
+          "k3": 0.5959938114260007
+        }
+      },
+      "registered_by_flight": {
+        "0088_20260122_eitan_1": 24
+      },
+      "checks": {
+        "one_shared_camera": true,
+        "registration": true,
+        "connectivity": true,
+        "reprojection": true
+      },
+      "passed": true
+    },
+    "depth": {
+      "maps": 24,
+      "dimensions": [
+        [
+          640,
+          360
+        ]
+      ],
+      "max_dimension": 640,
+      "texture_images_resized": false
+    },
+    "completed_resume_all_stages_skipped": true
+  },
+  "interruption_test": {
+    "container": "region-a047fc403c20bbe5",
+    "run": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-integrated-single-20261018-v1",
+    "interrupted_unix": 1792324967.0909805,
+    "before": {
+      "stage": "selection",
+      "status": "running",
+      "updated_unix": 1792324874.6616602
+    },
+    "after": {
+      "stage": "selection",
+      "status": "running",
+      "updated_unix": 1792324874.6616602
+    },
+    "reason": "Controlled interruption of isolated raw-input certification run; no accepted data touched"
+  },
+  "full_single": {
+    "run": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-integrated-single-20261018-v1",
+    "selected_images": 416,
+    "identical_selection_and_png_hashes_to_previous_selector": true,
+    "status": "sparse_running"
+  },
+  "full_five": {
+    "run": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-integrated-five-20261018-v1",
+    "status": "selection_running"
+  }
+}

@@ -1,5 +1,11 @@
 # Consolidation plan: one executable regional reconstruction
 
+> Historical experimental-engine documentation. For the integrated accepted
+> recipe, use [the native procedure](PROVEN_REGION_PIPELINE.md) and
+> `profiles/eitan-odm-v1.json`. The older `eitan-region-v1.json` still selects
+> the experimental engine described below. New one/N-flight validation is
+> recorded separately; these historical results do not certify the new path.
+
 Status, 2026-10-18: historical implementation and smoke/resume proofs passed,
 but the default regional reconstruction adapter failed the later baseline
 comparison. The user-accepted result uses the consolidated selector and proven

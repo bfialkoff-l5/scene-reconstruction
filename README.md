@@ -1,10 +1,11 @@
 # Scene Reconstruction
 
-For the current accepted result, frozen recipe and remaining integration work,
-start with [Accepted Eitan baseline](docs/ACCEPTED_EITAN_BASELINE.md).
-The one/N-flight selector is integrated; the public regional reconstruction
-adapter is not yet the engine that produced the accepted result. See
-[regional execution](docs/REGION_EXECUTION.md) before launching a full run.
+The accepted recipe is now available through the normal regional runner using
+`docs/profiles/eitan-odm-v1.json` (one or N flights). See
+[the consolidated procedure](docs/PROVEN_REGION_PIPELINE.md) for commands,
+checkpoint/resume behavior and validation status, and
+[the preserved accepted baseline](docs/ACCEPTED_EITAN_BASELINE.md) for the frozen
+result. The older `eitan-region-v1.json` selects a different experimental engine.
 
 Legacy manual two-step pipeline: **build** (score all frames → select keyframes → ODM layout) then **odm** (stock OpenDroneMap).
 

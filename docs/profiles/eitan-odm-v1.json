@@ -1,0 +1,40 @@
+{
+  "region_id": "eitan",
+  "raw_root": "/opt/dlami/nvme/eitan_raw",
+  "flight_ids": [
+    "0088_20260122_eitan_1",
+    "0089_20260122_eitan_2",
+    "0090_20260122_eitan_3",
+    "0091_20260122_eitan_4",
+    "0092_20260122_eitan_5"
+  ],
+  "projected_crs": "EPSG:32636",
+  "physical_camera_group": "eitan-avatar-s",
+  "terrain_retrieval_only": "/data/geo-resources/DSM/israelDTM.gpkg",
+  "schema": "region-odm-v1",
+  "selection": {
+    "initial_backbone_spacing_m": 4.0,
+    "coverage_grid_m": 5.0,
+    "candidate_time_step_s": 0.1,
+    "initial_nominal_ground_height_bracket_m": [
+      -20.0,
+      0.0,
+      20.0
+    ],
+    "direct_view_max_off_vertical_deg": 70.0,
+    "direct_view_interior_margin_fraction": 0.06,
+    "target_independent_views": 3,
+    "minimum_triangulation_angle_deg": 2.0,
+    "desired_convergence_angle_deg": 10.0,
+    "regional_consolidation": {
+      "enabled": true,
+      "direction_bin_deg": 10.0,
+      "sampling_bin_stops": 0.5,
+      "max_cell_observations": 10000000
+    }
+  },
+  "runtime_reference": {
+    "image_digest_verified_available": "sha256:6540018edf6468ba9f2cedc6ef73876e179123f803d603b1de3dada413ccc121",
+    "bulk_output_root": "/opt/dlami/nvme/eitan_recon/region-runs"
+  }
+}

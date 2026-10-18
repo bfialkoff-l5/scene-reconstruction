@@ -33,6 +33,10 @@ def growth_decision(before, after, checkpoint, mission):
 
 
 def execute(mission_path, run, *, resume=False, smoke=False, stop_after=None, match_cache_run=None):
+    if json.loads(Path(mission_path).read_text()).get('schema') == 'region-odm-v1':
+        from .odm import execute as execute_odm
+        return execute_odm(mission_path, run, resume=resume, smoke=smoke,
+                           stop_after=stop_after, match_cache_run=match_cache_run)
     from .selection import prepare_selection
     from .sfm import run_sparse, run_growth, final_refit
     from .products import probe, finalize

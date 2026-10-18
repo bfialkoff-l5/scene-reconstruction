@@ -19,21 +19,19 @@ through the recorded audit launchers.
 - The camera-view renderer provides same-frame GT/solved-pose comparisons and a
   synchronized original-versus-mesh MP4.
 
-## What is not yet consolidated
+## Pipeline integration
 
-`scripts/run-region.sh` still routes reconstruction through the older native
-adapter that failed the baseline comparison. It is supported for selection-only
-use; its full reconstruction path is not the accepted recipe. The successful
-selection-to-ODM preparation, sparse launch, bounded dense continuation and
-delivery steps currently use separate audit scripts. Do not call the current
-default regional command an accepted single-command end-to-end procedure.
+The public regional runner now dispatches the explicit `region-odm-v1` profile
+to supported preparation, sparse, fast, bounded dense and delivery modules.
+See [the consolidated procedure](PROVEN_REGION_PIPELINE.md) for commands.
+The old `region-mission-v1` profile remains the separate experimental adapter.
+The accepted artifact identities below continue to refer to the original run;
+new integration certification runs do not replace it automatically.
 
-Next consolidation work is to move these successful stages into normal modules,
-route the public runner through the proven engine, expose frozen configuration
-and stage hashes, and prove cold one-flight/N-flight execution plus safe resume.
-Do not reintroduce unvalidated automatic growth/calibration stages merely because
-they exist in the older orchestrator. Establish that integrated baseline before
-adding SCAN, depth networks, matchers, or other quality experiments.
+Cold one/N-flight and checkpoint/resume validation is being recorded under
+`eitan-integrated-*` on NVMe. Unit tests and small smoke runs do not by themselves
+establish full-region equivalence. Do not reintroduce automatic growth or
+calibration experiments into this accepted recipe version.
 
 ## Frozen recipe
 
