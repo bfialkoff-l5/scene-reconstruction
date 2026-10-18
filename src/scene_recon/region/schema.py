@@ -13,7 +13,7 @@ SECTION_KEYS = {
  'calibration': 'model sharing seed per_flight_models joint_adjustment parameter_release focal_ratio_bounds_from_seed principal_point_max_shift_fraction_of_max_image_dimension require_whole_image_invertibility bound_hit_action',
  'telemetry': 'role covariance_floor_required horizontal_sigma_floor_m vertical_sigma_floor_m_when_usable attitude_sigma_floor_deg robust_prior_loss datum_policy unresolved_absolute_height',
  'aoi': 'mode freeze_after_preflight',
- 'selection': 'initial_backbone_spacing_m coverage_grid_m candidate_time_step_s initial_nominal_pixel_search_padding initial_nominal_ground_height_bracket_m nominal_retrieval_expansion_is_not_verified_coverage expand_to_native_frame_rate_near_deficits direct_view_max_off_vertical_deg direct_view_interior_margin_fraction target_independent_views minimum_triangulation_angle_deg desired_convergence_angle_deg pure_view_count_culling context_and_bridge_views_have_separate_role over_budget_action',
+ 'selection': 'regional_consolidation initial_backbone_spacing_m coverage_grid_m candidate_time_step_s initial_nominal_pixel_search_padding initial_nominal_ground_height_bracket_m nominal_retrieval_expansion_is_not_verified_coverage expand_to_native_frame_rate_near_deficits direct_view_max_off_vertical_deg direct_view_interior_margin_fraction target_independent_views minimum_triangulation_angle_deg desired_convergence_angle_deg pure_view_count_culling context_and_bridge_views_have_separate_role over_budget_action',
  'features': 'backend matcher quality_profile geometric_verification',
  'refinement': 'deficits search_all_flights max_outer_rounds max_growth_iterations_per_batch max_proposals_per_round max_new_images_per_round discover_temporal_bridges secondary_pose_verification after_batch stop remaining_deficits_must_be_reported',
  'probe_depth': 'resolution_level min_resolution max_resolution',
@@ -25,6 +25,27 @@ SECTION_KEYS = {
  'runtime_reference': 'image_digest_verified_available cpu_threads_total bulk_output_root require_free_space_preflight write_full_bundle_on_root_disk',
  'execution': 'smoke max_initial_images threads min_free_gb max_images max_pairs native_max_bootstrap_attempts native_max_grown_candidates',
 }
+
+
+REGIONAL_SELECTION_DEFAULTS = dict(enabled=True, direction_bin_deg=10., sampling_bin_stops=.5,
+                                   max_cell_observations=10_000_000)
+
+
+def regional_selection_settings(selection):
+    """Normalize on the launcher host without importing native/image libraries."""
+    supplied=selection.get('regional_consolidation',{})
+    if not isinstance(supplied,dict) or set(supplied)-set(REGIONAL_SELECTION_DEFAULTS):
+        raise ValueError('Unknown regional_consolidation settings')
+    config={**REGIONAL_SELECTION_DEFAULTS,**supplied}
+    if type(config['enabled']) is not bool:
+        raise ValueError('regional_consolidation.enabled must be boolean')
+    for name,low,high in [('direction_bin_deg',1.,30.),('sampling_bin_stops',.1,2.)]:
+        value=config[name]
+        if type(value) not in (float,int) or not math.isfinite(value) or not low<=value<=high:
+            raise ValueError(f'Invalid regional_consolidation.{name}')
+    if type(config['max_cell_observations']) is not int or config['max_cell_observations']<1:
+        raise ValueError('regional_consolidation.max_cell_observations must be positive')
+    return config
 
 
 def validate_keys(mission):
@@ -64,6 +85,7 @@ def load_mission(path, *, smoke=False):
     if mission.get('schema') not in (SCHEMA, 'region-procedure-design-v1'):
         raise ValueError('Unsupported region mission schema')
     mission['schema'] = SCHEMA
+    mission['flight_ids'] = sorted(mission.get('flight_ids', []))
     mission.pop('status', None)
     if not mission.get('flight_ids') or len(set(mission['flight_ids'])) != len(mission['flight_ids']):
         raise ValueError('flight_ids must be nonempty and unique')
@@ -96,6 +118,7 @@ def load_mission(path, *, smoke=False):
     for key in ('max_outer_rounds', 'max_growth_iterations_per_batch', 'max_proposals_per_round', 'max_new_images_per_round'):
         if not isinstance(mission['refinement'][key], int) or mission['refinement'][key] < 1:
             raise ValueError(f'refinement.{key} must be a positive integer')
+    mission['selection']['regional_consolidation'] = regional_selection_settings(mission['selection'])
     execution = dict(mission.get('execution', {}))
     execution.setdefault('threads', mission['runtime_reference'].get('cpu_threads_total', 16))
     execution.setdefault('min_free_gb', 30)

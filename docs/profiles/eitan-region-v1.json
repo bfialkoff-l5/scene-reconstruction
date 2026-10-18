@@ -67,7 +67,13 @@
     "desired_convergence_angle_deg": 10.0,
     "pure_view_count_culling": false,
     "context_and_bridge_views_have_separate_role": true,
-    "over_budget_action": "explicit_resource_replan_or_overlapping_blocks_never_silent_coverage_loss"
+    "over_budget_action": "explicit_resource_replan_or_overlapping_blocks_never_silent_coverage_loss",
+    "regional_consolidation": {
+      "enabled": true,
+      "direction_bin_deg": 10.0,
+      "sampling_bin_stops": 0.5,
+      "max_cell_observations": 10000000
+    }
   },
   "features": {
     "backend": "native_DSPSIFT",

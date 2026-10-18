@@ -36,3 +36,27 @@ def test_cold_raw_two_flight_selection_and_mode_conflict(tmp_path,monkeypatch):
     result=prepare_selection(run,mission);assert 6<=len(result['rows'])<=20;assert len({r['flight'] for r in result['rows']})==2;assert all(Path(r['image_path']).exists() for r in result['rows']);assert (run/'aoi.json').exists();assert (run/'pairs.json').exists();assert all(r['frame']>=6 for r in result['rows']);assert all('__stream' in r['name'] for r in result['rows']);assert result['aoi']['qualified_potential_cells']>0
     (raw/'flightB/intrinsicK.csv').write_text('130,0,79.5,,\n0,120,44.5,,\n0,0,1,,\n0,0,0,0,0\n')
     with pytest.raises(ValueError,match='modes/calibrations conflict'):inspect_inputs(mission)
+
+
+@pytest.mark.parametrize('flight_ids',[['flightA'],['flightA','flightB']])
+@pytest.mark.parametrize('smoke',[False,True])
+def test_selection_repeatability_and_consolidation_outputs(tmp_path,monkeypatch,flight_ids,smoke):
+    from types import SimpleNamespace
+    monkeypatch.setattr("scene_recon.region.selection.shutil.disk_usage",lambda path:SimpleNamespace(free=1e12))
+    raw=tmp_path/'raw';make_raw(raw);run=tmp_path/'run';run.mkdir()
+    mission=dict(raw_root=str(raw),flight_ids=flight_ids,projected_crs='EPSG:32636',
+        selection=dict(initial_nominal_ground_height_bracket_m=[-20,0,20],candidate_time_step_s=.1,
+            direct_view_max_off_vertical_deg=70,direct_view_interior_margin_fraction=.06,coverage_grid_m=5,initial_backbone_spacing_m=4),
+        execution=dict(smoke=smoke,max_initial_images=20 if smoke else None,threads=2,min_free_gb=0))
+    first=prepare_selection(run,mission)
+    image_times={r['name']:Path(r['image_path']).stat().st_mtime_ns for r in first['rows']}
+    mission['flight_ids']=list(reversed(flight_ids))
+    second=prepare_selection(run,mission)
+    assert first==second
+    assert image_times=={r['name']:Path(r['image_path']).stat().st_mtime_ns for r in second['rows']}
+    assert set(r['flight'] for r in first['rows'])<=set(flight_ids)
+    for name in ['backbone-candidates.json','consolidation.json']:
+        path=run/'selection'/name
+        assert str(path) in first['required_outputs'] and path.is_file()
+    assert first['consolidation']['candidate_count']>=len(first['rows'])
+    assert all(a in image_times and b in image_times for a,b in first['pairs'])

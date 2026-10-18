@@ -52,7 +52,9 @@ Output: `frame_index`, `quality_scores`, candidate footprints and a coverage/qua
 
 Create a spatially distributed backbone for **every eligible flight**, using 4 m camera-position spacing as the Eitan starting point and selecting sharper representatives in local neighborhoods. This is the current code's distance policy, not the obsolete footprint-Jaccard policy described in older planning documents.
 
-Pool flights at region level. Add/retain views that provide useful ground coverage, moderate stereo baselines, different viewing directions and inter-flight ties. Keep along-flight continuity; do not reduce this to a greedy cell-count selector or fill a budget with near-duplicate frames. A saturated cell is not sufficient reason to remove its only useful wide-baseline view.
+Treat the per-flight backbones as proposals, then consolidate their union before extracting full-resolution images or generating matching pairs. The same deterministic regional consolidation runs for a single flight or N flights; there are no flight quotas or a mandatory anchor flight. See [regional selection](REGIONAL_SELECTION.md) for the exact geometric preservation contract and audit artifacts.
+
+Remove lower-quality redundant proposals only when all attainable per-cell view-count, angular independence, viewing-direction, source-sampling and useful-angle tiers remain supported, and the potential overlap graph stays connected within each original component. Evaluate every declared retrieval-height scenario separately. Frames with unqualified geometry/context remain explicit and conservatively retained. This is predicted support from uncertain telemetry, not measured visibility or a guarantee of matching. Geometric matching, sparse registration and the existing deficit-driven refinement loop must verify it.
 
 Projected coverage counts only qualified views: plausible visibility, an interior image margin, reasonable weakest-axis ground sampling and non-grazing incidence. Context/bridge images can exceed the direct-surface incidence limit but must be labeled accordingly. These remain potential visibility estimates until image registration and geometry confirm them.
 

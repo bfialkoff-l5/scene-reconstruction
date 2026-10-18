@@ -50,3 +50,6 @@ odm-results/
 
 # EC2 launch helper runtime state
 .ec2-instance-id
+
+# Local metadata-only regional selection audits (compact summaries live in docs)
+/audits/

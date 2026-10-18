@@ -1,6 +1,6 @@
 # Executable regional reconstruction
 
-The regional workflow lives on `feat/region-pipeline`, independently of the older manual single-flight commands. The recipe is defined in [the procedure](REGION_RECONSTRUCTION_PROCEDURE.md); the integration rationale is in [the consolidation plan](REGION_CONSOLIDATION_PLAN.md).
+The regional workflow supports one or N flights through the same entry point, independently of the older manual single-flight commands. Regional consolidation is implemented on `feat/regional-keyframe-consolidation`. The recipe is defined in [the procedure](REGION_RECONSTRUCTION_PROCEDURE.md); the integration rationale is in [the consolidation plan](REGION_CONSOLIDATION_PLAN.md).
 
 The launcher requires Docker and the pinned native engine image. On first use, it builds and numerically proves the small native calibration overlay on the bulk volume. A separately hashed LP64 BLAS bridge forwards three factorization kernels to the image's pinned SciPy OpenBLAS library; kernel, SuiteSparse and paired native numerical proofs gate activation. It supplies the Python environment, mounts raw inputs read-only, freezes the execution source into a content-addressed snapshot, and places generated data on the bulk output volume. It never imports an experimental reconstruction or saved frame list.
 
@@ -20,7 +20,7 @@ When an adapter correction requires a new run identity, `--match-cache-run /path
 
 Use `--detach` for a Docker job that survives terminal disconnects. Its container name is printed by the launcher; `docker logs -f NAME` follows its output. A stopped detached container must be removed before resuming that run (`docker rm NAME`); its data remains on the bulk volume.
 
-A separate `--smoke` run exercises the same stages on an automatically chosen small overlapping source scope and explicitly reduced dense/ortho settings. Its mission fingerprint and products are marked as smoke, so they cannot stand in for full-region certification. `--stop-after sparse` deliberately stops at a recoverable checkpoint for a resume proof.
+A separate `--smoke` run exercises the same stages on an automatically chosen small overlapping source scope (or a single-stream spatial window for one input stream) and explicitly reduced dense/ortho settings. Its mission fingerprint and products are marked as smoke, so they cannot stand in for full-region certification. `--stop-after sparse` deliberately stops at a recoverable checkpoint for a resume proof.
 
 Sparse initialization screens native two-view seeds for gross relative-attitude or motion-sign contradictions, retries within declared budgets, and explicitly aligns the resulting arbitrary SfM gauge to metric ENU before bundle adjustment. Separate pre/post checks validate metric camera scale, position and orientation against uncertain telemetry; low reprojection error alone cannot certify a world frame.
 
@@ -31,3 +31,8 @@ The stages are raw-content/resource preflight, all-flight quality scoring and in
 The Eitan mission declares at most 3,000 initial images and 200,000 pairs. The telemetry-only estimate is 2,430 images / 176,742 pairs / approximately 340 GB peak storage; actual quality selection and measured runtime quantities are recorded by the run. Exceeding these limits stops explicitly before silently dropping coverage. Full cloud points are retained; a recorded native projected-separation policy can thin mesh triangulation to fit RAM, up to the declared limit, without cropping the region or collapsing XY layers.
 
 Final stereo density is a declared resource decision based on the completed full-region probe. The engine retains every depth map during fusion; native-width stereo over about 2,430 images requires more than 120 GiB for map buffers alone. The mission therefore tries declared maximum widths from 2,048 down to 512 pixels and selects the highest predicted to fit 75% of available physical RAM, including the recorded allocation margin. It preserves every selected camera and the region extent, and keeps image rectification/texturing near the original sampling. The chosen depth dimensions and estimates are part of the product provenance; a 5 cm ortho grid does not imply 5 cm stereo geometry. If none fits, execution stops for an explicit resource replan.
+
+
+Regional consolidation is enabled by default, before image extraction and pair generation. Supply one or N entries in `flight_ids`; the algorithm and commands are identical. `selection/backbone-candidates.json` records the original per-flight proposals; `selection/consolidation.json` records counts, settings, prediction-only support and every retention/removal reason. Both are hash-checked selection-stage outputs during resume. See [regional selection](REGIONAL_SELECTION.md).
+
+For selection-only review, use a new run directory with `--stop-after selection`; this intentionally pauses before sparse reconstruction. Repeat with `--resume` to reuse verified selection outputs. A source/configuration change needs a new run identity, not reuse of an earlier run's completed selection. The existing known-good baseline reconstructions are not modified by this feature.

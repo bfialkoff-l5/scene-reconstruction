@@ -16,6 +16,9 @@ import shutil
 import cv2
 import numpy as np
 
+from .consolidation import consolidate
+from .schema import atomic_json
+
 SCORING_VERSION = 'region-reduced-quality-v1'
 
 def digest_file(path: Path) -> str:
@@ -41,7 +44,7 @@ def camera_rotations(roll, pitch, yaw):
 
 def inspect_inputs(mission: dict) -> list[dict]:
     root=Path(mission['raw_root']);out=[];identities=set();shared=None
-    for flight in mission['flight_ids']:
+    for flight in sorted(mission['flight_ids']):
         folder=root/flight
         pairs=[(p,folder/'_derived_v2'/f'gt_{p.stem}.csv') for p in sorted(folder.glob('*.mp4'))]
         pairs=[(p,c) for p,c in pairs if c.is_file()]
@@ -194,6 +197,13 @@ def _smoke_scope(flights, candidates, limit):
     """Derive a small overlapping raw two-flight slice, without saved frame IDs."""
     entries=[(fi,int(i)) for fi,ix in enumerate(candidates) for i in ix]
     if len(entries)<2:raise ValueError('No qualified raw smoke candidates')
+    if len(flights)==1:
+        f=flights[0];center=int(candidates[0][len(candidates[0])//2])
+        p=f['values'][:,:2];arc=np.r_[0,np.cumsum(np.linalg.norm(np.diff(p,axis=0),axis=1))]
+        halfspan=max(8,(limit-2)*4/2)
+        return {0:np.abs(arc-arc[center])<=halfspan}, dict(flights=[f['flight']],
+            center_frames=[int(f['frame_numbers'][center])],
+            scope='Automatic raw single-stream spatial window; explicit smoke-only scope')
     best=None;bestscore=-np.inf
     # Coarse fixed source sampling keeps this metadata-only and bounded.
     coarse=entries[::max(1,len(entries)//1000)]
@@ -250,9 +260,19 @@ def prepare_selection(run: Path, mission: dict) -> dict:
     if len({r['name'] for r in rows})!=len(rows):raise ValueError('Flight/stream/frame names collide; input IDs must be disambiguated')
     if smoke and limit is not None and len(rows)>limit:raise ValueError(f'Automatic smoke source scope still gives {len(rows)} backbone images > declared{limit}; narrow explicit smoke source scope rather than discard backbone')
     if not rows:raise ValueError('No eligible per-flight backbone images remain after ground/scope trimming')
+    proposals=sorted(rows,key=lambda r:r['name'])
+    rows,consolidation=consolidate(proposals,aoi,planes,params)
+    atomic_json(folder/'backbone-candidates.json',proposals)
+    atomic_json(folder/'consolidation.json',consolidation)
+    selected_counts={}
+    for row in rows:
+        key=(row['flight'],row['stream']);selected_counts[key]=selected_counts.get(key,0)+1
+    for entry in inventory:
+        entry['backbone_candidates']=entry['initial_selected']
+        entry['initial_selected']=selected_counts.get((entry['flight'],entry['stream']),0)
     pairs=explicit_pairs(rows,mission)
     max_images=mission['execution'].get('max_images',3000);max_pairs=mission['execution'].get('max_pairs',200000)
     if not smoke and (len(rows)>max_images or len(pairs)>max_pairs):raise ValueError(f'Full scene {len(rows)} images/{len(pairs)} pairs exceeds declared {max_images} images/{max_pairs} pairs; explicit resource replan required, no backbone was trimmed')
     estimate_gb=40+len(rows)*.12+len(pairs)*.00005;free_gb=shutil.disk_usage(run).free/1e9;reserve=float(mission.get('execution',{}).get('min_free_gb',30))
     if estimate_gb>free_gb-reserve:raise ValueError(f'Region cost estimate {len(rows)}images/{len(pairs)}pairs/{estimate_gb:.1f}GB peak exceeds free{free_gb:.1f}GB minus reserve{reserve}; explicitresource replan required, coverage was not silently reduced')
-    extract_records(rows,run/'images');required_outputs=[r['image_path'] for r in rows]+index_paths+[str(folder/'aoi-grid.npz'),str(run/'aoi.json'),str(run/'world.json'),str(folder/'selection.json'),str(folder/'inventory.json')];result=dict(required_outputs=required_outputs,rows=rows,pairs=pairs,world=world,inventory=inventory,index_paths=index_paths,aoi=aoi,ground_retrieval_heights=planes.tolist(),resources=dict(images=len(rows),pairs=len(pairs),estimated_peak_storage_gb=estimate_gb,free_storage_gb=free_gb),quality_policy=SCORING_VERSION,selection_policy='Perflight4mEuclideanbackbone with localqualityneighbors; no pureviewcount culling; allflights pooledexplicittemporal/footprint/crossflightpairs',source_scope=smoke_report);(folder/'selection.json').write_text(json.dumps(result,indent=2));(run/'selection.json').write_text(json.dumps(result,indent=2));(run/'pairs.json').write_text(json.dumps(dict(pairs=pairs),indent=2));(folder/'inventory.json').write_text(json.dumps(inventory,indent=2));return result
+    extract_records(rows,run/'images');required_outputs=[r['image_path'] for r in rows]+index_paths+[str(folder/'aoi-grid.npz'),str(run/'aoi.json'),str(run/'world.json'),str(folder/'selection.json'),str(folder/'inventory.json'),str(folder/'backbone-candidates.json'),str(folder/'consolidation.json')];result=dict(required_outputs=required_outputs,rows=rows,pairs=pairs,world=world,inventory=inventory,index_paths=index_paths,aoi=aoi,ground_retrieval_heights=planes.tolist(),resources=dict(images=len(rows),pairs=len(pairs),estimated_peak_storage_gb=estimate_gb,free_storage_gb=free_gb),quality_policy=SCORING_VERSION,consolidation=consolidation,selection_policy='Per-flight quality/distance proposals; deterministic regional geometric redundancy removal; shared-camera temporal/footprint matching',source_scope=smoke_report);(folder/'selection.json').write_text(json.dumps(result,indent=2));(run/'selection.json').write_text(json.dumps(result,indent=2));(run/'pairs.json').write_text(json.dumps(dict(pairs=pairs),indent=2));(folder/'inventory.json').write_text(json.dumps(inventory,indent=2));return result

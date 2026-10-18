@@ -93,3 +93,13 @@ def test_holdout_policy_cannot_be_relabelled_by_config(tmp_path):
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError, match='80/10/10'):
         load_mission(path)
+
+
+def test_profile_load_keeps_launcher_stdlib_only():
+    import os
+    import subprocess
+    import sys
+    root=Path(__file__).parents[2]
+    code="from scene_recon.region.schema import load_mission; import sys; m=load_mission(sys.argv[1]); assert m['selection']['regional_consolidation']['enabled']; assert 'cv2' not in sys.modules; assert 'numpy' not in sys.modules"
+    subprocess.run([sys.executable,'-S','-c',code,str(root/'docs/profiles/eitan-region-v1.json')],
+                   env=dict(os.environ,PYTHONPATH=str(root/'src')),check=True,capture_output=True)
