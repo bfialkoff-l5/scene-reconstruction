@@ -110,3 +110,21 @@ def test_angular_witnesses_match_exhaustive_geometry():
                 expected=any(all(rays[i]@rays[j]<=cosine+1e-10 for i,j in combinations(group,2))
                              for group in combinations(range(8),count))
                 assert _independent_views(rays,count,cosine)==expected
+
+
+def test_cached_state_preserves_exact_reference_removal_decisions(monkeypatch):
+    from scene_recon.region.consolidation import Cell, _independent_views, _pair_exists
+    rows=[frame(f,i,x,.4+(i%5)*.1) for f in ['A','B','C'] for i,x in enumerate(np.arange(-20.,21.,4.))]
+    cached,report=consolidate(rows,AOI,[-5.,0.,5.],PARAMS)
+    def uncached(self,active,removing):
+        keep=active[self.views] & (self.views!=removing)
+        if np.count_nonzero(keep)<self.minimum_views:return 'coverage_count'
+        if len(np.unique(self.groups[keep],axis=0))<self.minimum_groups:return 'view_directions'
+        if np.min(self.sampling[keep])!=self.best_sampling:return 'source_sampling'
+        if not _independent_views(self.rays[keep],self.independent_count,self.independent_cosine):return 'independent_viewpoints'
+        if self.pair_cosine is not None and not _pair_exists(self.rays[keep],self.pair_cosine):return 'triangulation_angle'
+        return None
+    monkeypatch.setattr(Cell,'allows',uncached)
+    plain,reference=consolidate(rows,AOI,[-5.,0.,5.],PARAMS)
+    assert names(cached)==names(plain)
+    assert report==reference

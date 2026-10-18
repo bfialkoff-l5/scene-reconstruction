@@ -52,6 +52,20 @@ def _independent_views(rays, count, cosine):
     return _clique(adjacency,count)
 
 
+def _witness(adjacency, count):
+    if len(adjacency)<count:return None
+    if count<=1:return (0,) if len(adjacency) else None
+    if count==2:
+        if not adjacency.any():return None
+        return tuple(map(int,divmod(int(adjacency.argmax()),len(adjacency))))
+    for i in range(len(adjacency)-count+1):
+        neighbors=np.flatnonzero(adjacency[i,i+1:])+i+1
+        if len(neighbors)<count-1:continue
+        found=_witness(adjacency[np.ix_(neighbors,neighbors)],count-1)
+        if found is not None:return (i,*(int(neighbors[j]) for j in found))
+    return None
+
+
 @dataclass
 class Cell:
     views: np.ndarray
@@ -64,18 +78,49 @@ class Cell:
     independent_count: int
     independent_cosine: float
     pair_cosine: float | None
+    independent_witness: tuple = ()
+    angle_witness: tuple = ()
+
+    def __post_init__(self):
+        # Bins are bounded by the validated >=1-degree setting (each axis <256).
+        self.group_codes=(self.groups[:,0].astype(np.int32)*65536+
+                          self.groups[:,1].astype(np.int32)*256+self.groups[:,2])
+        self.group_counts=Counter(map(int,self.group_codes))
+        self.remaining_count=len(self.views)
+        self.best_count=int(np.count_nonzero(self.sampling==self.best_sampling))
+
+    def removed(self, removing):
+        position=int(np.searchsorted(self.views,removing))
+        self.remaining_count-=1
+        group=int(self.group_codes[position]);self.group_counts[group]-=1
+        if not self.group_counts[group]:del self.group_counts[group]
+        if self.sampling[position]==self.best_sampling:self.best_count-=1
+
+    def supported(self, active, removing, keep, count, cosine, cache_name):
+        witness=getattr(self,cache_name)
+        if witness and removing not in witness and all(active[i] for i in witness):return True
+        remaining=self.views[keep]
+        rays=self.rays[keep].astype(np.float64,copy=False)
+        adjacency=rays @ rays.T <= cosine+1e-10
+        np.fill_diagonal(adjacency,False)
+        found=_witness(adjacency,count)
+        if found is None:return False
+        setattr(self,cache_name,tuple(int(remaining[i]) for i in found))
+        return True
 
     def allows(self, active, removing):
-        keep = active[self.views] & (self.views != removing)
-        if np.count_nonzero(keep) < self.minimum_views:
+        position=int(np.searchsorted(self.views,removing))
+        if self.remaining_count-1 < self.minimum_views:
             return 'coverage_count'
-        if len(np.unique(self.groups[keep], axis=0)) < self.minimum_groups:
+        group=int(self.group_codes[position])
+        if self.group_counts[group]==1 and len(self.group_counts)-1 < self.minimum_groups:
             return 'view_directions'
-        if np.min(self.sampling[keep]) != self.best_sampling:
+        if self.sampling[position]==self.best_sampling and self.best_count==1:
             return 'source_sampling'
-        if not _independent_views(self.rays[keep], self.independent_count, self.independent_cosine):
+        keep = active[self.views] & (self.views != removing)
+        if not self.supported(active,removing,keep,self.independent_count,self.independent_cosine,'independent_witness'):
             return 'independent_viewpoints'
-        if self.pair_cosine is not None and not _pair_exists(self.rays[keep], self.pair_cosine):
+        if self.pair_cosine is not None and not self.supported(active,removing,keep,2,self.pair_cosine,'angle_witness'):
             return 'triangulation_angle'
         return None
 
@@ -116,7 +161,7 @@ def _components(bits, neighbors):
     return count
 
 
-def _observations(rows, aoi, heights, selection, config):
+def _observations(rows, aoi, heights, selection, config, progress=None):
     """Project fixed world-grid cells in every declared height scenario.
 
     Each height scenario has its own constraints. Never let coverage at one
@@ -134,6 +179,7 @@ def _observations(rows, aoi, heights, selection, config):
     margin_fraction = selection.get('direct_view_interior_margin_fraction', .06)
     min_down = math.cos(math.radians(selection.get('direct_view_max_off_vertical_deg', 70.)))
     for i, row in enumerate(rows):
+        if progress is not None and i%100==0:progress('projecting', candidates_done=i, observations=total)
         box = np.array(row.get('footprint_bounds_utm', [np.nan]*4), dtype=float)
         if not np.isfinite(box).all():
             protected[i] = 'unqualified_context'; continue
@@ -180,7 +226,7 @@ def _observations(rows, aoi, heights, selection, config):
     return (np.concatenate(cells), np.concatenate(views), np.concatenate(rays), np.concatenate(sampling)), protected
 
 
-def consolidate(rows, aoi, heights, selection):
+def consolidate(rows, aoi, heights, selection, *, progress=None):
     """Return canonical rows and an auditable report; never mutate inputs.
 
     The same removal rules apply to N=1 and N>1. Fixed bins/angle tiers and a
@@ -204,14 +250,16 @@ def consolidate(rows, aoi, heights, selection):
                 counts_by_flight_before=dict(sorted(Counter(r['flight'] for r in rows).items())))
     if not config['enabled']:
         return rows,{**report,'selected_count':len(rows),'removed_count':0,'reason':'disabled','decisions':[]}
-    observations,protected=_observations(rows,aoi,heights,selection,config)
+    observations,protected=_observations(rows,aoi,heights,selection,config,progress)
+    if progress is not None:progress('projections_complete', observations=0 if observations is None else len(observations[0]))
     constraints=[]; memberships=[[] for _ in rows];neighbors=[0]*len(rows)
     if observations is not None:
         ids,view,ray,sample=observations
         order=np.argsort(ids,kind='stable');ids,view,ray,sample=ids[order],view[order],ray[order],sample[order]
         _,starts,counts=np.unique(ids,return_index=True,return_counts=True)
         bin_width=2*math.sin(math.radians(config['direction_bin_deg'])/2)
-        for start,count in zip(starts,counts):
+        for cell_number,(start,count) in enumerate(zip(starts,counts)):
+            if progress is not None and cell_number%10000==0:progress('building_constraints', cells_done=cell_number, total_cells=len(starts))
             sl=slice(start,start+count);v=view[sl];r=ray[sl];s=sample[sl]
             groups=np.floor((r+1)/bin_width).astype(np.int16)
             cosine=None
@@ -229,6 +277,7 @@ def consolidate(rows, aoi, heights, selection):
             bits=sum(1<<int(i) for i in v)
             for i in v:
                 i=int(i);memberships[i].append(index);neighbors[i] |= bits & ~(1<<i)
+    if progress is not None:progress('constraints_complete', cells=len(constraints))
     active=np.ones(len(rows),bool);bits=(1<<len(rows))-1
     before_components=_components(bits,neighbors)
     rank=sorted(range(len(rows)),key=lambda i:(float(rows[i].get('quality',{}).get('score',0)),-len(memberships[i]),rows[i]['name']))
@@ -249,7 +298,9 @@ def consolidate(rows, aoi, heights, selection):
                 decisions[i]=dict(name=rows[i]['name'],retained=True,reason=reason)
             else:
                 active[i]=False;bits &= ~(1<<i);changed=True
+                for c in memberships[i]:constraints[c].removed(i)
                 decisions[i]=dict(name=rows[i]['name'],retained=False,reason='regional_redundancy')
+        if progress is not None:progress('removal_pass', pass_number=passes, selected=int(active.sum()))
         if not changed:break
     selected=[r for i,r in enumerate(rows) if active[i]]
     report.update(selected_count=len(selected),removed_count=len(rows)-len(selected),passes=passes,
