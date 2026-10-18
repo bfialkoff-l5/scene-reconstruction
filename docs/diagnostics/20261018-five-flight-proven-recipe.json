@@ -587,7 +587,7 @@
   "native_reconstruction_sha256": "c88c7282355cffa0f8394d038f8b8cda12f8c0a5a159d40413ad69d1f66fc8fc",
   "sparse_colored_point_cloud": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018/odm_input/opensfm/reconstruction.ply",
   "ortho_started": true,
-  "dense_started": false,
+  "dense_started": true,
   "baseline_geometry_fitted": false,
   "conclusions": [
     "The proven recipe reconstructs nearly all selected images with one shared camera and a dominant native component containing all five flights.",
@@ -598,7 +598,7 @@
     "Regional selection both adds other-flight information and removes 139 first-flight control images. This experiment does not isolate pruning, calibration shifts, telemetry priors or additional images as the cause of the remaining changes.",
     "Descriptive telemetry offsets differ by flight, but no causal telemetry-bias diagnosis or per-flight camera-calibration claim is made."
   ],
-  "next_review": "User reviews the full five-flight fast ortho against Eitan reference and the good single-flight baseline before deciding on dense reconstruction or further refinement.",
+  "next_review": "Dense deliverables and bounded same-world comparisons against accepted fast ortho after completion.",
   "evidence": {
     "full_sparse_screen": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018/sparse-review.json",
     "matching_summary": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018/matching-summary.json",
@@ -671,5 +671,28 @@
     "reference_caveat": "Reference imagery has different vegetation appearance and resolution; stable road geometry is more useful for comparison than canopy texture.",
     "full_review": "pending_user_download_and_visual_validation"
   },
-  "history_note": "Earlier conclusions and the failed predeclared screen remain evidence of the sparse-only review, not the current product status. User subsequently authorized continuation and the fast ortho is now complete."
+  "history_note": "Earlier conclusions and the failed predeclared screen remain evidence of the sparse-only review, not the current product status. User subsequently authorized continuation and the fast ortho is now complete.",
+  "user_review": {
+    "assessment": "Downloaded full ortho; user reports it looks really solid",
+    "accepted_as_dense_source": true,
+    "dense_authorized": true
+  },
+  "dense_continuation": {
+    "run": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-dense-20261018",
+    "container": "eitan-five-proven-dense-640-20261018",
+    "status": "running",
+    "source_mounted_read_only": true,
+    "camera_solution_frozen": true,
+    "actual_depth_max_width": 640,
+    "texture_width": 1920,
+    "container_memory_gib": 40,
+    "refine_mesh": false,
+    "products": [
+      "cloud.laz",
+      "mesh.zip",
+      "ortho.tif"
+    ],
+    "first_attempt": "Stopped before fusion after headers exposed 960px maps from native pyramid/minimum rounding; rerun explicitly caps max width at640; no OOM",
+    "cap_verification_retry": "An initial override omitted the primary maximum-resolution argument; stopped before depth production, corrected, and restarted. Logs retained."
+  }
 }

@@ -1,0 +1,25 @@
+--- a/stages/openmvs.py
++++ b/stages/openmvs.py
+@@ -66,10 +66,10 @@
+             min_resolution = 320 if args.pc_quality in ["low", "lowest"] else 640
+ 
+             config = [
+-                "--resolution-level %s" % int(resolution_level),
++                "--resolution-level 0",
+                 '--dense-config-file "%s"' % densify_ini_file,
+-                "--max-resolution %s" % int(outputs['undist_image_max_size']),
+-                "--min-resolution %s" % min_resolution,
++                "--max-resolution 640",
++                "--min-resolution 320",
+                 "--max-threads %s" % args.max_concurrency,
+                 "--number-views-fuse %s" % number_views_fuse,
+                 "--sub-resolution-levels %s" % subres_levels,
+@@ -162,7 +162,7 @@
+                         # Fuse
+                         config = [
+                             '--resolution-level %s' % int(resolution_level),
+-                            '--max-resolution %s' % int(outputs['undist_image_max_size']),
++                            '--max-resolution 640',
+                             "--sub-resolution-levels %s" % subres_levels,
+                             '--dense-config-file "%s"' % subscene_densify_ini_file,
+                             '--number-views-fuse %s' % number_views_fuse,

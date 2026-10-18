@@ -26,7 +26,20 @@ The user then explicitly authorized continuation, clarifying that perfect
 preservation is not required. The fast ortho completed on 2026-10-18 at 09:52 UTC,
 with the solved reconstruction unchanged. Bounded comparisons show detailed
 texture in both previously weak holes and less stretching in the fork, while
-full-region acceptance remains pending user review. No dense run was started.
+the user subsequently downloaded it and reported that it looks really solid.
+They authorized dense continuation from this accepted solution. The isolated run
+`eitan-consolidated-five-proven-dense-20261018` reuses the same selected frames,
+poses, shared camera and rectified images; the source run is mounted read-only.
+It uses ODM dense stereo with an explicit 640-pixel maximum depth width and the
+existing 1920-pixel texture images, a 40 GiB memory cap, and Poisson meshing at
+octree depth 11 without `RefineMesh`. The runner verifies four sparse/rectified
+solution hashes before processing, after depth estimation and after products.
+Actual completion and deliverable checksums are recorded in that run directory;
+launching it does not establish that dense geometry improves the accepted ortho.
+The initial stock settings produced measured 960-pixel maps because the native
+pyramid rounded up against a 640-pixel minimum. That attempt was stopped before
+fusion without an OOM. A recorded stage override explicitly caps depth width at
+640, with level 0 and minimum 320; it changes no camera or texture inputs.
 Camera disagreement is a review flag rather than an absolute-error measurement
 or a requirement to freeze the single-flight estimate: additional observations
 may legitimately refine poses, calibration and geometry. See the
