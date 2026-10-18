@@ -17,6 +17,16 @@ they do not yet route reconstruction through the proven ODM recipe. Integrate
 that recipe before treating this entry point as an accepted end-to-end procedure.
 The new ortho still has weak-area defects and awaits full user review.
 
+The subsequent five-flight proven-recipe check selected 1,588 images and registered
+1,586, with 1,578 in one native component. Both historical empty windows acquired
+sparse landmarks. It passed 13 of 14 predeclared promotion checks, but median 3D
+camera disagreement against the single-flight control after an evaluation-only
+similarity was 0.66 m, above the 0.50 m screen. It remains stopped at sparse;
+no five-flight fast ortho or dense stage was launched. Camera disagreement is
+not absolute error or a visual verdict. See the
+[five-flight evidence](diagnostics/20261018-five-flight-proven-recipe.json) and
+[camera drift plot](diagnostics/20261018-five-flight-camera-drift.png).
+
 The launcher requires Docker and the pinned native engine image. On first use, it builds and numerically proves the small native calibration overlay on the bulk volume. A separately hashed LP64 BLAS bridge forwards three factorization kernels to the image's pinned SciPy OpenBLAS library; kernel, SuiteSparse and paired native numerical proofs gate activation. It supplies the Python environment, mounts raw inputs read-only, freezes the execution source into a content-addressed snapshot, and places generated data on the bulk output volume. It never imports an experimental reconstruction or saved frame list.
 
 ```bash

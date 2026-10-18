@@ -1,0 +1,618 @@
+{
+  "schema": "eitan-five-flight-proven-recipe-v1",
+  "date_utc": "2026-10-18",
+  "completed_sparse_utc": "2026-10-18T09:30:29Z",
+  "source_commit": "02326a0",
+  "selection_run": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-selection-20261018",
+  "run": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018",
+  "container": "odm-proven-f3ff9a69b264-sparse",
+  "execution_status": "complete_sparse_exit_0_no_oom",
+  "promotion_status": "not_promoted_one_predeclared_screen_failed",
+  "proposals": 2149,
+  "selected_images": 1588,
+  "removed_images": 561,
+  "counts_by_flight_selected": {
+    "0088_20260122_eitan_1": 277,
+    "0089_20260122_eitan_2": 250,
+    "0090_20260122_eitan_3": 290,
+    "0091_20260122_eitan_4": 373,
+    "0092_20260122_eitan_5": 398
+  },
+  "registered_images": 1586,
+  "landmarks": 238761,
+  "counts_by_flight_registered": {
+    "0088_20260122_eitan_1": 277,
+    "0089_20260122_eitan_2": 249,
+    "0090_20260122_eitan_3": 290,
+    "0091_20260122_eitan_4": 373,
+    "0092_20260122_eitan_5": 397
+  },
+  "native_components": [
+    {
+      "shots": 1578,
+      "counts_by_flight": {
+        "0088_20260122_eitan_1": 275,
+        "0089_20260122_eitan_2": 247,
+        "0090_20260122_eitan_3": 290,
+        "0091_20260122_eitan_4": 371,
+        "0092_20260122_eitan_5": 395
+      }
+    },
+    {
+      "shots": 8,
+      "counts_by_flight": {
+        "0088_20260122_eitan_1": 2,
+        "0089_20260122_eitan_2": 2,
+        "0091_20260122_eitan_4": 2,
+        "0092_20260122_eitan_5": 2
+      }
+    }
+  ],
+  "recipe": {
+    "image": "sha256:6540018edf6468ba9f2cedc6ef73876e179123f803d603b1de3dada413ccc121",
+    "feature_quality": "high",
+    "feature_type": "dspsift",
+    "matcher_type": "flann",
+    "matcher_neighbors": 64,
+    "gps_accuracy": 0.5,
+    "max_concurrency": 16,
+    "sfm_algorithm": "incremental",
+    "auto_boundary": true,
+    "fast_orthophoto": true,
+    "use_fixed_camera_params": false,
+    "pair_policy": "Historical ODM 64 GPS-neighbor policy. Regional explicit pairs are not imported.",
+    "camera_sharing": "One EXIF-less 1920x1080 camera ID and one seeded/refined Brown model across all flights."
+  },
+  "camera_seed_sha256": "54e6bafcc5491304d1cabeff5db71c2a499e6c7c35221564f22a45d3363b2347",
+  "final_camera": {
+    "v2   1920 1080 brown 0.85": {
+      "projection_type": "brown",
+      "width": 1920,
+      "height": 1080,
+      "focal_x": 1.12628620964829,
+      "focal_y": 1.1272247893801621,
+      "c_x": 0.021380315640068228,
+      "c_y": 0.03388939785327931,
+      "k1": -0.08685254521993323,
+      "k2": -0.02162662216107547,
+      "p1": 0.004862900270690674,
+      "p2": 0.003456092098919875,
+      "k3": 0.5163831053928936
+    }
+  },
+  "image_byte_identity": {
+    "shared_images_with_control": 277,
+    "mismatches": []
+  },
+  "selection_repeatability": "Fresh scoring/consolidation chose the same 1588 frame identities as the earlier cached audit.",
+  "control_comparison": {
+    "cameras": 276,
+    "raw_horizontal_disagreement_m": {
+      "median": 1.1072846743534983,
+      "p90": 1.5992576758562542,
+      "p95": 1.6918254451480188,
+      "max": 2.3343174225386565
+    },
+    "raw_median_offset_enu_m": [
+      0.24756541452370584,
+      -0.34353567217476666,
+      0.19648225512355566
+    ],
+    "diagnostic_similarity": {
+      "scale": 1.0010584401838836,
+      "rotation": [
+        [
+          0.9999910149975614,
+          -0.004200164113373157,
+          0.0005731889461967163
+        ],
+        [
+          0.004200728930571466,
+          0.9999906890460819,
+          -0.0009877740605558226
+        ],
+        [
+          -0.0005690347960995626,
+          0.0009901729967924482,
+          0.9999993478782064
+        ]
+      ],
+      "rotation_angle_deg": 0.24940523148186913,
+      "translation_m": [
+        13987.835381931975,
+        -6458.822514157277,
+        -3083.953179673588
+      ]
+    },
+    "after_similarity_3d_disagreement_m": {
+      "median": 0.6603589865049418,
+      "p90": 1.2952581131903118,
+      "p95": 1.441543445437242,
+      "max": 1.949464569229471
+    },
+    "after_similarity_horizontal_disagreement_m": {
+      "median": 0.5624669339789674,
+      "p90": 1.2797024610945194,
+      "p95": 1.3873021860035382,
+      "max": 1.9277463291721466
+    },
+    "after_similarity_vertical_absolute_disagreement_m": {
+      "median": 0.1930609504469487,
+      "p90": 0.4842025534439074,
+      "p95": 0.675295278990447,
+      "max": 0.9546695134798995
+    },
+    "raw_orientation_disagreement_deg": {
+      "median": 0.6312736100981816,
+      "p90": 0.8414488063075468,
+      "p95": 0.9158455184321943,
+      "max": 1.5951278353579093
+    },
+    "after_similarity_orientation_disagreement_deg": {
+      "median": 0.4151146528424152,
+      "p90": 0.6986473657939017,
+      "p95": 0.8489048025872052,
+      "max": 1.3623737963329985
+    }
+  },
+  "historical_comparisons": {
+    "corpus380": {
+      "cameras": 20,
+      "raw_horizontal_disagreement_m": {
+        "median": 0.9263546769368602,
+        "p90": 1.6297258163802457,
+        "p95": 1.6516583739706736,
+        "max": 1.6621520665321716
+      },
+      "raw_median_offset_enu_m": [
+        0.18540102674160153,
+        0.3843269862700254,
+        -0.025167564395815134
+      ],
+      "diagnostic_similarity": {
+        "scale": 1.0007007073756604,
+        "rotation": [
+          [
+            0.9999936943587512,
+            -0.003530155833114273,
+            0.0003863192075809413
+          ],
+          [
+            0.003530549639635435,
+            0.9999932438191397,
+            -0.0010234917276116086
+          ],
+          [
+            -0.0003827035122461286,
+            0.0010248491929791073,
+            0.9999994016108978
+          ]
+        ],
+        "rotation_angle_deg": 0.21176373427899156,
+        "translation_m": [
+          11876.654554602923,
+          -4771.580621859524,
+          -3327.732086772761
+        ]
+      },
+      "after_similarity_3d_disagreement_m": {
+        "median": 0.6959745491156949,
+        "p90": 1.2785184923971151,
+        "p95": 1.4287363333791439,
+        "max": 1.460449609190894
+      },
+      "after_similarity_horizontal_disagreement_m": {
+        "median": 0.6567085317760798,
+        "p90": 1.209766442937257,
+        "p95": 1.2359553238928696,
+        "max": 1.4324655009405278
+      },
+      "after_similarity_vertical_absolute_disagreement_m": {
+        "median": 0.20513906767897083,
+        "p90": 0.39050842901818905,
+        "p95": 0.4467120317741506,
+        "max": 0.7597650564947003
+      },
+      "raw_orientation_disagreement_deg": {
+        "median": 0.7309719258014695,
+        "p90": 0.9793463451804211,
+        "p95": 1.0117452344788183,
+        "max": 1.1123515070270047
+      },
+      "after_similarity_orientation_disagreement_deg": {
+        "median": 0.5322846464121281,
+        "p90": 0.7726488712973031,
+        "p95": 0.8186247076055617,
+        "max": 0.9153066334256371
+      }
+    },
+    "july475": {
+      "cameras": 21,
+      "raw_horizontal_disagreement_m": {
+        "median": 1.3371894292916295,
+        "p90": 1.6888222929288295,
+        "p95": 1.691972305685101,
+        "max": 2.776061786863273
+      },
+      "raw_median_offset_enu_m": [
+        0.28933697240427136,
+        0.20835675857961178,
+        0.13379864674061537
+      ],
+      "diagnostic_similarity": {
+        "scale": 1.0009542608500495,
+        "rotation": [
+          [
+            0.9999858967185031,
+            -0.005307343709247289,
+            0.00019612965761865153
+          ],
+          [
+            0.005307473822828843,
+            0.9999856915116809,
+            -0.0006689495679185721
+          ],
+          [
+            -0.0001925765060186441,
+            0.0006699810865581266,
+            0.9999997570197868
+          ]
+        ],
+        "rotation_angle_deg": 0.3067054286760548,
+        "translation_m": [
+          17929.789485843852,
+          -6813.3367032641545,
+          -2214.5699449056046
+        ]
+      },
+      "after_similarity_3d_disagreement_m": {
+        "median": 0.5612263107352413,
+        "p90": 1.3208621303969919,
+        "p95": 1.4789444695894949,
+        "max": 2.5890168651805077
+      },
+      "after_similarity_horizontal_disagreement_m": {
+        "median": 0.49308684693484595,
+        "p90": 1.278161938459179,
+        "p95": 1.3030608615477948,
+        "max": 2.5764337480531925
+      },
+      "after_similarity_vertical_absolute_disagreement_m": {
+        "median": 0.20288090592569574,
+        "p90": 0.4701906743365214,
+        "p95": 0.5913284767416087,
+        "max": 0.7440287650377684
+      },
+      "raw_orientation_disagreement_deg": {
+        "median": 0.7354763936167745,
+        "p90": 0.8277400551436536,
+        "p95": 0.8428809874787375,
+        "max": 1.4234286972692793
+      },
+      "after_similarity_orientation_disagreement_deg": {
+        "median": 0.4490597110678462,
+        "p90": 0.5798431863925325,
+        "p95": 0.7926900755655761,
+        "max": 1.1823334219270902
+      }
+    }
+  },
+  "screen_checks": [
+    {
+      "name": "camera_models",
+      "actual": 1,
+      "limit": 1,
+      "comparison": "<=",
+      "passed": true
+    },
+    {
+      "name": "registered_fraction",
+      "actual": 0.9987405541561712,
+      "limit": 0.95,
+      "comparison": ">=",
+      "passed": true
+    },
+    {
+      "name": "largest_native_component_fraction",
+      "actual": 0.9949558638083228,
+      "limit": 0.95,
+      "comparison": ">=",
+      "passed": true
+    },
+    {
+      "name": "shared_control_cameras",
+      "actual": 276,
+      "limit": 100,
+      "comparison": ">=",
+      "passed": true
+    },
+    {
+      "name": "raw_horizontal_median_m",
+      "actual": 1.1072846743534983,
+      "limit": 2.0,
+      "comparison": "<=",
+      "passed": true
+    },
+    {
+      "name": "raw_horizontal_p90_m",
+      "actual": 1.5992576758562542,
+      "limit": 5.0,
+      "comparison": "<=",
+      "passed": true
+    },
+    {
+      "name": "after_similarity_3d_median_m",
+      "actual": 0.6603589865049418,
+      "limit": 0.5,
+      "comparison": "<=",
+      "passed": false
+    },
+    {
+      "name": "after_similarity_3d_p90_m",
+      "actual": 1.2952581131903118,
+      "limit": 1.5,
+      "comparison": "<=",
+      "passed": true
+    },
+    {
+      "name": "after_similarity_3d_p95_m",
+      "actual": 1.441543445437242,
+      "limit": 2.0,
+      "comparison": "<=",
+      "passed": true
+    },
+    {
+      "name": "after_similarity_orientation_median_deg",
+      "actual": 0.4151146528424152,
+      "limit": 0.5,
+      "comparison": "<=",
+      "passed": true
+    },
+    {
+      "name": "after_similarity_orientation_p90_deg",
+      "actual": 0.6986473657939017,
+      "limit": 1.0,
+      "comparison": "<=",
+      "passed": true
+    },
+    {
+      "name": "scale_change_fraction",
+      "actual": 0.0010584401838835689,
+      "limit": 0.01,
+      "comparison": "<=",
+      "passed": true
+    },
+    {
+      "name": "max_supported_camera_tile_median_3d_m",
+      "actual": 1.530933594806377,
+      "limit": 2.0,
+      "comparison": "<=",
+      "passed": true
+    },
+    {
+      "name": "control_image_byte_mismatches",
+      "actual": 0,
+      "limit": 0,
+      "comparison": "<=",
+      "passed": true
+    }
+  ],
+  "policy": {
+    "qualification": "Predeclared conservative regression screen for promotion to fast ortho; not ground-truth accuracy or final visual acceptance.",
+    "comparison": "Exact shared 0088 camera frames against the completed proven-recipe 416-frame control, native ENU projected to UTM once. Global similarity is diagnostic only and never applied to products.",
+    "minimum_shared_cameras": 100,
+    "minimum_registered_fraction": 0.95,
+    "minimum_largest_native_component_fraction": 0.95,
+    "maximum_raw_horizontal_median_m": 2.0,
+    "maximum_raw_horizontal_p90_m": 5.0,
+    "maximum_after_similarity_3d_median_m": 0.5,
+    "maximum_after_similarity_3d_p90_m": 1.5,
+    "maximum_after_similarity_3d_p95_m": 2.0,
+    "maximum_supported_tile_median_3d_m": 2.0,
+    "minimum_tile_cameras": 3,
+    "maximum_after_similarity_orientation_median_deg": 0.5,
+    "maximum_after_similarity_orientation_p90_deg": 1.0,
+    "maximum_scale_change_fraction": 0.01,
+    "camera_models": 1,
+    "matching_policy": "Keep proven historical ODM 64-neighbor matcher unchanged; do not introduce the experimental regional pair graph.",
+    "failure_action": "Stop at sparse and report diagnostic evidence; do not loosen cutoffs or automatically start dense/ortho."
+  },
+  "regional_sparse_points": {
+    "five_flights": [
+      {
+        "region": 1,
+        "sparse_points": 240,
+        "z_p05_p50_p95_m": [
+          141.4921922778245,
+          143.3434869274497,
+          145.61539167515002
+        ]
+      },
+      {
+        "region": 2,
+        "sparse_points": 233,
+        "z_p05_p50_p95_m": [
+          144.49995132703333,
+          146.80764883290976,
+          149.3536292411387
+        ]
+      },
+      {
+        "region": 3,
+        "sparse_points": 419,
+        "z_p05_p50_p95_m": [
+          144.15441386960447,
+          147.0672856103629,
+          152.92131853727622
+        ]
+      },
+      {
+        "region": 4,
+        "sparse_points": 197,
+        "z_p05_p50_p95_m": [
+          127.34010412953793,
+          130.66737796738744,
+          143.22674916908144
+        ]
+      },
+      {
+        "region": 5,
+        "sparse_points": 189,
+        "z_p05_p50_p95_m": [
+          128.12884022127838,
+          132.57533581648022,
+          137.52179856356233
+        ]
+      }
+    ],
+    "single_control": [
+      {
+        "region": 1,
+        "sparse_points": 0,
+        "z_p05_p50_p95_m": null
+      },
+      {
+        "region": 2,
+        "sparse_points": 0,
+        "z_p05_p50_p95_m": null
+      },
+      {
+        "region": 3,
+        "sparse_points": 18,
+        "z_p05_p50_p95_m": [
+          143.63191881049426,
+          146.52951080352068,
+          147.66536589362659
+        ]
+      },
+      {
+        "region": 4,
+        "sparse_points": 12,
+        "z_p05_p50_p95_m": [
+          127.69148690802976,
+          130.26286672335118,
+          139.80408644448033
+        ]
+      },
+      {
+        "region": 5,
+        "sparse_points": 11,
+        "z_p05_p50_p95_m": [
+          129.6215117946267,
+          132.67800809442997,
+          134.03977844584733
+        ]
+      }
+    ]
+  },
+  "native_reprojection_error_pixels": 1.1389528379357103,
+  "average_track_length": 7.177817985349366,
+  "observations": 1713783,
+  "telemetry_diagnostic": {
+    "qualification": "Uncertain telemetry is not ground truth. Cohort offsets do not prove causal bias or calibration error.",
+    "by_flight": {
+      "0088_20260122_eitan_1": {
+        "cameras": 277,
+        "median_camera_minus_telemetry_enu_m": [
+          0.3505533928664306,
+          -0.30918124476158937,
+          0.1752020598948434
+        ],
+        "horizontal_disagreement_m": {
+          "median": 1.3364668234113186,
+          "p90": 2.0531066733681183,
+          "p95": 2.3277835016407633,
+          "max": 2.9619901733685987
+        }
+      },
+      "0089_20260122_eitan_2": {
+        "cameras": 249,
+        "median_camera_minus_telemetry_enu_m": [
+          -0.017498923182714066,
+          -0.14294357757095355,
+          -0.12790731689824497
+        ],
+        "horizontal_disagreement_m": {
+          "median": 0.6786121179328883,
+          "p90": 1.5431540360156701,
+          "p95": 1.7458652179352423,
+          "max": 2.634660361390782
+        }
+      },
+      "0090_20260122_eitan_3": {
+        "cameras": 290,
+        "median_camera_minus_telemetry_enu_m": [
+          0.028900626047040134,
+          -0.15210078469347366,
+          0.044530459563844715
+        ],
+        "horizontal_disagreement_m": {
+          "median": 1.1614857827880465,
+          "p90": 1.853283533060726,
+          "p95": 2.011954207101216,
+          "max": 3.281367660642004
+        }
+      },
+      "0091_20260122_eitan_4": {
+        "cameras": 373,
+        "median_camera_minus_telemetry_enu_m": [
+          0.10101301604640867,
+          0.43526394789410006,
+          0.2581241653336974
+        ],
+        "horizontal_disagreement_m": {
+          "median": 0.7583381853490353,
+          "p90": 1.0856789918052774,
+          "p95": 1.193036290234213,
+          "max": 2.6778709411765784
+        }
+      },
+      "0092_20260122_eitan_5": {
+        "cameras": 397,
+        "median_camera_minus_telemetry_enu_m": [
+          -0.7403349650783362,
+          -0.1402704772604011,
+          -0.2547720242243372
+        ],
+        "horizontal_disagreement_m": {
+          "median": 1.546850565154826,
+          "p90": 2.278810880286874,
+          "p95": 2.6424846755061466,
+          "max": 3.9472290532630168
+        }
+      }
+    }
+  },
+  "diagnostic_plot": "/home/ubuntu/scene-reconstruction-worktrees/regional-selection/docs/diagnostics/20261018-five-flight-camera-drift.png",
+  "native_reconstruction_sha256": "c88c7282355cffa0f8394d038f8b8cda12f8c0a5a159d40413ad69d1f66fc8fc",
+  "sparse_colored_point_cloud": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018/odm_input/opensfm/reconstruction.ply",
+  "ortho_started": false,
+  "dense_started": false,
+  "baseline_geometry_fitted": false,
+  "conclusions": [
+    "The proven recipe reconstructs nearly all selected images with one shared camera and a dominant native component containing all five flights.",
+    "Both historical empty windows now contain actual sparse landmarks; point counts alone do not certify dense support or visual quality.",
+    "Only median post-similarity 3D camera disagreement failed the predeclared screen: 0.660m versus 0.500m. Other pose, registration, component, scale, tile and byte-identity checks passed.",
+    "Residual differences are predominantly horizontal (median 0.562m) rather than vertical (median absolute 0.193m). A single global alignment leaves spatially varying differences.",
+    "Camera disagreement is change relative to an accepted control, not absolute error. The candidate has not been visually judged, and the missed screen does not establish that its ortho would look worse.",
+    "Regional selection both adds other-flight information and removes 139 first-flight control images. This experiment does not isolate pruning, calibration shifts, telemetry priors or additional images as the cause of the remaining changes.",
+    "Descriptive telemetry offsets differ by flight, but no causal telemetry-bias diagnosis or per-flight camera-calibration claim is made."
+  ],
+  "next_review": "Review the camera drift evidence and the tradeoff between added weak-area geometry and altered control geometry before authorizing promotion beyond sparse. A diagnostic fast ortho could assess visual effects, but no product stage was started under this screen.",
+  "evidence": {
+    "full_sparse_screen": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018/sparse-review.json",
+    "matching_summary": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018/matching-summary.json",
+    "input_manifest": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018/input-manifest.json",
+    "full_log": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018/container-sparse.log",
+    "code_snapshot_hashes": {
+      "evidence/audits/controlled-20261018/baseline-cameras.json": "1ad91557df9a8a5e2c5170232e3e0fa2f881a5e2b05ebc763a885f1ae799786a",
+      "evidence/audits/controlled-20261018/compare_sparse.py": "7ba2f2ffc0832e04acaf2265c326a8fbb051be28ed03542e9ac42e5832be692c",
+      "evidence/audits/five-proven-20261018/summarize_matches.py": "da34198d3820a9d4fe759223beba80e87a7374970ad24470b7fac42ae3147119",
+      "evidence/audits/five-proven-20261018/promotion-policy.json": "2b15203c859cd4e13fc4fe31fd6948c4bcb2a9c64e68bb17988504c4067cfcde",
+      "evidence/audits/five-proven-20261018/launch_odm.py": "73722ea083896d25237690afa95ffc137361e535941ffdf206012774608b3f50",
+      "evidence/audits/five-proven-20261018/evaluate_sparse.py": "1b43e599c16bba440e6a149a3f8b7b1bdd6f921b89f9ec79ccf7c020fae430cc",
+      "evidence/audits/five-proven-20261018/plot_drift.py": "134603ba0e20f87816dd1acbf506647fee507415a3521ef785e57faea842fae0",
+      "evidence/audits/five-proven-20261018/prepare_odm.py": "2223325b7910cd5db0a49dabee2ea12d9f6a2ba10549f2444633615328fcf005"
+    }
+  }
+}
