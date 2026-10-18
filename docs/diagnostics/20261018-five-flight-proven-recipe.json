@@ -6,8 +6,8 @@
   "selection_run": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-selection-20261018",
   "run": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018",
   "container": "odm-proven-f3ff9a69b264-sparse",
-  "execution_status": "complete_sparse_exit_0_no_oom",
-  "promotion_status": "not_promoted_one_predeclared_screen_failed",
+  "execution_status": "complete_fast_ortho_exit_0_no_oom",
+  "promotion_status": "candidate_fast_ortho_ready_for_full_user_review",
   "proposals": 2149,
   "selected_images": 1588,
   "removed_images": 561,
@@ -586,7 +586,7 @@
   "diagnostic_plot": "/home/ubuntu/scene-reconstruction-worktrees/regional-selection/docs/diagnostics/20261018-five-flight-camera-drift.png",
   "native_reconstruction_sha256": "c88c7282355cffa0f8394d038f8b8cda12f8c0a5a159d40413ad69d1f66fc8fc",
   "sparse_colored_point_cloud": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018/odm_input/opensfm/reconstruction.ply",
-  "ortho_started": false,
+  "ortho_started": true,
   "dense_started": false,
   "baseline_geometry_fitted": false,
   "conclusions": [
@@ -598,7 +598,7 @@
     "Regional selection both adds other-flight information and removes 139 first-flight control images. This experiment does not isolate pruning, calibration shifts, telemetry priors or additional images as the cause of the remaining changes.",
     "Descriptive telemetry offsets differ by flight, but no causal telemetry-bias diagnosis or per-flight camera-calibration claim is made."
   ],
-  "next_review": "Review the camera drift evidence and the tradeoff between added weak-area geometry and altered control geometry before authorizing promotion beyond sparse. A diagnostic fast ortho could assess visual effects, but no product stage was started under this screen.",
+  "next_review": "User reviews the full five-flight fast ortho against Eitan reference and the good single-flight baseline before deciding on dense reconstruction or further refinement.",
   "evidence": {
     "full_sparse_screen": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018/sparse-review.json",
     "matching_summary": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018/matching-summary.json",
@@ -614,5 +614,62 @@
       "evidence/audits/five-proven-20261018/plot_drift.py": "134603ba0e20f87816dd1acbf506647fee507415a3521ef785e57faea842fae0",
       "evidence/audits/five-proven-20261018/prepare_odm.py": "2223325b7910cd5db0a49dabee2ea12d9f6a2ba10549f2444633615328fcf005"
     }
-  }
+  },
+  "fast_ortho_continuation": {
+    "user_instruction": "its fine, you can keep going we dont need perfect preservation explain why and continue",
+    "reason": "Single-flight poses and calibration are estimates. Additional views may legitimately refine them. A control-camera difference is not a ground-error measurement; 0.50m was an agent-chosen conservative review screen, not an accuracy requirement.",
+    "decision": "Preserve the historical failed-screen result and continue to an inexpensive fast-ortho visual check as explicitly authorized. No perfect-preservation requirement is imposed.",
+    "container": "odm-proven-f3ff9a69b264-products",
+    "started_utc": "2026-10-18T09:49:54.782991+00:00",
+    "completed_utc": "2026-10-18T09:52:49Z",
+    "exit_code": 0,
+    "oom_killed": false,
+    "sparse_reconstruction_unchanged": true,
+    "sparse_reconstruction_sha256": {
+      "reconstruction.json": "8545d5a856dd11405de77bd272e87bba5b70e48b5a3ca32f28e5fc409ef5b688",
+      "reconstruction.topocentric.json": "c88c7282355cffa0f8394d038f8b8cda12f8c0a5a159d40413ad69d1f66fc8fc"
+    },
+    "code_hashes": {
+      "evidence/fast-ortho-continuation/audits/five-proven-20261018/preview_ortho.py": "ef876866057008913af62d16a4d4b18e6b5e627b5967cd397b54645d00e1f4e1",
+      "evidence/fast-ortho-continuation/audits/five-proven-20261018/launch_odm.py": "d4f6dbfb8e04cb972f214230095b621a78942ba74f8b47891ef33159a1c51bc5",
+      "evidence/fast-ortho-continuation/audits/five-proven-20261018/launch-products.json": "b79fa2b7572ff8de9a47b820e3c883bb767b06e716ffdd8c51b04d8efe8a6da5"
+    }
+  },
+  "ortho": {
+    "path": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018/odm_input/odm_orthophoto/odm_orthophoto.tif",
+    "bytes": 399668622,
+    "md5": "9f6de55be15a2046fef3e4735d5d22d5",
+    "sha256": "f1f7bd1c396b69de3acbc2eed448baedd8be689de1b548ea6473c0c7082fe3bc",
+    "metadata": {
+      "path": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018/odm_input/odm_orthophoto/odm_orthophoto.tif",
+      "width": 19168,
+      "height": 21792,
+      "bands": 4,
+      "geotransform": [
+        664056.5838044522,
+        0.04999834915724932,
+        0.0,
+        3493165.6512273084,
+        0.0,
+        -0.04999803325043213
+      ],
+      "crs_wkt": "PROJCS[\"WGS 84 / UTM zone 36N\",GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\",SPHEROID[\"WGS 84\",6378137,298.257223563,AUTHORITY[\"EPSG\",\"7030\"]],AUTHORITY[\"EPSG\",\"6326\"]],PRIMEM[\"Greenwich\",0,AUTHORITY[\"EPSG\",\"8901\"]],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]],AUTHORITY[\"EPSG\",\"4326\"]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",33],PARAMETER[\"scale_factor\",0.9996],PARAMETER[\"false_easting\",500000],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH],AUTHORITY[\"EPSG\",\"32636\"]]",
+      "overviews": 0
+    }
+  },
+  "bounded_visual_review": {
+    "scope": "Bounded previews only; same geographic windows in the Eitan reference, original good 380 baseline and new five-flight ortho. No fitted image alignment.",
+    "pixel_policy": "At most 200x200 returned pixels per source/window; full new-region preview at most 300x300. Byte RasterIO avoids full raster arrays. Common UTM bounds, nearest resampling, no fitted image registration.",
+    "previews": "/home/ubuntu/scene-reconstruction-worktrees/regional-selection/docs/diagnostics/20261018-five-flight-ortho",
+    "observations": [
+      "Both historical hole windows now show textured, individually distinguishable canopy patterns; the original baseline was stretched/blurred in region 1 and flat-color-filled in region 2.",
+      "The broad fork window shows less severe stretched vegetation and banding than the baseline.",
+      "In region 3 the new image resolves a road present in the reference where the baseline predominantly projected stretched vegetation.",
+      "The sampled previously good road retains clear road/row structure. Its appearance is not identical to the baseline.",
+      "Soft vegetation and view-dependent artifacts remain in places. These samples do not establish whole-region superiority, dense surface accuracy, or survey accuracy."
+    ],
+    "reference_caveat": "Reference imagery has different vegetation appearance and resolution; stable road geometry is more useful for comparison than canopy texture.",
+    "full_review": "pending_user_download_and_visual_validation"
+  },
+  "history_note": "Earlier conclusions and the failed predeclared screen remain evidence of the sparse-only review, not the current product status. User subsequently authorized continuation and the fast ortho is now complete."
 }

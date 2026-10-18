@@ -21,9 +21,15 @@ The subsequent five-flight proven-recipe check selected 1,588 images and registe
 1,586, with 1,578 in one native component. Both historical empty windows acquired
 sparse landmarks. It passed 13 of 14 predeclared promotion checks, but median 3D
 camera disagreement against the single-flight control after an evaluation-only
-similarity was 0.66 m, above the 0.50 m screen. It remains stopped at sparse;
-no five-flight fast ortho or dense stage was launched. Camera disagreement is
-not absolute error or a visual verdict. See the
+similarity was 0.66 m, above the 0.50 m screen. It initially stopped at sparse.
+The user then explicitly authorized continuation, clarifying that perfect
+preservation is not required. The fast ortho completed on 2026-10-18 at 09:52 UTC,
+with the solved reconstruction unchanged. Bounded comparisons show detailed
+texture in both previously weak holes and less stretching in the fork, while
+full-region acceptance remains pending user review. No dense run was started.
+Camera disagreement is a review flag rather than an absolute-error measurement
+or a requirement to freeze the single-flight estimate: additional observations
+may legitimately refine poses, calibration and geometry. See the
 [five-flight evidence](diagnostics/20261018-five-flight-proven-recipe.json) and
 [camera drift plot](diagnostics/20261018-five-flight-camera-drift.png).
 
