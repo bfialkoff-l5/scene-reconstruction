@@ -28,9 +28,10 @@ The old `region-mission-v1` profile remains the separate experimental adapter.
 The accepted artifact identities below continue to refer to the original run;
 new integration certification runs do not replace it automatically.
 
-Cold one/N-flight and checkpoint/resume validation is being recorded under
-`eitan-integrated-*` on NVMe. Unit tests and small smoke runs do not by themselves
-establish full-region equivalence. Do not reintroduce automatic growth or
+Cold one-flight and five-flight runs plus interruption/checkpoint/completed-run
+resume validation have completed under `eitan-integrated-*` on NVMe. See the
+consolidated procedure for measured camera agreement and automatic crop-outline
+differences. Full-map visual acceptance of the new rerun remains pending. Do not reintroduce automatic growth or
 calibration experiments into this accepted recipe version.
 
 ## Frozen recipe

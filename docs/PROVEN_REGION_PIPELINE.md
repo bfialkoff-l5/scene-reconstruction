@@ -90,6 +90,36 @@ preserved, and the archive/material references are verified. Transform origin
 comes from native output metadata, never a historical Eitan constant.
 
 The accepted baseline and its persistent snapshot remain separate and unchanged.
-See `ACCEPTED_EITAN_BASELINE.md` for their identities. This integration must be
-assessed with real one/N-flight runs and resume evidence before declaring it
-fully certified; unit tests alone do not establish equivalent orthophoto quality.
+See `ACCEPTED_EITAN_BASELINE.md` for their identities.
+
+## Completed validation, 2026-10-18
+
+64 regional/product tests passed in the pinned runtime. A 24-image raw-input
+smoke completed all products and resumed with every stage skipped. The full
+single-flight run recovered from an actual selection-stage interruption,
+selected the same 416 frames/PNG hashes as the earlier selector, completed every
+product, and passed completed-run resume. The five-flight run selected exactly
+the accepted 1,588 frames/PNG hashes, resumed its selection checkpoint, completed
+all products and passed completed-run resume. All native containers exited zero
+without a recorded OOM. Dense stages preserved their own four solved geometry
+hashes; all 1,581 five-flight depth maps measured 640×360.
+
+Five-flight output: 1,586 registered cameras, native components 1,578+8, 239,606
+landmarks, mean reprojection 1.136 px, 31,333,871 cloud points and 1,726,034 visible
+textured faces. Against the preserved five-flight solve, median horizontal
+camera disagreement is 0.087 m, p90 0.299 m, max 3.134 m. Diagnostic similarity
+comparison gives median 3D residual 0.111 m. These are agreement measurements,
+not independent geographic accuracy.
+
+This validates the engineering procedure; it does not establish pixel-identical
+outputs or full-map visual acceptance. Two fixed 20 m windows look broadly
+consistent. Automatic crop outlines vary: the new fast outline intersects 88.8%
+of the old outline and the new dense outline intersects 98.0% of the old outline.
+Those are vector outline areas, not verified photographic support. Retain the
+accepted baseline and review full products before promoting this particular
+rerun. Making automatic crop extents more stable would be a separately assessed
+change to the frozen recipe.
+
+Detailed evidence: `diagnostics/20261018-odm-integration.json` and
+`diagnostics/20261018-odm-geometry-agreement.json`. The recommended subsequent
+SCAN control audit is in `SCAN_IMPROVEMENT_PLAN.md`; no corrections were applied.
