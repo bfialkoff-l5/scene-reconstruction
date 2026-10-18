@@ -89,7 +89,7 @@ def launch(root, mission_path, run, *, resume=False, smoke=False, stop_after=Non
         args += ['--mount', f'type=bind,source={path},target={path}' + ('' if writable else ',readonly')]
     if proven:
         env = {
-            'PYTHONPATH': f'{snapshot / "src"}:{runtime / "site"}:{NATIVE_BASE}:/code:/code/SuperBuild/install/local/lib/python3.12/dist-packages:/code/SuperBuild/install/lib/python3.12/dist-packages',
+            'PYTHONPATH': f'{snapshot / "src"}:{NATIVE_BASE}:/code:/code/SuperBuild/install/local/lib/python3.12/dist-packages:/code/SuperBuild/install/lib/python3.12/dist-packages',
             'REGION_IMAGE_DIGEST': IMAGE, 'REGION_SOURCE_DIGEST': digest,
             'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONHASHSEED': '0',
             'OMP_NUM_THREADS': str(mission['execution']['threads']),

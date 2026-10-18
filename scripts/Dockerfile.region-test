@@ -1,0 +1,6 @@
+ARG BASE_IMAGE=odm-osfm@sha256:6540018edf6468ba9f2cedc6ef73876e179123f803d603b1de3dada413ccc121
+FROM ${BASE_IMAGE}
+USER root
+COPY requirements-test.txt /opt/scene-recon-test-requirements.txt
+RUN /code/venv/bin/python -m pip install --disable-pip-version-check --no-cache-dir \
+    --only-binary=:all: --no-deps -r /opt/scene-recon-test-requirements.txt

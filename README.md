@@ -1,5 +1,9 @@
 # Scene Reconstruction
 
+Start with [the supported main workflow](docs/MAIN_WORKFLOW.md) for fresh-machine
+setup, one/N-flight reconstruction, optional real-versus-rendered video, and
+verified durable checkpoints.
+
 The accepted recipe is now available through the normal regional runner using
 `docs/profiles/eitan-odm-v1.json` (one or N flights). See
 [the consolidated procedure](docs/PROVEN_REGION_PIPELINE.md) for commands,
@@ -11,7 +15,7 @@ Legacy manual two-step pipeline: **build** (score all frames → select keyframe
 
 See [docs/PLAN.md](docs/PLAN.md) and [docs/BUILDER.md](docs/BUILDER.md).
 
-## Quick start
+## Legacy quick start
 
 ```bash
 cp .env.example .env   # set DATA_ROOT

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from conftest import square_footprints
+from tests.conftest import square_footprints
 
 from scene_recon.schema import POSE_COLUMNS_REQUIRED
 from scene_recon.selection import (

@@ -1,8 +1,10 @@
 # SCAN after the consolidated baseline
 
 Status: read-only assessment; no SCAN correction has been applied to the accepted
-reconstruction or the new pipeline. The native baseline must finish validation
-before a correction experiment is approved.
+reconstruction or the new pipeline. Native single/five-flight E2E validation is
+complete. Correction remains a separate experiment; begin with the 94 exact
+registered reference-provider overlaps audited below. Frame mismatch does not
+prevent use of SCAN, and nearby frames must not inherit another capture’s constraints.
 
 ## What is actually available
 

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import cv2,numpy as np
 from scene_recon.region.selection import prepare_selection
 from scene_recon.region.refinement import project_pixels,temporal_bridge_indices,trajectory_prediction,propose_refinement
-from test_selection import make_raw
+from tests.region.test_selection import make_raw
 
 def test_projection_and_automatic_bridge():
     q=np.array([[2.,1.,10],[-1,2,12]]);K=np.array([[100.,0,80],[0,101.,45],[0,0,1]]);D=np.array([-.1,.03,.001,.002,.4]);expected=cv2.projectPoints(q,np.zeros(3),np.zeros(3),K,D)[0][:,0];np.testing.assert_allclose(project_pixels(q,K,D),expected,atol=1e-10)

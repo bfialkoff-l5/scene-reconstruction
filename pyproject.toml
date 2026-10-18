@@ -21,6 +21,7 @@ dev = ["pytest>=8.0"]
 [project.scripts]
 scene-recon = "scene_recon.cli:main"
 scene-recon-region = "scene_recon.region.cli:main"
+scene-recon-render = "scene_recon.region.render_cli:main"
 
 [build-system]
 requires = ["hatchling"]

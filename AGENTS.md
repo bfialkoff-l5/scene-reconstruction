@@ -3,6 +3,19 @@
 Orientation for an agent waking up in this repo — especially on a fresh EC2 box. Read
 this first, then `README.md` and `docs/PLAN.md` for depth.
 
+## Current supported workflow (2026-10-18)
+
+The one/N-flight `region-odm-v1` workflow supersedes the historical two-step
+instructions below for Eitan reconstruction. Read `docs/MAIN_WORKFLOW.md`, then
+`docs/PROVEN_REGION_PIPELINE.md`. Use `scripts/run-region.sh` for reconstruction
+and `scripts/render-region.sh` for optional frame/video comparison. One shared
+lab-seeded camera is refined throughout SfM. No SCAN constraints are applied.
+Use the pinned native image; no experimental mask/BLAS/runtime-site overlay.
+The bounded-depth adapter is tracked and source-hash-guarded. Historical branches,
+June recipes and experiment launchers below are reference material, not the
+current production entrypoint or baseline. Preserve the accepted and E2E results
+independently; do not discard either while evaluating improvements.
+
 ## What this is
 
 A manual two-step aerial photogrammetry pipeline that turns one drone video + its poses

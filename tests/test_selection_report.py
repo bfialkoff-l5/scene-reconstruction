@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pandas as pd
-from conftest import square_footprints
+from tests.conftest import square_footprints
 
 from scene_recon.selection import GroundGrid, SelectionParams, select_keyframes
 from scene_recon.selection_health import assess_selection

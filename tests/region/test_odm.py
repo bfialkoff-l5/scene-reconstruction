@@ -110,4 +110,5 @@ def test_proven_launcher_caps_memory_omits_overlay_and_reuses_immutable_source(t
     assert cmd[cmd.index('--memory-swap')+1]=='40g'
     assert not any('LD_PRELOAD=' in arg or 'native-mask-overlay' in arg for arg in cmd)
     assert not any(arg.startswith('HOME=') for arg in cmd)
+    assert not any('/region-runtime/site' in arg for arg in cmd)
     assert any('source-snapshots/' in arg and arg.endswith(',readonly') for arg in cmd)

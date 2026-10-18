@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pandas as pd
-from conftest import square_footprints
+from tests.conftest import square_footprints
 
 from scene_recon.selection import (
     GroundGrid,

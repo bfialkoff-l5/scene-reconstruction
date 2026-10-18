@@ -1,0 +1,10 @@
+# Test-only additions to the pinned native image; no replacement native libraries.
+pandas==2.2.3
+pyarrow==19.0.1
+pytest==8.3.5
+iniconfig==2.0.0
+pluggy==1.5.0
+packaging==24.2
+pytz==2024.2
+tzdata==2024.2
+tqdm==4.67.1

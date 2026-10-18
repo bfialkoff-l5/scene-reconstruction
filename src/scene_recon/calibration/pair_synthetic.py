@@ -128,13 +128,18 @@ def write_duplicate_video(path: Path, *, width: int, height: int, frame_count: i
 def write_scene_cut_video(path: Path, *, width: int, height: int, frame_count: int = 50, fps: float = 30.0) -> None:
     gap_frames = 10
     first_segment = frame_count // 2
+    # A different rich_texture_frame seed still shares its checkerboard and
+    # corner fiducials. Those are real common features, so it is not a cut.
+    # Use an independent textured scene with no shared calibration pattern.
+    second_scene = np.random.default_rng(999).integers(0, 256, (height, width, 3), dtype=np.uint8)
+    second_scene = cv2.GaussianBlur(second_scene, (3, 3), 0)
 
     def builder(index: int, frame_width: int, frame_height: int) -> np.ndarray:
         if index < first_segment:
             return translation_frame(frame_width, frame_height, shift_px=float(index * 4), seed=10)
         if index < first_segment + gap_frames:
             return np.zeros((frame_height, frame_width, 3), dtype=np.uint8)
-        return rich_texture_frame(frame_width, frame_height, seed=999)
+        return np.roll(second_scene, (index - first_segment - gap_frames) * 4, axis=1).copy()
 
     write_synthetic_video(path, width=width, height=height, frame_count=frame_count, fps=fps, frame_builder=builder)
 

@@ -1,5 +1,10 @@
 # Eitan real-flight render preview
 
+The historical preview below is preserved as evidence. New runs use the
+supported `scripts/render-region.sh` command described in
+[the main workflow](MAIN_WORKFLOW.md#real-versus-rendered-frame-and-clip), with
+explicit run, flight, frame, clip times and output directory.
+
 The accepted five-flight dense mesh was rendered at an existing flight pose and
 along a short segment of that same flight. This changes no reconstruction,
 camera calibration, texture, or selected frame. A novel flight path is not part
