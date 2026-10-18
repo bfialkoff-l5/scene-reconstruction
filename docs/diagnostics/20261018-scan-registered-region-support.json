@@ -1,0 +1,484 @@
+{
+  "read_only": true,
+  "fit_or_correction_applied": false,
+  "registered_frames_only": true,
+  "source": "canonical reference-provider CSV_SEED matches",
+  "caveat": "XY hit counts only; correlated map observations and reported uncertainties are not independently validated controls",
+  "flights": [
+    {
+      "flight": "0088_20260122_eitan_1",
+      "canonical_reference_pose_count": 337,
+      "regions": [
+        {
+          "region": 1,
+          "padding_m": 0,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 1,
+          "padding_m": 25,
+          "matches": 3,
+          "frames": [
+            8884,
+            9121
+          ],
+          "median_reported_uncertainty_m": 2.191677
+        },
+        {
+          "region": 2,
+          "padding_m": 0,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 2,
+          "padding_m": 25,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 3,
+          "padding_m": 0,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 3,
+          "padding_m": 25,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 4,
+          "padding_m": 0,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 4,
+          "padding_m": 25,
+          "matches": 16,
+          "frames": [
+            5009,
+            5027
+          ],
+          "median_reported_uncertainty_m": 1.5764714999999998
+        },
+        {
+          "region": 5,
+          "padding_m": 0,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 5,
+          "padding_m": 25,
+          "matches": 10,
+          "frames": [
+            5009,
+            5027,
+            8884
+          ],
+          "median_reported_uncertainty_m": 1.6680139999999999
+        }
+      ]
+    },
+    {
+      "flight": "0089_20260122_eitan_2",
+      "canonical_reference_pose_count": 338,
+      "regions": [
+        {
+          "region": 1,
+          "padding_m": 0,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 1,
+          "padding_m": 25,
+          "matches": 7,
+          "frames": [
+            8319
+          ],
+          "median_reported_uncertainty_m": 2.174548
+        },
+        {
+          "region": 2,
+          "padding_m": 0,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 2,
+          "padding_m": 25,
+          "matches": 17,
+          "frames": [
+            8319
+          ],
+          "median_reported_uncertainty_m": 2.769629
+        },
+        {
+          "region": 3,
+          "padding_m": 0,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 3,
+          "padding_m": 25,
+          "matches": 40,
+          "frames": [
+            6021,
+            8319
+          ],
+          "median_reported_uncertainty_m": 1.4428665
+        },
+        {
+          "region": 4,
+          "padding_m": 0,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 4,
+          "padding_m": 25,
+          "matches": 31,
+          "frames": [
+            3641,
+            3758
+          ],
+          "median_reported_uncertainty_m": 1.613478
+        },
+        {
+          "region": 5,
+          "padding_m": 0,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 5,
+          "padding_m": 25,
+          "matches": 18,
+          "frames": [
+            3641,
+            3758
+          ],
+          "median_reported_uncertainty_m": 1.4351975
+        }
+      ]
+    },
+    {
+      "flight": "0090_20260122_eitan_3",
+      "canonical_reference_pose_count": 333,
+      "regions": [
+        {
+          "region": 1,
+          "padding_m": 0,
+          "matches": 35,
+          "frames": [
+            6714,
+            6794
+          ],
+          "median_reported_uncertainty_m": 1.174212
+        },
+        {
+          "region": 1,
+          "padding_m": 25,
+          "matches": 331,
+          "frames": [
+            6714,
+            6794,
+            6874
+          ],
+          "median_reported_uncertainty_m": 1.242889
+        },
+        {
+          "region": 2,
+          "padding_m": 0,
+          "matches": 23,
+          "frames": [
+            6714
+          ],
+          "median_reported_uncertainty_m": 1.159908
+        },
+        {
+          "region": 2,
+          "padding_m": 25,
+          "matches": 205,
+          "frames": [
+            6714,
+            6794
+          ],
+          "median_reported_uncertainty_m": 1.185571
+        },
+        {
+          "region": 3,
+          "padding_m": 0,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 3,
+          "padding_m": 25,
+          "matches": 18,
+          "frames": [
+            6206,
+            6714
+          ],
+          "median_reported_uncertainty_m": 1.136297
+        },
+        {
+          "region": 4,
+          "padding_m": 0,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 4,
+          "padding_m": 25,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 5,
+          "padding_m": 0,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 5,
+          "padding_m": 25,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        }
+      ]
+    },
+    {
+      "flight": "0091_20260122_eitan_4",
+      "canonical_reference_pose_count": 344,
+      "regions": [
+        {
+          "region": 1,
+          "padding_m": 0,
+          "matches": 8,
+          "frames": [
+            7912,
+            8084
+          ],
+          "median_reported_uncertainty_m": 1.4563735
+        },
+        {
+          "region": 1,
+          "padding_m": 25,
+          "matches": 153,
+          "frames": [
+            7912,
+            8084
+          ],
+          "median_reported_uncertainty_m": 1.466685
+        },
+        {
+          "region": 2,
+          "padding_m": 0,
+          "matches": 10,
+          "frames": [
+            7912,
+            8084
+          ],
+          "median_reported_uncertainty_m": 1.414129
+        },
+        {
+          "region": 2,
+          "padding_m": 25,
+          "matches": 100,
+          "frames": [
+            7912,
+            8084
+          ],
+          "median_reported_uncertainty_m": 1.506392
+        },
+        {
+          "region": 3,
+          "padding_m": 0,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 3,
+          "padding_m": 25,
+          "matches": 26,
+          "frames": [
+            7912,
+            8084
+          ],
+          "median_reported_uncertainty_m": 1.5674649999999999
+        },
+        {
+          "region": 4,
+          "padding_m": 0,
+          "matches": 11,
+          "frames": [
+            5522,
+            5668,
+            6073
+          ],
+          "median_reported_uncertainty_m": 1.979503
+        },
+        {
+          "region": 4,
+          "padding_m": 25,
+          "matches": 145,
+          "frames": [
+            5522,
+            5668,
+            6073
+          ],
+          "median_reported_uncertainty_m": 1.871211
+        },
+        {
+          "region": 5,
+          "padding_m": 0,
+          "matches": 22,
+          "frames": [
+            5522,
+            5668,
+            6073
+          ],
+          "median_reported_uncertainty_m": 1.48493
+        },
+        {
+          "region": 5,
+          "padding_m": 25,
+          "matches": 154,
+          "frames": [
+            5522,
+            5668,
+            6073,
+            6326
+          ],
+          "median_reported_uncertainty_m": 1.6539925
+        }
+      ]
+    },
+    {
+      "flight": "0092_20260122_eitan_5",
+      "canonical_reference_pose_count": 444,
+      "regions": [
+        {
+          "region": 1,
+          "padding_m": 0,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 1,
+          "padding_m": 25,
+          "matches": 2,
+          "frames": [
+            6729
+          ],
+          "median_reported_uncertainty_m": 2.1947989999999997
+        },
+        {
+          "region": 2,
+          "padding_m": 0,
+          "matches": 0,
+          "frames": [],
+          "median_reported_uncertainty_m": null
+        },
+        {
+          "region": 2,
+          "padding_m": 25,
+          "matches": 10,
+          "frames": [
+            6729,
+            6748
+          ],
+          "median_reported_uncertainty_m": 2.2544525
+        },
+        {
+          "region": 3,
+          "padding_m": 0,
+          "matches": 2,
+          "frames": [
+            6729,
+            6748
+          ],
+          "median_reported_uncertainty_m": 2.6140025
+        },
+        {
+          "region": 3,
+          "padding_m": 25,
+          "matches": 8,
+          "frames": [
+            6729,
+            6748
+          ],
+          "median_reported_uncertainty_m": 2.5561335
+        },
+        {
+          "region": 4,
+          "padding_m": 0,
+          "matches": 22,
+          "frames": [
+            8781,
+            8912
+          ],
+          "median_reported_uncertainty_m": 1.6248755
+        },
+        {
+          "region": 4,
+          "padding_m": 25,
+          "matches": 240,
+          "frames": [
+            8781,
+            8912
+          ],
+          "median_reported_uncertainty_m": 1.6331585
+        },
+        {
+          "region": 5,
+          "padding_m": 0,
+          "matches": 27,
+          "frames": [
+            8781,
+            8912
+          ],
+          "median_reported_uncertainty_m": 1.345345
+        },
+        {
+          "region": 5,
+          "padding_m": 25,
+          "matches": 175,
+          "frames": [
+            8781,
+            8912,
+            9077,
+            9093
+          ],
+          "median_reported_uncertainty_m": 1.485463
+        }
+      ]
+    }
+  ]
+}

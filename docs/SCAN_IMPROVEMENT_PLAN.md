@@ -112,6 +112,15 @@ The existing imagery is now strong enough that blindly imposing metre-level
 map points could make its local geometry worse. Start by measuring agreement on
 the exact overlapping frames and preserve stable areas as regression controls.
 
+Restricting the inventory to the 94 exact registered reference candidates leaves
+43/33/2/33/49 observations inside windows 1–5, from 4/3/2/5/5 flight/frame
+captures respectively. See
+[registered-only counts](diagnostics/20261018-scan-registered-region-support.json).
+The 94-frame set is useful for a first global consistency audit, but it is not a
+dense local control network, particularly in window 3. If a local correction is
+justified, selectively localize additional low-uncertainty SCAN frames for that
+window and its surrounding bridge area; do not merge all 1,952 frames by default.
+
 ## Recommended order
 
 1. **Control audit, without changing the recon.** Obtain per-attempt metadata,
@@ -126,7 +135,11 @@ the exact overlapping frames and preserve stable areas as regression controls.
 
 2. **Global alignment trial.** If residuals indicate mainly a rigid offset or
    rotation, robustly estimate one global transform using training controls,
-   holding scale at one initially. Evaluate on the held-out locations. This
+   holding scale at one initially. If the vertical datum is still unresolved,
+   restrict the trial to horizontal translation/yaw and keep Z/roll/pitch fixed;
+   a full 3D rigid trial requires compatible height conventions. Fit audited
+   correspondences or their reconstructed counterparts, rather than blindly
+   aligning the old solved SCAN camera poses. Evaluate on the held-out locations. This
    can improve map alignment while preserving the accepted local shape and
    appearance. It cannot remove an internal fork seam or change missing
    geometry. Investigate scale separately only if distributed controls show

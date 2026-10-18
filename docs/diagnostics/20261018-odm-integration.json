@@ -121,7 +121,7 @@
     "run": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-integrated-single-20261018-v1",
     "selected_images": 416,
     "identical_selection_and_png_hashes_to_previous_selector": true,
-    "status": "dense_running",
+    "status": "complete",
     "geometry_agreement": {
       "cameras": 415,
       "raw_horizontal_disagreement_m": {
@@ -953,12 +953,18 @@
       "source": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-integrated-single-20261018-v1",
       "baseline": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-single-proven-20261018",
       "geometry_or_camera_adjustment_applied": false
-    }
+    },
+    "observed_cgroup_peak_bytes_at_1225UTC": 20803809280,
+    "completed_resume_all_stages_skipped": true,
+    "cloud_points": 10689014,
+    "mesh_referenced_vertices": 841268,
+    "mesh_faces": 1552092
   },
   "full_five": {
     "run": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-integrated-five-20261018-v1",
-    "status": "selection_checkpoint",
-    "selected_images": 1588
+    "status": "sparse_running",
+    "selected_images": 1588,
+    "identical_selection_and_png_hashes_to_accepted_selection": true
   },
   "accepted_baseline_frozen_geometry_hashes_unchanged": true,
   "bounded_visual_review": {
