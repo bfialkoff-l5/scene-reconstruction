@@ -1,0 +1,180 @@
+{
+  "source": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-dense-20261018",
+  "flight": "0091_20260122_eitan_4",
+  "video": "/opt/dlami/nvme/eitan_raw/0091_20260122_eitan_4/AvatarS0096.mp4",
+  "gt_csv": "/opt/dlami/nvme/eitan_raw/0091_20260122_eitan_4/_derived_v2/gt_AvatarS0096.csv",
+  "still_frame": 6890,
+  "source_video_fps": 60.0,
+  "still_timestamp_seconds": 114.83333333333333,
+  "telemetry_timestamp_seconds": 114.479933,
+  "rectified_K": [
+    [
+      2163.370559067314,
+      0.0,
+      960.0
+    ],
+    [
+      0.0,
+      2163.370559067314,
+      540.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "refined_raw_camera": {
+    "projection_type": "brown",
+    "width": 1920,
+    "height": 1080,
+    "focal_x": 1.12628620964829,
+    "focal_y": 1.1272247893801621,
+    "c_x": 0.021380315640068228,
+    "c_y": 0.03388939785327931,
+    "k1": -0.08685254521993323,
+    "k2": -0.02162662216107547,
+    "p1": 0.004862900270690674,
+    "p2": 0.003456092098919875,
+    "k3": 0.5163831053928936
+  },
+  "renderer": {
+    "renderer": "NVIDIA L4/PCIe/SSE2",
+    "version": "3.3.0 NVIDIA 580.167.08",
+    "mesh": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-dense-20261018/odm_input/odm_texturing/odm_textured_model_geo.obj",
+    "mesh_sha256": "23b6ebf8f34728a42c453f72f8411fa5c60594f0820a9efc400b6cdcf7bd07ac",
+    "counts": {
+      "v": 977965,
+      "vt": 1223192,
+      "f": 1708095
+    },
+    "material_count": 233,
+    "shading": "Unlit baked texture; depth-tested perspective rasterization; no image-based alignment"
+  },
+  "rectification_check": {
+    "mean_absolute_channel_difference": 4.188401974022634,
+    "median_absolute_channel_difference": 3.0,
+    "comparison": "Our video rectification versus original OpenSfM rectified selected frame"
+  },
+  "rectification_maps_sha256": "c47b616a7df7f8736269dc1043b6e231d922b1036992ed9baa3c74f5996d1e07",
+  "native_projection_check": {
+    "native_observations": 1230,
+    "median_reprojection_px": 0.9816883478259267,
+    "p90_reprojection_px": 2.5112085836970963,
+    "median_xy": [
+      0.1845604333302031,
+      0.01602545535507538
+    ],
+    "convention": "Transform original track locations through refined Brown bearing to rectified pinhole. Native add_subshot_tracks retains raw coordinates."
+  },
+  "reconstructed_center_local": [
+    65.62210823782665,
+    124.9590542661795,
+    229.0883797653198
+  ],
+  "gt_center_local": [
+    64.49656123586465,
+    124.87522447202355,
+    228.82339931288382
+  ],
+  "gt_to_solved_position_difference_m": 1.159352460724113,
+  "gt_to_solved_orientation_difference_deg": 3.108659964384658,
+  "still_rendered_surface_fraction": 0.9998389274691358,
+  "gt_rendered_surface_fraction": 0.999894386574074,
+  "coordinate_convention": "UTM36N mesh-local metres; subtract[664598,3492718,0] from raw GT positions. Camera right/down/forward, world-to-camera R.",
+  "video_pose_policy": "Piecewise linear camera centers, shortest-arc SO(3) interpolation of solved rotations; exact source video frame timestamps; no visual alignment or trajectory smoothing fit",
+  "interpretation": "Same-flight reconstructed poses are a renderer/geometry control, not held-out validation. GT.csv is an uncertain camera prior.",
+  "new_flight_path_created": false,
+  "video_output": {
+    "path": "/opt/dlami/nvme/eitan_recon/flight-render-20261018/deliverables/flight-side-by-side.mp4",
+    "start_source_frame": 6540,
+    "end_source_frame": 7258,
+    "fps": 30,
+    "frames": 360,
+    "duration_seconds": 12.0,
+    "width": 1920,
+    "height": 720,
+    "maximum_keyframe_interpolation_gap_seconds": 0.45000000000000284,
+    "minimum_rendered_surface_fraction": 0.9952893518518519,
+    "elapsed_seconds": 13.83826288698765,
+    "encoder_command": [
+      "docker",
+      "exec",
+      "-i",
+      "eitan-calibration-review-20261017",
+      "ffmpeg",
+      "-y",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "rawvideo",
+      "-pixel_format",
+      "bgr24",
+      "-video_size",
+      "1920x720",
+      "-framerate",
+      "30",
+      "-i",
+      "pipe:0",
+      "-an",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "fast",
+      "-crf",
+      "18",
+      "-pix_fmt",
+      "yuv420p",
+      "-movflags",
+      "+faststart",
+      "/opt/dlami/nvme/eitan_recon/flight-render-20261018/deliverables/flight-side-by-side.mp4"
+    ]
+  },
+  "validation": {
+    "full_mp4_decode": "passed",
+    "codec": "H264/yuv420p",
+    "decoded_frames": 360,
+    "duration_seconds": 12.0,
+    "width": 1920,
+    "height": 720,
+    "exact_source_frame_check": {
+      "video_frame": 175,
+      "source_frame": 6890,
+      "mean_absolute_channel_difference_after_lossy_encoding": 3.886604938271605,
+      "threshold": 5.0,
+      "passed": true
+    },
+    "native_rectified_projection": {
+      "native_observations": 1230,
+      "median_reprojection_px": 0.9816883478259267,
+      "p90_reprojection_px": 2.5112085836970963,
+      "median_xy": [
+        0.1845604333302031,
+        0.01602545535507538
+      ],
+      "convention": "Transform original track locations through refined Brown bearing to rectified pinhole. Native add_subshot_tracks retains raw coordinates."
+    },
+    "nvm_camera_center_difference_m": 8.526512829121202e-14,
+    "nvm_rotation_max_element_difference": 4.440892098500626e-16,
+    "initial_projection_diagnostic": "Comparing rectified camera projections to the native undistorted tracks file produced a spurious78.6px error. Its non-panorama track observations retain raw image coordinates. Correct check rectifies observations through Brown bearing; median0.98px. No image alignment was fitted."
+  },
+  "visual_review": {
+    "samples": "Still comparisons and video frames0,180,359 inspected",
+    "observations": [
+      "Road curve, field and orchard layout remain recognizable in original and synthetic views.",
+      "Rendered canopy is softer, more connected into rows, and locally warped compared with real individual crowns.",
+      "Small untextured mesh holes are visible; rendered surface covers at least99.53percent of each video viewport."
+    ],
+    "new_view_scope": "Only requested real-pose stills and synchronized original-path clip. No novel trajectory created."
+  },
+  "execution_sources": {
+    "render_flight.py": "3093a6f40b0020ac551d76170542f3982bc20e6f2172214c5ef989cadc9b0a48",
+    "prepare_native.py": "3c09110d31fa1b6d63b620444359a45bca5bfb153027c7f1dffa25c4640e4243"
+  },
+  "render_runtime": {
+    "moderngl": "5.12.0",
+    "glcontext": "3.0.0",
+    "gpu_renderer": "NVIDIA L4/PCIe/SSE2"
+  }
+}
