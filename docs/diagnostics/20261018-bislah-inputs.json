@@ -1,0 +1,159 @@
+{
+  "site": "bislah",
+  "raw_root": "/opt/dlami/nvme/bislah_raw",
+  "original_server": "betzalel-geoloc-gpu",
+  "original_root": "/home/ubuntu/data/Flight logs/Flight 000",
+  "reconstruction_inputs_source_hash_verified": true,
+  "verified_files": [
+    {
+      "path": "0110_20260126_bislah_1/AvatarS0115.mp4",
+      "bytes": 1339400170,
+      "sha256": "6ffd6eafa38975fdaeb028f1a082ec42fabc23ede41b860d2768cc0555e9a7a9",
+      "source_sha256_match": true
+    },
+    {
+      "path": "0110_20260126_bislah_1/_derived_v2/gt_AvatarS0115.csv",
+      "bytes": 2120840,
+      "sha256": "f3981814dedf62fad667ae7ff3480d71ef3abbc2ed4a4fce124f0fbf5b96d357",
+      "source_sha256_match": true
+    },
+    {
+      "path": "0110_20260126_bislah_1/intrinsicK.csv",
+      "bytes": 117,
+      "sha256": "ad9cfdc5500b829c675425be4c26ea4e82129f2f64dbc67a06f83023bc47ec17",
+      "source_sha256_match": true
+    },
+    {
+      "path": "0111_20260126_bislah_2/AvatarS0117.mp4",
+      "bytes": 1506241507,
+      "sha256": "68fcf286a2c8ff9098d4314aa8b799531852388a125fe0dc618050ca79f74ea8",
+      "source_sha256_match": true
+    },
+    {
+      "path": "0111_20260126_bislah_2/_derived_v2/gt_AvatarS0117.csv",
+      "bytes": 2389809,
+      "sha256": "df0c10fbb232cb4cf15c79e0b7fcdad041a24edb1128c85e69854dd26c914aa9",
+      "source_sha256_match": true
+    },
+    {
+      "path": "0111_20260126_bislah_2/intrinsicK.csv",
+      "bytes": 117,
+      "sha256": "ad9cfdc5500b829c675425be4c26ea4e82129f2f64dbc67a06f83023bc47ec17",
+      "source_sha256_match": true
+    },
+    {
+      "path": "0112_20260126_bislah_3/AvatarS0118.mp4",
+      "bytes": 1301795330,
+      "sha256": "ba3a12ea293d7268ba30b61a29ec1018e028efe0e5b9aa8f9693225079b206ac",
+      "source_sha256_match": true
+    },
+    {
+      "path": "0112_20260126_bislah_3/_derived_v2/gt_AvatarS0118.csv",
+      "bytes": 2060414,
+      "sha256": "859d6333d0362828ef5b361d4836e1f82482c6163d9303efed607431b03d3623",
+      "source_sha256_match": true
+    },
+    {
+      "path": "0112_20260126_bislah_3/intrinsicK.csv",
+      "bytes": 117,
+      "sha256": "ad9cfdc5500b829c675425be4c26ea4e82129f2f64dbc67a06f83023bc47ec17",
+      "source_sha256_match": true
+    },
+    {
+      "path": "0113_20260126_bislah_4/AvatarS0119.mp4",
+      "bytes": 1315396924,
+      "sha256": "4197af0d9f31ad4838e1f886fb7ee19f4eb8b9c06d2245ba699a5723ff7b9455",
+      "source_sha256_match": true
+    },
+    {
+      "path": "0113_20260126_bislah_4/_derived_v2/gt_AvatarS0119.csv",
+      "bytes": 2083339,
+      "sha256": "2f3fb7ef3808324db9a8d52ba6a7517555d7c4decc5090e8deaa5b92e0d055cc",
+      "source_sha256_match": true
+    },
+    {
+      "path": "0113_20260126_bislah_4/intrinsicK.csv",
+      "bytes": 117,
+      "sha256": "ad9cfdc5500b829c675425be4c26ea4e82129f2f64dbc67a06f83023bc47ec17",
+      "source_sha256_match": true
+    },
+    {
+      "path": "0114_20260126_bislah_5/AvatarS0120.mp4",
+      "bytes": 1477790511,
+      "sha256": "8e967c571fe02063e7eca9886d147227efb9dd5193843a500b202b80dea9dd00",
+      "source_sha256_match": true
+    },
+    {
+      "path": "0114_20260126_bislah_5/_derived_v2/gt_AvatarS0120.csv",
+      "bytes": 2347841,
+      "sha256": "8232e8347a8315c78c241dfac0d50d9040e174b23502791e85e89aafa4a1df96",
+      "source_sha256_match": true
+    },
+    {
+      "path": "0114_20260126_bislah_5/intrinsicK.csv",
+      "bytes": 117,
+      "sha256": "ad9cfdc5500b829c675425be4c26ea4e82129f2f64dbc67a06f83023bc47ec17",
+      "source_sha256_match": true
+    }
+  ],
+  "flights": [
+    {
+      "flight": "0110_20260126_bislah_1",
+      "stream": "AvatarS0115",
+      "video_frames": 12544,
+      "csv_rows": 12544,
+      "width": 1920,
+      "height": 1080,
+      "fps": 60
+    },
+    {
+      "flight": "0111_20260126_bislah_2",
+      "stream": "AvatarS0117",
+      "video_frames": 14109,
+      "csv_rows": 14109,
+      "width": 1920,
+      "height": 1080,
+      "fps": 60
+    },
+    {
+      "flight": "0112_20260126_bislah_3",
+      "stream": "AvatarS0118",
+      "video_frames": 12194,
+      "csv_rows": 12194,
+      "width": 1920,
+      "height": 1080,
+      "fps": 60
+    },
+    {
+      "flight": "0113_20260126_bislah_4",
+      "stream": "AvatarS0119",
+      "video_frames": 12330,
+      "csv_rows": 12330,
+      "width": 1920,
+      "height": 1080,
+      "fps": 60
+    },
+    {
+      "flight": "0114_20260126_bislah_5",
+      "stream": "AvatarS0120",
+      "video_frames": 13843,
+      "csv_rows": 13843,
+      "width": 1920,
+      "height": 1080,
+      "fps": 60
+    }
+  ],
+  "total_video_frames": 65020,
+  "projected_crs": "EPSG:32636",
+  "seed_same_as_eitan_raw_lab_file": true,
+  "refined_eitan_calibration_reused": false,
+  "recipe_settings_changed": false,
+  "scan_constraints": false,
+  "reference_ortho_used_for_solve": false,
+  "terrain_reference": {
+    "raw_takeoff_numeric_height": 504.6700000009605,
+    "terrain_height_median": 500.42999267578125,
+    "datum_shift_applied": false
+  },
+  "planned_run": "/opt/dlami/nvme/eitan_recon/region-runs/bislah-integrated-five-20261018-v1"
+}
