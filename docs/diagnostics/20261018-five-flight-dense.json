@@ -1,0 +1,216 @@
+{
+  "schema": 1,
+  "run": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-dense-20261018",
+  "source_fast_run": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-20261018",
+  "status": "dense_complete_exit_0_no_oom",
+  "completed_utc": "2026-10-18T10:33:02Z",
+  "selected_images": 1588,
+  "registered_images": 1586,
+  "physical_camera_models": 1,
+  "camera_solution_unchanged": true,
+  "frozen_sha256": {
+    "reconstruction.json": "8545d5a856dd11405de77bd272e87bba5b70e48b5a3ca32f28e5fc409ef5b688",
+    "reconstruction.topocentric.json": "c88c7282355cffa0f8394d038f8b8cda12f8c0a5a159d40413ad69d1f66fc8fc",
+    "undistorted/reconstruction.json": "8d37476add396d2f1b6f856e54368a60f4e5f0e593f61dc933ed82a8d1571d07",
+    "undistorted/reconstruction.nvm": "362f7486847b65a3a5df245c7df8528a46a7051dcd337b4b735410ff8d653451"
+  },
+  "depth": {
+    "maps": 1581,
+    "dimensions": [
+      [
+        640,
+        360
+      ]
+    ]
+  },
+  "depth_policy": {
+    "explicit_max_resolution": 640,
+    "resolution_level": 0,
+    "minimum_resolution": 320,
+    "stage_override": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-dense-20261018/openmvs-capped.py",
+    "stage_override_sha256": "561b22c2aba712eef36893518feb0ab6f7819681daca2dc96f68e664b529b841",
+    "reason": "Native minimum-size/pyramid rounding produced 960px maps; enforce actual 640px cap",
+    "predicted_fusion_peak_gib": 23,
+    "container_limit_gib": 40
+  },
+  "resources": {
+    "observed_peak_cgroup_bytes": 30391083008,
+    "container_limit_bytes": 42949672960,
+    "sample_utc": "2026-10-18T10:32:50Z"
+  },
+  "cloud": {
+    "point_count": 31519911,
+    "local_xyz_min": [
+      -749.7404174804688,
+      -688.5203857421875,
+      113.23077392578125
+    ],
+    "local_xyz_max": [
+      458.1341247558594,
+      570.6334838867188,
+      164.20211791992188
+    ],
+    "span_m": [
+      1207.8745422363281,
+      1259.1538696289062,
+      50.971343994140625
+    ],
+    "method": "Streaming one-million-point blocks; no full-cloud array"
+  },
+  "mesh": {
+    "original_vertices": 977965,
+    "referenced_vertices": 886627,
+    "removed_unreferenced_vertices": 91338,
+    "faces_preserved": 1708095,
+    "original_obj_sha256": "23b6ebf8f34728a42c453f72f8411fa5c60594f0820a9efc400b6cdcf7bd07ac",
+    "delivered_obj_sha256": "0e2b8bc58743cec939c729acab3dc5ac2284853636192f8baade27937805703b",
+    "visible_local_xyz_min": [
+      -702.050842,
+      -686.833801,
+      103.736877
+    ],
+    "visible_local_xyz_max": [
+      458.147095,
+      550.405884,
+      157.687927
+    ],
+    "operation": "Remove only unreferenced vertex records and remap positive vertex indices; UVs, normals, faces and textures preserved"
+  },
+  "assets": {
+    "cloud.laz": {
+      "bytes": 212824031,
+      "sha256": "a5aee89b0bceaa82c29c96ea5bdc51148f4bee79d38246434ec89e1023f53de7"
+    },
+    "mesh-cleanup.json": {
+      "bytes": 626,
+      "sha256": "805d67a2505f117a3a88c5268c240fb76a901c85b58a69657ef67e465099360d"
+    },
+    "mesh.zip": {
+      "bytes": 378216155,
+      "sha256": "d4092a0fbf8b42cb00e35bf357bd544b5ad37a930110f74ed1f526332db35099"
+    },
+    "ortho.tif": {
+      "bytes": 545217622,
+      "sha256": "6f43a02c917f3188d2a1fd5862de4c78a2d00b6ebe402ea198e141fe1e2b130b"
+    },
+    "transform.json": {
+      "bytes": 329,
+      "sha256": "eed4c8f8a5f9fd4eb5825f95709428b44f6e852abc6d20f17a7186d63a213e55"
+    }
+  },
+  "ortho": {
+    "path": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-consolidated-five-proven-dense-20261018/deliverables/ortho.tif",
+    "width": 22228,
+    "height": 23931,
+    "geotransform": [
+      663936.2059420673,
+      0.04999793011220477,
+      0.0,
+      3493258.1950202906,
+      0.0,
+      -0.049999999523356334
+    ],
+    "md5": "301576b2f261de4aca168bae1fee2f12"
+  },
+  "accepted_fast_ortho_preserved_md5": "9f6de55be15a2046fef3e4735d5d22d5",
+  "visual_review": {
+    "policy": "At most320x320 output pixels per source/window, full overview at most500x500; no fitted registration",
+    "windows": [
+      {
+        "name": "core-overview",
+        "bounds_utm": [
+          664248.4750195137,
+          3492418.0791765363,
+          664949.811641267,
+          3493077.615731698
+        ]
+      },
+      {
+        "name": "region-1",
+        "bounds_utm": [
+          664687.6630646776,
+          3492564.917316366,
+          664707.6620296448,
+          3492584.917148228
+        ]
+      },
+      {
+        "name": "region-2",
+        "bounds_utm": [
+          664722.6612533702,
+          3492544.9174845037,
+          664742.6602183374,
+          3492564.917316366
+        ]
+      },
+      {
+        "name": "region-3",
+        "bounds_utm": [
+          664755.1595714419,
+          3492519.9176946757,
+          664775.1585364091,
+          3492539.917526538
+        ]
+      },
+      {
+        "name": "region-4",
+        "bounds_utm": [
+          664553.869989047,
+          3492816.7151995115,
+          664573.8689540141,
+          3492836.715031374
+        ]
+      },
+      {
+        "name": "region-5",
+        "bounds_utm": [
+          664578.0187392448,
+          3492804.015306279,
+          664598.0177042121,
+          3492824.0151381413
+        ]
+      },
+      {
+        "name": "fork-context",
+        "bounds_utm": [
+          664523.869989047,
+          3492774.015306279,
+          664628.0177042121,
+          3492866.715031374
+        ]
+      },
+      {
+        "name": "good-road",
+        "bounds_utm": [
+          664340.0,
+          3492835.0,
+          664390.0,
+          3492890.0
+        ]
+      }
+    ],
+    "scope": "Six bounded images: full overview, fork context, former holes1/2, road3, good-road control",
+    "observations": [
+      "Overview retains coherent orchard blocks and road network.",
+      "Both former holes remain textured; no large blank patch appears in these sampled windows.",
+      "Fork and good-road controls remain coherent, with some altered canopy-to-road edges.",
+      "Canopy texture differs and some edges, particularly in region3, appear more stretched than the accepted fast ortho.",
+      "No clear overall ortho improvement is established by these samples."
+    ],
+    "decision": "Keep user-accepted fast ortho as preferred map pending user comparison. Dense cloud and textured 3D mesh ready for inspection; do not automatically replace preferred ortho."
+  },
+  "engine_integration": "This freezes the accepted native ODM solve; the regional default SfM adapter has not been promoted.",
+  "reference_alignment_applied": false,
+  "attempt_history": [
+    "Stock min-resolution/pyramid policy created 960px maps; stopped before fusion with no OOM.",
+    "First cap override missed primary maximum argument; stopped before depth production and corrected.",
+    "Final explicit 640px capped run regenerated depth fresh; all1581 valid maps measured640x360."
+  ],
+  "evidence_scripts": {
+    "run_dense.py": "9babfcf77f8fa34629d064863ac82946a1199e2be903db53ac5affba73465f6c",
+    "openmvs-original.py": "f593b754bd0376d7de9e1e7df92731ffa288a5a9a6c58f779458b0502fa2015a",
+    "openmvs-capped.py": "561b22c2aba712eef36893518feb0ab6f7819681daca2dc96f68e664b529b841",
+    "preview_dense.py": "995e7da11588f21b151f6f323cdee2ddfcd1ce7af5ea43b2e83414b34bbc5d82",
+    "finalize_delivery.py": "b61a8b9f0ce08a16e6f9740fccfb74e798ff7fb7dd7c95f31b9b16ae3765a03f"
+  }
+}

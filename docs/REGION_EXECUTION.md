@@ -40,6 +40,15 @@ The initial stock settings produced measured 960-pixel maps because the native
 pyramid rounded up against a 640-pixel minimum. That attempt was stopped before
 fusion without an OOM. A recorded stage override explicitly caps depth width at
 640, with level 0 and minimum 320; it changes no camera or texture inputs.
+The capped run completed at 10:33 UTC without an OOM. It produced a 31,519,911-point
+colored cloud, a textured 3D mesh with 1,708,095 visible faces, and a dense-surface
+ortho. All four frozen solution hashes remained unchanged; observed peak cgroup
+memory was 28.3 GiB. The download mesh removes only 91,338 unreferenced vertices,
+preserving visible faces and textures, and includes the UTM transform. Bounded
+comparisons do not establish a clear ortho improvement: roads remain coherent,
+but some canopy edges are more stretched. Keep the user-accepted fast ortho as the
+preferred map pending their dense comparison. See
+[dense evidence and download checksums](diagnostics/20261018-five-flight-dense.json).
 Camera disagreement is a review flag rather than an absolute-error measurement
 or a requirement to freeze the single-flight estimate: additional observations
 may legitimately refine poses, calibration and geometry. See the
