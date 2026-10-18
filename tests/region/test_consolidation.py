@@ -128,3 +128,9 @@ def test_cached_state_preserves_exact_reference_removal_decisions(monkeypatch):
     plain,reference=consolidate(rows,AOI,[-5.,0.,5.],PARAMS)
     assert names(cached)==names(plain)
     assert report==reference
+
+
+def test_angular_memory_guard_precedes_quadratic_allocation():
+    from scene_recon.region.consolidation import _independent_views
+    with pytest.raises(ValueError,match='angular budget'):
+        _independent_views(np.zeros((4097,3)),3,.99)

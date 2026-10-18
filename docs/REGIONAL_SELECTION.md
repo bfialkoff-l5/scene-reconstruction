@@ -68,7 +68,9 @@ set a globally minimum-cardinality set.
 }
 ```
 
-Projection buffers are row-blocked. Exceeding the declared observation budget
+Projection buffers are row-blocked. A cell with more than 4,096 candidate views
+fails before quadratic angular checks and requires a proposal-spacing or mission
+partition replan. Exceeding the declared observation budget
 fails before extraction and requires an explicit budget/grid adjustment. There
 is no silent random subsampling or truncated coverage. `enabled: false` is an
 explicit comparison mode that preserves the proposal pool.
@@ -93,3 +95,18 @@ source run. Use `--flight ID` to restrict the pool, and `--check-fixed-point` to
 check idempotence. Its output is a selection audit, not a reconstruction result.
 The older `scripts/build.sh` remains the legacy single-flight builder; use
 `scripts/run-region.sh` for the unified one/N-flight procedure.
+
+## Validation on cached Eitan proposals
+
+The metadata-only audit retained 1,588 of the five-flight pool's 2,149 proposals
+(561 removed, 26.1%). Restricting the same cached pool to Eitan 1 retained 416 of
+417 proposals. This is the cold-run proposal pool, not the verified historical
+380-frame baseline. Both real-data cases passed reapplication to their survivors
+with no further removals. Synthetic tests also cover input-order independence,
+complementary/unique views, graph connectors and uncached-reference equivalence.
+The pinned-runtime regional/product regression suite passed 57 tests.
+
+See `diagnostics/20261018-regional-consolidation.json` for source hashes, effective
+settings, per-flight counts and decision summaries. These checks establish
+selection behavior only; no new sparse/dense reconstruction or ortho was run,
+and no improvement in geographic alignment or image quality is claimed.

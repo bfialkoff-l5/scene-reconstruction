@@ -1,0 +1,121 @@
+{
+  "algorithm": "regional-consolidation-v1",
+  "validation": "metadata-only; no pixels decoded, no features extracted, no geometry fit and no reconstruction run",
+  "reconstruction_quality_improvement_demonstrated": false,
+  "tests": {
+    "passed": 57,
+    "runtime": "pinned native image"
+  },
+  "cases": {
+    "eitan-five-flight": {
+      "version": "regional-consolidation-v1",
+      "inputs_hash": "edbd9f1436a15444daecab66b903ba9866a2c597b6bf90dcda58247f08f11781",
+      "settings": {
+        "enabled": true,
+        "direction_bin_deg": 10.0,
+        "sampling_bin_stops": 0.5,
+        "max_cell_observations": 10000000
+      },
+      "candidate_count": 2149,
+      "predicted_only": true,
+      "geometric_verification_required": true,
+      "height_scenarios_m": [
+        122.89999389648438,
+        125.3882678515738,
+        142.89999389648438,
+        145.3882678515738,
+        162.89999389648438,
+        165.3882678515738
+      ],
+      "counts_by_flight_before": {
+        "0088_20260122_eitan_1": 417,
+        "0089_20260122_eitan_2": 384,
+        "0090_20260122_eitan_3": 384,
+        "0091_20260122_eitan_4": 445,
+        "0092_20260122_eitan_5": 519
+      },
+      "selected_count": 1588,
+      "removed_count": 561,
+      "passes": 2,
+      "predicted_cell_scenarios": 147482,
+      "predicted_scenarios_with_target_independent_views": 127426,
+      "potential_components_before": 16,
+      "potential_components_after": 16,
+      "counts_by_flight_after": {
+        "0088_20260122_eitan_1": 277,
+        "0089_20260122_eitan_2": 250,
+        "0090_20260122_eitan_3": 290,
+        "0091_20260122_eitan_4": 373,
+        "0092_20260122_eitan_5": 398
+      },
+      "elapsed_s": 118.00609150799573,
+      "fixed_point_verified": true,
+      "report_sha256": "8fc205203fc16f90779242bb993a3f4bfc07863180356d70d2713bc7299577cf",
+      "selected_names_sha256": "e479ccdfd4e9c20a25dc5982f130bcacc268e64346e040f4f3cc0b4c9330e875",
+      "decision_counts": {
+        "unqualified_context": 15,
+        "source_sampling": 1235,
+        "regional_redundancy": 561,
+        "coverage_count": 119,
+        "view_directions": 152,
+        "independent_viewpoints": 31,
+        "triangulation_angle": 36
+      }
+    },
+    "eitan-single-flight": {
+      "version": "regional-consolidation-v1",
+      "inputs_hash": "97d4a65845c6e9bd8a384a9a563ed2f111cc58012ca160da69663aa53da97fcc",
+      "settings": {
+        "enabled": true,
+        "direction_bin_deg": 10.0,
+        "sampling_bin_stops": 0.5,
+        "max_cell_observations": 10000000
+      },
+      "candidate_count": 417,
+      "predicted_only": true,
+      "geometric_verification_required": true,
+      "height_scenarios_m": [
+        122.89999389648438,
+        125.3882678515738,
+        142.89999389648438,
+        145.3882678515738,
+        162.89999389648438,
+        165.3882678515738
+      ],
+      "counts_by_flight_before": {
+        "0088_20260122_eitan_1": 417
+      },
+      "selected_count": 416,
+      "removed_count": 1,
+      "passes": 2,
+      "predicted_cell_scenarios": 77693,
+      "predicted_scenarios_with_target_independent_views": 55951,
+      "potential_components_before": 4,
+      "potential_components_after": 4,
+      "counts_by_flight_after": {
+        "0088_20260122_eitan_1": 416
+      },
+      "elapsed_s": 18.647450167998613,
+      "fixed_point_verified": true,
+      "report_sha256": "7e9c9114e1e63853db3fbf9e32e5f2be6ce242439d326a43abea8fd9d6f39d90",
+      "selected_names_sha256": "853c1c49dc42432b30029847db6f3c4aacef984ee409942e77216651ec672ed4",
+      "decision_counts": {
+        "unqualified_context": 3,
+        "view_directions": 125,
+        "coverage_count": 63,
+        "independent_viewpoints": 37,
+        "triangulation_angle": 35,
+        "source_sampling": 153,
+        "regional_redundancy": 1
+      }
+    }
+  },
+  "inputs_sha256": {
+    "selection": "b405adfed55c5f2334047a1224c6098c6e3e4bb1b1879773bba686f3c5a1dad4",
+    "mission": "41e643a8f316c15215343f18720beb1224cfda9d8c025e25f4f74d4e157afd95"
+  },
+  "inputs": {
+    "selection": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-cold-v2-20261016/selection.json",
+    "mission": "/opt/dlami/nvme/eitan_recon/region-runs/eitan-cold-v2-20261016/mission.json"
+  }
+}

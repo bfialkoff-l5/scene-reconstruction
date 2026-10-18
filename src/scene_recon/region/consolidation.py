@@ -16,6 +16,7 @@ import numpy as np
 from .schema import fingerprint, regional_selection_settings as settings
 
 VERSION = 'regional-consolidation-v1'
+MAX_ANGULAR_VIEWS = 4096
 
 def _pair_exists(rays, cosine):
     # Exact predicate, with cheap bounds/early witnesses before block products.
@@ -42,6 +43,8 @@ def _clique(adjacency, count):
 
 
 def _independent_views(rays, count, cosine):
+    if len(rays)>MAX_ANGULAR_VIEWS:
+        raise ValueError('Regional cell exceeds 4096-view angular budget; replan proposal spacing or partition the mission')
     if len(rays)<count:return False
     if count<=1:return bool(len(rays))
     if count==2:return _pair_exists(rays,cosine)
