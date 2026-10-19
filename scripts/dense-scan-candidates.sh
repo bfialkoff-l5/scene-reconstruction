@@ -10,6 +10,7 @@ mkdir -p -- "$SCAN_OUTPUT/tmp"
 if (( $(df --output=avail -B1 "$SCAN_OUTPUT" | tail -1) < 225485783040 )); then
   echo 'Need 210 GiB free: 160 GiB work budget plus 50 GiB reserve' >&2; exit 1
 fi
+python3 "$SCAN_REPO/scripts/stage-scan-dense-inputs.py" "$SCAN_OUTPUT"
 SCAN_SNAPSHOT="$SCAN_OUTPUT/source"
 if [[ ! -d "$SCAN_SNAPSHOT" ]]; then
   mkdir -p -- "$SCAN_SNAPSHOT"
