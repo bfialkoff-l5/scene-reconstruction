@@ -103,3 +103,21 @@ array extension or host SciPy/pytest.
 Three native regression checks cover omission of arbitrary map Z, rigid XY
 initialization, and pose-center preservation during inverse/forward coordinate
 conversion. Neither site is automatically promoted by numerical screening.
+
+## Saved outputs
+
+All new experiment data is on persistent EBS under
+`/home/ubuntu/scene-reconstruction-worktrees/scan-ba-20261019/{eitan,bislah}`.
+Each site has `image-only/result.json`, `scan-xy/result.json`, `comparison.json`,
+native fast derivatives and `deliverables/{image-only,scan-xy}-fast-ortho.tif`.
+`review/index.html` contains deterministic side-by-side crops; `manifest.json`
+also records approximate nonblack coverage on a common 600×600 thumbnail.
+That check is not a full-resolution pixel or sharpness audit. The TIFF sidecars
+record hashes of the pre-crop render, accepted boundary and final preview.
+
+Review/clip receipts created with Docker aliases use `/results` for the new
+experiment root and `/baseline` for
+`/home/ubuntu/eitan-results/20261019-current-full`. Reconstruction/fast receipts
+use their original absolute host paths. `SCAN_EXPERIMENTS.json` in the workspace
+root is the experiment catalog. Partial failed Eitan exports are explicitly
+listed as invalid there and must not be used as results.

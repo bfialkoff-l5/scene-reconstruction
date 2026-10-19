@@ -52,6 +52,26 @@ def main():
     datasets=[gdal.Open(str(path)) for _,path in sources]
     if any(ds is None for ds in datasets):
         raise ValueError('Unreadable source')
+    gt=baseline_ds.GetGeoTransform()
+    bounds=[gt[0],gt[3]+baseline_ds.RasterYSize*gt[5],
+            gt[0]+baseline_ds.RasterXSize*gt[1],gt[3]]
+    coverage=[]
+    baseline_mask=None
+    for i,((label,_),ds) in enumerate(zip(sources,datasets)):
+        if label=='Reference map':
+            continue
+        thumbnail=gdal.Warp('',ds,format='MEM',dstSRS='EPSG:32636',outputBounds=bounds,
+                            width=600,height=600,resampleAlg='nearest')
+        rgb=np.stack([np.frombuffer(thumbnail.GetRasterBand(b).ReadRaster(buf_type=gdal.GDT_Byte),
+                     np.uint8).reshape(600,600) for b in (1,2,3)],axis=-1)
+        mask=np.any(rgb>0,axis=-1)
+        if baseline_mask is None:
+            baseline_mask=mask
+        name=f'overview-{i+1}.png'
+        Image.fromarray(rgb).save(args.output/name)
+        coverage.append(dict(label=label,image=name,nonblack_pixels=int(mask.sum()),
+            baseline_nonblack_lost_fraction=float(np.mean(~mask[baseline_mask])),
+            scope='Approximate coverage on a common 600x600 nearest-neighbor thumbnail; not a full-resolution pixel audit.'))
     records=[]
     for n,i in enumerate(picked,1):
         center=xy[i]; bounds=[center[0]-40,center[1]-40,center[0]+40,center[1]+40]
@@ -79,7 +99,7 @@ def main():
     manifest=dict(policy='Up to six 80m crops, centers at median control positions in both-heldout 100m map blocks with at least 90% baseline coverage on a 32px thumbnail; deterministic spread near a 3x2 grid; no semantic selection or fitted image alignment.',
         output_panel_pixels=[360,360],sources=[dict(label=label,path=str(path),
             width=ds.RasterXSize,height=ds.RasterYSize) for (label,path),ds in zip(sources,datasets)],
-        crops=records,vertical_datum='Unverified. No SCAN altitude prior; this is a fast-ortho preview, not a replacement dense reconstruction.')
+        crops=records,coverage=coverage,vertical_datum='Unverified. No SCAN altitude prior; this is a fast-ortho preview, not a replacement dense reconstruction.')
     (args.output/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     (args.output/'index.html').write_text('<!doctype html><meta charset="utf-8"><title>SCAN ortho comparison</title><style>body{background:#18202b;color:white;font:16px sans-serif}img{max-width:100%;display:block;margin:20px 0}</style><h1>SCAN ortho comparison</h1><p>'+escape(manifest['policy'])+'</p><p>'+escape(manifest['vertical_datum'])+'</p>'+''.join(f'<img src="{r["image"]}">' for r in records))
     print(args.output/'index.html')
