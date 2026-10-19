@@ -16,6 +16,9 @@ def main():
     for name in ('controls','baseline','scan','reference','output'):
         parser.add_argument('--'+name,type=Path,required=True)
     parser.add_argument('--control',type=Path)
+    parser.add_argument('--baseline-label',default='Accepted baseline fast ortho')
+    parser.add_argument('--scan-label',default='SCAN XY BA')
+    parser.add_argument('--product-label',default='fast-ortho preview')
     args=parser.parse_args()
     args.output.mkdir(parents=True,exist_ok=True)
     controls=json.load(gzip.open(args.controls,'rt'))
@@ -45,10 +48,10 @@ def main():
             remaining=[int(i) for i in order if int(i) not in picked]
             if remaining:
                 picked.append(remaining[0])
-    sources=[('Accepted baseline fast ortho',args.baseline)]
+    sources=[(args.baseline_label,args.baseline)]
     if args.control:
         sources.append(('Image-only BA control',args.control))
-    sources.extend([('SCAN XY BA',args.scan),('Reference map',args.reference)])
+    sources.extend([(args.scan_label,args.scan),('Reference map',args.reference)])
     datasets=[gdal.Open(str(path)) for _,path in sources]
     if any(ds is None for ds in datasets):
         raise ValueError('Unreadable source')
@@ -99,7 +102,7 @@ def main():
     manifest=dict(policy='Up to six 80m crops, centers at median control positions in both-heldout 100m map blocks with at least 90% baseline coverage on a 32px thumbnail; deterministic spread near a 3x2 grid; no semantic selection or fitted image alignment.',
         output_panel_pixels=[360,360],sources=[dict(label=label,path=str(path),
             width=ds.RasterXSize,height=ds.RasterYSize) for (label,path),ds in zip(sources,datasets)],
-        crops=records,coverage=coverage,vertical_datum='Unverified. No SCAN altitude prior; this is a fast-ortho preview, not a replacement dense reconstruction.')
+        crops=records,coverage=coverage,vertical_datum=f'Unverified. No SCAN altitude prior; product: {args.product_label}. Accepted baseline unchanged.')
     (args.output/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     (args.output/'index.html').write_text('<!doctype html><meta charset="utf-8"><title>SCAN ortho comparison</title><style>body{background:#18202b;color:white;font:16px sans-serif}img{max-width:100%;display:block;margin:20px 0}</style><h1>SCAN ortho comparison</h1><p>'+escape(manifest['policy'])+'</p><p>'+escape(manifest['vertical_datum'])+'</p>'+''.join(f'<img src="{r["image"]}">' for r in records))
     print(args.output/'index.html')

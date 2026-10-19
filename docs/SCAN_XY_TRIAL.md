@@ -121,3 +121,37 @@ experiment root and `/baseline` for
 use their original absolute host paths. `SCAN_EXPERIMENTS.json` in the workspace
 root is the experiment catalog. Partial failed Eitan exports are explicitly
 listed as invalid there and must not be used as results.
+
+## Dense continuation
+
+After review of the fast previews, regenerate dense products from the same
+frozen SCAN checkpoint:
+
+```bash
+bash scripts/dense-scan-candidates.sh /absolute/persistent/output
+```
+
+The launcher archives committed source into the output, then runs Eitan and
+Bislah sequentially in one detached pinned container, with 12 CPUs, 40 GiB RAM,
+GPU access and temporary files on EBS. It needs 210 GiB free at launch (160 GiB
+work allowance plus 50 GiB reserve). Original depth maps and meshes are never
+reused. Rectified input images remain read-only and at native texture size.
+Depth dimensions are checked from every new map header, with maximum 640 pixels.
+Mesh settings, fusion, image selection and calibration match the accepted dense
+recipe; RefineMesh is not enabled. Solved geometry hashes are checked after
+depth, after products and after packaging.
+
+Each site records depth/products/completion checkpoints. A partial run can
+resume only with the same source and input identity; remove the stopped launcher
+container before relaunching. Existing native intermediates belong only to this
+candidate. A changed source/input requires a different output directory. The
+launcher refuses an existing container name so it cannot silently start a second
+worker. The current name is `scan-dense-eitan-bislah-20261019`.
+
+Outputs per site: `deliverables/dense-ortho-fixed-aoi.tif` (baseline dense boundary
+and exact pixel grid), `dense-ortho.tif` (native crop), `cloud.laz`, `mesh.zip`,
+coordinate metadata, camera/frame provenance and hash manifests. The final
+`result.json` verifies all deliverables on reuse. `status.json` in the output
+root records the active site/stage or failure. Native logs live under each
+site's `dense/` folder. This is a dense derivative of the reviewed solve, not
+another sparse reconstruction or another application of the SCAN controls.
