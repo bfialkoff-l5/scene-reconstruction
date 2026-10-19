@@ -155,3 +155,35 @@ coordinate metadata, camera/frame provenance and hash manifests. The final
 root records the active site/stage or failure. Native logs live under each
 site's `dense/` folder. This is a dense derivative of the reviewed solve, not
 another sparse reconstruction or another application of the SCAN controls.
+
+### Completed dense comparison, 2026-10-19
+
+Both sites completed with native exit zero and no recorded OOM. Eitan produced
+36,111,730 cloud points and 1,733,896 visible mesh faces; Bislah produced
+44,460,040 points and 1,777,695 visible faces. All 1,581 Eitan and 1,765 Bislah
+depth maps measured 640×360. Frozen camera/geometry exports remained unchanged.
+The completed-run reuse path reverified every delivered asset hash and skipped
+reconstruction for both sites. Mesh/material references and archive contents
+passed the portable-package checks.
+
+Outputs and SHA256/MD5 identification are cataloged in
+`/home/ubuntu/scene-reconstruction-worktrees/scan-dense-20261019/RESULTS.json`.
+The native execution snapshot is commit `38932f2`; the checked-in launcher
+stages verified fast TIFF copies so portable packaging works across the separate
+read-only input and writable output mounts. Review runs separately from native
+reconstruction, with bounded GDAL cache, identical full-resolution bilinear
+sampling (overview level NONE), and aspect-preserving panels. Five exact prior
+Eitan review windows were also reused: former gaps 1/2, region 3, fork context
+and the good-road control. Their source bounds and source-document SHA256 are
+saved in `eitan/historical-windows.json`.
+
+On common 600×600 nonblack-pixel thumbnails, baseline coverage loss was about
+0.043% for Eitan and 0.038% for Bislah. These are coarse footprint diagnostics,
+not photographic-support or sharpness scores. Six spread windows per site and
+five historical Eitan windows remain broadly comparable to the accepted dense
+products. Local canopy smear and seams persist; no universal sharpness gain is
+established. The preceding BA heldout alignment improvement remains valid, but
+the dense pass does not constitute a new surveyed-accuracy or height result.
+The accepted baselines and main remain unchanged; promotion awaits user review.
+
+Served comparison/download page: `http://localhost:8765/scan-dense-review.html`.

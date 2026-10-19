@@ -100,7 +100,7 @@ def main():
             if crop is None:
                 raise ValueError('Crop failed')
             # ReadRaster avoids the pinned GDAL array extension's NumPy-1 ABI;
-            # all buffers are bounded to exactly 360x360 bytes per band.
+            # all buffers are bounded to at most 360x360 bytes per band.
             rgb=np.stack([np.frombuffer(crop.GetRasterBand(b).ReadRaster(buf_type=gdal.GDT_Byte),
                 dtype=np.uint8).reshape(height,width) for b in (1,2,3)],axis=-1)
             panel.paste(Image.fromarray(rgb),(360*col+(360-width)//2,22+(360-height)//2))
