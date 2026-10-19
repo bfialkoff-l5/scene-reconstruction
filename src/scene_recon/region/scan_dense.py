@@ -27,12 +27,12 @@ def verify_assets(receipt):
             raise ValueError(f'Completed dense asset changed: {p}')
 
 
-def run_site(site, root):
+def run_site(site, root, *, baseline=None, previous=None, source=None):
     run = root/site
     run.mkdir(parents=True, exist_ok=True)
-    baseline = BASE/f'{site}-integrated-five-20261018-v1'
-    previous = TRIAL/site
-    source = previous/('fast-scan-xy-v3' if site=='eitan' else 'fast-scan-xy')/'odm_input'
+    baseline = baseline or BASE/f'{site}-integrated-five-20261018-v1'
+    previous = previous or TRIAL/site
+    source = source or previous/('fast-scan-xy-v3' if site=='eitan' else 'fast-scan-xy')/'odm_input'
     source_receipt = json.loads((source.parent/'result.json').read_text())
     candidate = previous/'scan-xy/reconstruction.json'
     hashes = frozen(source)
@@ -124,10 +124,25 @@ def run_site(site, root):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--output',type=Path,required=True)
-    p.add_argument('--sites',nargs='+',choices=('eitan','bislah'),default=['eitan','bislah'])
+    p.add_argument('--sites',nargs='+',default=['eitan','bislah'])
+    p.add_argument('--baseline-run',type=Path,
+                   help='Explicit completed baseline for a single site')
+    p.add_argument('--trial-root',type=Path,
+                   help='Single-site directory containing scan-xy and fast-scan-xy')
+    p.add_argument('--fast-checkpoint',type=Path,
+                   help='Optional explicit fast checkpoint directory containing odm_input')
     args=p.parse_args()
+    explicit = args.baseline_run is not None or args.trial_root is not None or args.fast_checkpoint is not None
+    if explicit and (len(args.sites)!=1 or args.baseline_run is None or args.trial_root is None):
+        p.error('Explicit paths require one site, --baseline-run and --trial-root')
+    if not explicit and any(s not in ('eitan','bislah') for s in args.sites):
+        p.error('New sites require explicit --baseline-run and --trial-root')
+    if any(not s or Path(s).name != s or s in ('.','..') for s in args.sites):
+        p.error('Site identifiers must be directory names')
     try:
-        for site in args.sites: run_site(site,args.output)
+        for site in args.sites:
+            run_site(site,args.output,baseline=args.baseline_run,previous=args.trial_root,
+                     source=(args.fast_checkpoint/'odm_input') if args.fast_checkpoint else None)
     except Exception as error:
         atomic_json(args.output/'status.json',dict(stage='failed',error=str(error),updated_unix=time.time()))
         raise

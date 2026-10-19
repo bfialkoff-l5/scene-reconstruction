@@ -187,3 +187,24 @@ the dense pass does not constitute a new surveyed-accuracy or height result.
 The accepted baselines and main remain unchanged; promotion awaits user review.
 
 Served comparison/download page: `http://localhost:8765/scan-dense-review.html`.
+
+### Reusing the derivative on a new site
+
+The control audit accepts a corpus site identifier instead of limiting the input
+names to Eitan/Bislah. For a new site, dense execution requires an explicit
+baseline and SCAN trial; historical defaults cannot silently select its inputs:
+
+```bash
+python -m scene_recon.region.scan_dense --sites dvira --output /persistent/dense \
+  --baseline-run /persistent/region-runs/dvira-baseline-v1 \
+  --trial-root /persistent/trials/dvira \
+  --fast-checkpoint /persistent/trials/dvira/fast-scan-xy
+```
+
+The baseline must be complete, and the candidate and fast checkpoint must pass
+all existing SHA256/frozen-camera checks. The reconstruction recipe and SCAN
+weighting are unchanged. Dvira uses its own identical-within-site calibration
+files, rather than Eitan's calibration. The first Dvira run and SCAN orchestration
+are recorded separately under `dvira-e2e-20261019` on persistent EBS. Regional and
+SCAN native regression tests pass (78 tests); the native tests require the
+OpenSfM import paths from the pinned image as well as the test-only packages.

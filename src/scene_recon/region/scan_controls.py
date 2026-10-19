@@ -320,6 +320,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('run', 'corpus', 'output', 'policy'):
         parser.add_argument('--'+name, required=True, type=Path)
-    parser.add_argument('--site', choices=['eitan', 'bislah'], required=True)
+    parser.add_argument('--site', required=True,
+                        help='Site directory name within the supplied corpus')
     args = parser.parse_args()
     audit(args.run, args.corpus, args.output, args.site, args.policy)
