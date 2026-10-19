@@ -222,3 +222,15 @@ is applied. Cached metadata predicts 928 proposals, including 83 in the omitted
 interval. The single-reference behavior, grazing-angle check and strict 15m
 clearance are preserved. Native regional/SCAN contracts pass (80 tests). The
 original failed run is retained; recovery uses a new source snapshot/run.
+
+### Render quality tradeoffs for review
+
+Numerical quality screens remain visible in the reports and guide comparison
+and promotion. A quality-only miss must not by itself withhold renderable SCAN
+outputs from visual review. Ashkelon is the concrete example: held-out horizontal
+map-to-ray median improves 17.124m→3.287m and p90 improves 44.015m→10.206m, while
+image mean rises 1.296px→1.400px (+8.02%) and p90 rises 2.655px→2.857px (+7.58%).
+The full dense candidate is rendered alongside the baseline for user assessment,
+with the original failed 5% flags retained. Finite geometry, correct coordinate
+exports, source/candidate identities, hashes and bounded execution remain required.
+A rendered candidate is not automatically promoted to the accepted baseline.
