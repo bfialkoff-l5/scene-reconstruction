@@ -21,11 +21,12 @@ def sha(path):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline-run',type=Path,required=True)
-    parser.add_argument('--fast-run',type=Path,required=True)
+    parser.add_argument('--fast-run','--product-run',dest='fast_run',type=Path,required=True)
+    parser.add_argument('--baseline-mode',choices=('fast','dense'),default='fast')
     parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args()
-    baseline=args.baseline_run/'deliverables/fast-ortho.tif'
-    cutline=args.baseline_run/'fast/odm_input/odm_georeferencing/odm_georeferenced_model.bounds.gpkg'
+    baseline=args.baseline_run/f'deliverables/{args.baseline_mode}-ortho.tif'
+    cutline=args.baseline_run/args.baseline_mode/'odm_input/odm_georeferencing/odm_georeferenced_model.bounds.gpkg'
     native=args.fast_run/'odm_input/odm_orthophoto/odm_orthophoto.tif'
     source=native.with_name('odm_orthophoto.original.tif')
     receipt=json.loads((args.fast_run/'result.json').read_text())
