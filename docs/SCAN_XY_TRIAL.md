@@ -208,3 +208,17 @@ files, rather than Eitan's calibration. The first Dvira run and SCAN orchestrati
 are recorded separately under `dvira-e2e-20261019` on persistent EBS. Regional and
 SCAN native regression tests pass (78 tests); the native tests require the
 OpenSfM import paths from the pinned image as well as the test-only packages.
+
+### Ashkelon selector recovery
+
+The first Ashkelon run registered every image but failed the native connectivity
+screen (components 444/379). No frames were proposed between source frames 9238
+and 10712: the flight-wide fifth-percentile altitude was 133.79m, while retrieval
+terrain was 69.24m. Using only the former as ground rejected good images below
+148.79m and created a 24.57s/319m break. The candidate gate now excludes a low
+view only if every existing plausible numeric ground reference agrees. Image
+matching and all reconstruction screens remain unchanged; no height correction
+is applied. Cached metadata predicts 928 proposals, including 83 in the omitted
+interval. The single-reference behavior, grazing-angle check and strict 15m
+clearance are preserved. Native regional/SCAN contracts pass (80 tests). The
+original failed run is retained; recovery uses a new source snapshot/run.

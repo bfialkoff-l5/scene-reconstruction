@@ -60,3 +60,22 @@ def test_selection_repeatability_and_consolidation_outputs(tmp_path,monkeypatch,
         assert str(path) in first['required_outputs'] and path.is_file()
     assert first['consolidation']['candidate_count']>=len(first['rows'])
     assert all(a in image_times and b in image_times for a,b in first['pairs'])
+
+
+def test_airborne_low_altitude_percentile_does_not_create_a_false_gap():
+    from scene_recon.region.selection import ground_eligible
+    # Ashkelon's short takeoff occupies <5% of its recording. The flight-wide
+    # 5th percentile (134m) is airborne; independent terrain is around 69m.
+    heights = np.array([87., 149., 139., 134., 135., 142., 149., 80.])
+    angles = np.full(len(heights), 72.)
+    np.testing.assert_array_equal(ground_eligible(heights, angles, [134., 69.]),
+                                  [True, True, True, True, True, True, True, False])
+    assert not ground_eligible([139.], [86.], [134., 69.])[0]
+
+
+def test_ground_gate_preserves_single_reference_clearance_and_validates_input():
+    from scene_recon.region.selection import ground_eligible
+    np.testing.assert_array_equal(ground_eligible([114., 115., 116.], [30., 30., 30.], [100.]),
+                                  [False, False, True])
+    with pytest.raises(ValueError):
+        ground_eligible([150.], [30.], [float('nan')])

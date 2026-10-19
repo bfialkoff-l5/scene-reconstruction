@@ -130,6 +130,20 @@ def approximate_footprints(centers, rotations, camera, heights, maximum_angle=70
         hull=cv2.convexHull(finite.astype(np.float32))[:,0];polygons.append(hull.tolist());bounds[i]=[*hull.min(0),*hull.max(0)]
     return bounds,polygons
 
+def ground_eligible(heights, off_vertical, ground_references):
+    """Cull low views only when every plausible numeric ground reference agrees.
+
+    A flight-wide low altitude percentile need not contain the actual takeoff.
+    Its height convention is also unverified against terrain. Keeping uncertain
+    views here lets image matching establish connectivity instead of creating
+    an artificial break in the candidate sequence.
+    """
+    ground = np.asarray(ground_references, dtype=float)
+    if not ground.size or not np.isfinite(ground).all():
+        raise ValueError('Need finite plausible ground-height references')
+    return (np.asarray(heights) > ground.min()+15.) & (np.asarray(off_vertical) <= 85.)
+
+
 def distance_backbone(centers, eligible, quality, frame_numbers, fps, spacing=4.):
     """No culling by cell saturation: every eligible flight keeps its own baseline."""
     candidates=np.flatnonzero(eligible);chosen=[];cursor=0;radius=max(1,round(.1*fps))
@@ -226,9 +240,9 @@ def _smoke_scope(flights, candidates, limit):
     return scopes,dict(flights=[flights[best[0]]['flight'],flights[best[2]]['flight']],center_frames=[int(flights[best[0]]['frame_numbers'][best[1]]),int(flights[best[2]]['frame_numbers'][best[3]])],predicted_pair_angle_deg=best[4],scope='Automatic raw spatial windows around two-flight overlap; explicit smoke-only scope')
 
 def prepare_selection(run: Path, mission: dict) -> dict:
-    run=Path(run);folder=run/'selection';folder.mkdir(parents=True,exist_ok=True);flights=inspect_inputs(mission);ground,ground_alternatives,terrain_report=_terrain_reference(mission,flights);params=mission['selection'];planes=np.unique(np.concatenate([g+np.array(params['initial_nominal_ground_height_bracket_m']) for g in ground_alternatives]));coarse=[]
+    run=Path(run);folder=run/'selection';folder.mkdir(parents=True,exist_ok=True);flights=inspect_inputs(mission);ground,ground_alternatives,terrain_report=_terrain_reference(mission,flights);params=mission['selection'];terrain_report.update(eligibility_ground_floor_m=float(np.min(ground_alternatives)),eligibility_clearance_m=15.,eligibility_policy='Exclude below clearance only if every plausible numeric ground reference agrees');planes=np.unique(np.concatenate([g+np.array(params['initial_nominal_ground_height_bracket_m']) for g in ground_alternatives]));coarse=[]
     for f in flights:
-        f['video_sha256']=digest_file(Path(f['video_path']));f['csv_sha256']=digest_file(Path(f['csv_path']));f['intrinsics_sha256']=digest_file(Path(f['intrinsics_path']));v=f['values'];f['R']=camera_rotations(v[:,3],v[:,4],v[:,5]);f['ground']=ground;f['angles']=np.degrees(np.arccos(np.clip(-f['R'][:,2,2],-1,1)));f['ground_eligible']=(v[:,2]>ground+15)&(f['angles']<=85);step=max(1,round(f['fps']*params['candidate_time_step_s']));ix=np.arange(0,len(v),step);bounds,polys=approximate_footprints(v[ix,:3],f['R'][ix],f['camera'],planes,params['direct_view_max_off_vertical_deg'],params['direct_view_interior_margin_fraction']);f['bounds']=np.full((len(v),4),np.nan);f['bounds'][ix]=bounds;f['polygons']={int(i):p for i,p in zip(ix,polys)};coarse.append(ix[f['ground_eligible'][ix]&(f['angles'][ix]<=params['direct_view_max_off_vertical_deg'])&np.isfinite(bounds).all(1)])
+        f['video_sha256']=digest_file(Path(f['video_path']));f['csv_sha256']=digest_file(Path(f['csv_path']));f['intrinsics_sha256']=digest_file(Path(f['intrinsics_path']));v=f['values'];f['R']=camera_rotations(v[:,3],v[:,4],v[:,5]);f['ground']=ground;f['angles']=np.degrees(np.arccos(np.clip(-f['R'][:,2,2],-1,1)));f['ground_eligible']=ground_eligible(v[:,2],f['angles'],ground_alternatives);step=max(1,round(f['fps']*params['candidate_time_step_s']));ix=np.arange(0,len(v),step);bounds,polys=approximate_footprints(v[ix,:3],f['R'][ix],f['camera'],planes,params['direct_view_max_off_vertical_deg'],params['direct_view_interior_margin_fraction']);f['bounds']=np.full((len(v),4),np.nan);f['bounds'][ix]=bounds;f['polygons']={int(i):p for i,p in zip(ix,polys)};coarse.append(ix[f['ground_eligible'][ix]&(f['angles'][ix]<=params['direct_view_max_off_vertical_deg'])&np.isfinite(bounds).all(1)])
     smoke=mission.get('execution',{}).get('smoke',False);limit=mission.get('execution',{}).get('max_initial_images');scope,smoke_report=(_smoke_scope(flights,coarse,int(limit or 30)) if smoke else ({i:np.ones(len(f['values']),bool) for i,f in enumerate(flights)},None))
     for fi,f in enumerate(flights):f['scope']=scope.get(fi,np.zeros(len(f['values']),bool))
     # AOI denominator freezes all coarse eligible raw footprints before quality/backbone selection.
