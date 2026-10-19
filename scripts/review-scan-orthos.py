@@ -83,7 +83,7 @@ def main():
         for col,((label,path),ds) in enumerate(zip(sources,datasets)):
             crop=gdal.Warp('',ds,format='MEM',dstSRS='EPSG:32636',outputBounds=bounds,
                 width=360,height=360,resampleAlg='bilinear',multithread=False,
-                warpMemoryLimit=64*1024*1024,dstAlpha=True)
+                warpMemoryLimit=64*1024*1024,dstAlpha=True,overviewLevel='NONE')
             if crop is None:
                 raise ValueError('Crop failed')
             # ReadRaster avoids the pinned GDAL array extension's NumPy-1 ABI;
@@ -100,7 +100,7 @@ def main():
         panel.save(args.output/filename)
         records.append(dict(image=filename,center_utm_xy=center.tolist(),bounds_utm=bounds))
     manifest=dict(policy='Up to six 80m crops, centers at median control positions in both-heldout 100m map blocks with at least 90% baseline coverage on a 32px thumbnail; deterministic spread near a 3x2 grid; no semantic selection or fitted image alignment.',
-        output_panel_pixels=[360,360],sources=[dict(label=label,path=str(path),
+        output_panel_pixels=[360,360],crop_overview_policy='NONE: same full-resolution bilinear sampling for every source; avoids pyramid-induced sharpness differences',sources=[dict(label=label,path=str(path),
             width=ds.RasterXSize,height=ds.RasterYSize) for (label,path),ds in zip(sources,datasets)],
         crops=records,coverage=coverage,vertical_datum=f'Unverified. No SCAN altitude prior; product: {args.product_label}. Accepted baseline unchanged.')
     (args.output/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
