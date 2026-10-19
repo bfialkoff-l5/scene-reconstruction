@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw
 
 
 def main():
+    gdal.SetCacheMax(128<<20)
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('controls','baseline','scan','reference','output'):
         parser.add_argument('--'+name,type=Path,required=True)
