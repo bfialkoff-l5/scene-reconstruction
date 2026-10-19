@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Bounded deterministic georeferenced crop review; no fitted image alignment."""
+import argparse
+import gzip
+import json
+from pathlib import Path
+from html import escape
+
+import numpy as np
+from osgeo import gdal
+from PIL import Image, ImageDraw
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('controls','baseline','scan','reference','output'):
+        parser.add_argument('--'+name,type=Path,required=True)
+    parser.add_argument('--control',type=Path)
+    args=parser.parse_args()
+    args.output.mkdir(parents=True,exist_ok=True)
+    controls=json.load(gzip.open(args.controls,'rt'))
+    cells=sorted({tuple(r['geographic_cell']) for r in controls if r['split']=='both_holdout'})
+    candidates=np.array([np.median([r['world_xyz'][:2] for r in controls
+        if tuple(r['geographic_cell'])==cell and r['split']=='both_holdout'],axis=0) for cell in cells])
+    baseline_ds=gdal.Open(str(args.baseline))
+    valid=[]
+    for center in candidates:
+        crop=gdal.Warp('',baseline_ds,format='MEM',dstSRS='EPSG:32636',
+            outputBounds=[center[0]-40,center[1]-40,center[0]+40,center[1]+40],
+            width=32,height=32,resampleAlg='nearest')
+        rgb=np.stack([np.frombuffer(crop.GetRasterBand(b).ReadRaster(buf_type=gdal.GDT_Byte),np.uint8)
+                      for b in (1,2,3)],axis=-1)
+        if np.mean(np.any(rgb>0,axis=1))>=.9:
+            valid.append(center)
+    xy=np.array(valid)
+    if not len(xy):
+        raise ValueError('No both-heldout windows within baseline coverage')
+    # Six geographically spread centers picked without inspecting raster content.
+    lo,hi=np.percentile(xy,[10,90],axis=0)
+    picked=[]
+    for fy in (.2,.8):
+        for fx in (.1,.5,.9):
+            target=lo+(hi-lo)*[fx,fy]
+            order=np.argsort(np.linalg.norm(xy-target,axis=1),kind='stable')
+            remaining=[int(i) for i in order if int(i) not in picked]
+            if remaining:
+                picked.append(remaining[0])
+    sources=[('Accepted baseline fast ortho',args.baseline)]
+    if args.control:
+        sources.append(('Image-only BA control',args.control))
+    sources.extend([('SCAN XY BA',args.scan),('Reference map',args.reference)])
+    datasets=[gdal.Open(str(path)) for _,path in sources]
+    if any(ds is None for ds in datasets):
+        raise ValueError('Unreadable source')
+    records=[]
+    for n,i in enumerate(picked,1):
+        center=xy[i]; bounds=[center[0]-40,center[1]-40,center[0]+40,center[1]+40]
+        panel=Image.new('RGB',(360*len(sources),398),'#18202b')
+        draw=ImageDraw.Draw(panel)
+        for col,((label,path),ds) in enumerate(zip(sources,datasets)):
+            crop=gdal.Warp('',ds,format='MEM',dstSRS='EPSG:32636',outputBounds=bounds,
+                width=360,height=360,resampleAlg='bilinear',multithread=False,
+                warpMemoryLimit=64*1024*1024,dstAlpha=True)
+            if crop is None:
+                raise ValueError('Crop failed')
+            # ReadRaster avoids the pinned GDAL array extension's NumPy-1 ABI;
+            # all buffers are bounded to exactly 360x360 bytes per band.
+            rgb=np.stack([np.frombuffer(crop.GetRasterBand(b).ReadRaster(buf_type=gdal.GDT_Byte),
+                dtype=np.uint8).reshape(360,360) for b in (1,2,3)],axis=-1)
+            panel.paste(Image.fromarray(rgb),(360*col,22))
+            draw.text((360*col+6,5),label,fill='white')
+            # Common fixed map grid, without any per-image transformation.
+            draw.line((360*col+180,22,360*col+180,382),fill='#ff3864',width=1)
+            draw.line((360*col,202,360*(col+1)-1,202),fill='#ff3864',width=1)
+        draw.text((6,385),f'Crop {n}: UTM 36N {center[0]:.0f}, {center[1]:.0f}; 80 m square; fixed map coordinates',fill='white')
+        filename=f'crop-{n:02d}.png'
+        panel.save(args.output/filename)
+        records.append(dict(image=filename,center_utm_xy=center.tolist(),bounds_utm=bounds))
+    manifest=dict(policy='Up to six 80m crops, centers at median control positions in both-heldout 100m map blocks with at least 90% baseline coverage on a 32px thumbnail; deterministic spread near a 3x2 grid; no semantic selection or fitted image alignment.',
+        output_panel_pixels=[360,360],sources=[dict(label=label,path=str(path),
+            width=ds.RasterXSize,height=ds.RasterYSize) for (label,path),ds in zip(sources,datasets)],
+        crops=records,vertical_datum='Unverified. No SCAN altitude prior; this is a fast-ortho preview, not a replacement dense reconstruction.')
+    (args.output/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+    (args.output/'index.html').write_text('<!doctype html><meta charset="utf-8"><title>SCAN ortho comparison</title><style>body{background:#18202b;color:white;font:16px sans-serif}img{max-width:100%;display:block;margin:20px 0}</style><h1>SCAN ortho comparison</h1><p>'+escape(manifest['policy'])+'</p><p>'+escape(manifest['vertical_datum'])+'</p>'+''.join(f'<img src="{r["image"]}">' for r in records))
+    print(args.output/'index.html')
+
+
+if __name__=='__main__':
+    main()

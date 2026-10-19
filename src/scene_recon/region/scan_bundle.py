@@ -1,0 +1,278 @@
+"""Isolated fixed-calibration BA: identical image-only and SCAN-XY problems.
+
+Inputs are immutable. The active SfM observation membership is not serialized by
+OpenSfM, so the native AUTO rule is reapplied to baseline projections and frozen
+for both arms. This is explicitly an approximation, never a claim to replay the
+original BA graph. SCAN points are never filtered using baseline residuals.
+"""
+from __future__ import annotations
+import argparse
+import gzip
+import json
+import math
+import os
+from pathlib import Path
+import time
+
+import numpy as np
+
+from .scan_controls import main_component, perpendicular_residual, sha, stats
+from .schema import atomic_json
+
+
+def horizontal_seed(audit, origin):
+    fit = audit['horizontal_transform']
+    angle = math.radians(fit['yaw_deg'])
+    c, s = math.cos(angle), math.sin(angle)
+    q = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.]])
+    pivot = np.r_[fit['pivot_utm_xy'], 0.] - origin
+    offset = pivot - q @ pivot + [fit['translation_east_m'], fit['translation_north_m'], 0.]
+    return q, offset
+
+
+def error_stats(values):
+    values = np.asarray(values)
+    return dict(n=len(values), mean_px=float(np.mean(values)),
+                median_px=float(np.median(values)), p90_px=float(np.percentile(values, 90)),
+                p95_px=float(np.percentile(values, 95)))
+
+
+def freeze_graph(rec, tracks, names, config):
+    """Vectorized baseline errors, native AUTO threshold, fixed multi-view graph."""
+    raw = []
+    all_errors = []
+    for name in sorted(names):
+        shot = rec.shots[name]
+        obs = tracks.get_shot_observations(name)
+        ids = [p for p in obs if p in rec.points]
+        if not ids:
+            continue
+        xyz = np.array([rec.points[p].coordinates for p in ids])
+        uv = np.array([obs[p].point for p in ids])
+        cam_xyz = shot.pose.transform_many(xyz)
+        errors = shot.camera.project_many(cam_xyz) - uv
+        finite = np.isfinite(errors).all(axis=1) & (cam_xyz[:, 2] > 0)
+        all_errors.append(errors[finite])
+        raw.append((name, np.array(ids), uv, errors, finite))
+    e = np.concatenate(all_errors)
+    mean = np.median(e, axis=0)
+    std = 1.486 * np.median(np.linalg.norm(e - mean, axis=1))
+    if config['bundle_outlier_filtering_type'] != 'AUTO':
+        raise ValueError('Audited baseline requires AUTO outlier filtering')
+    threshold = config['bundle_outlier_auto_ratio'] * np.linalg.norm(mean + std)
+    if not 0 < threshold < .02:
+        raise ValueError(f'Unexpected image observation threshold {threshold}')
+    counts = {}
+    filtered = []
+    for name, ids, uv, errors, finite in raw:
+        keep = finite & (np.linalg.norm(errors, axis=1) <= threshold)
+        ids, uv = ids[keep], uv[keep]
+        for p in ids:
+            counts[p] = counts.get(p, 0) + 1
+        filtered.append((name, ids, uv))
+    graph = [(name, ids[[counts[p] >= 2 for p in ids]], uv[[counts[p] >= 2 for p in ids]])
+             for name, ids, uv in filtered]
+    point_ids = sorted(p for p, n in counts.items() if n >= 2)
+    return graph, point_ids, dict(raw_front_finite_observations=len(e),
+        retained_observations=sum(len(ids) for _, ids, _ in graph),
+        landmarks=len(point_ids), native_auto_threshold_normalized=float(threshold),
+        native_auto_threshold_raw_px=float(threshold * 1920),
+        membership='Baseline projection errors with native AUTO formula; frozen identically for both arms; original rejected-observation membership was not serialized.')
+
+
+def image_errors(rec, graph):
+    errors = []
+    for name, ids, uv in graph:
+        shot = rec.shots[name]
+        xyz = np.array([rec.points[p].coordinates for p in ids])
+        projection = shot.camera.project_many(shot.pose.transform_many(xyz))
+        errors.append(np.linalg.norm(projection - uv, axis=1) * max(shot.camera.width, shot.camera.height))
+    return error_stats(np.concatenate(errors))
+
+
+def scan_errors(rec, controls, origin):
+    centers, directions = [], []
+    forward = []
+    for row in controls:
+        shot = rec.shots[row['shot']]
+        c = shot.pose.get_origin() + origin
+        d = shot.pose.get_rotation_matrix().T @ shot.camera.pixel_bearing(row['refined_normalized_uv'])
+        centers.append(c); directions.append(d)
+        forward.append(np.dot(np.array(row['world_xyz'][:2])-c[:2], d[:2]) > 0)
+    residual = perpendicular_residual(np.array([r['world_xyz'][:2] for r in controls]),
+                                     np.array(centers), np.array(directions))
+    groups = {}
+    for split in sorted({r['split'] for r in controls}):
+        mask = np.array([r['split'] == split for r in controls])
+        groups[split] = stats(residual[mask])
+    flights = {}
+    for flight in sorted({r['flight'] for r in controls}):
+        mask = np.array([r['flight'] == flight and r['split'] != 'train' for r in controls])
+        flights[flight] = stats(residual[mask])
+    return dict(splits=groups, heldout_by_flight=flights, forward_fraction=float(np.mean(forward)))
+
+
+def verify_xy_only():
+    """Native regression: an arbitrary map Z must have zero effect in XY mode."""
+    from opensfm import pybundle, pygeometry
+    outputs = []
+    for prior_z in (-1000., 1000.):
+        ba = pybundle.BundleAdjuster()
+        camera = pygeometry.Camera.create_perspective(1., 0., 0.)
+        pose = pygeometry.Pose()
+        ba.add_camera('cam', camera, camera, True)
+        ba.add_rig_camera('rig', pose, pose, True)
+        ba.add_rig_instance('shot', pose, {'shot': 'cam'}, {'shot': 'rig'}, True)
+        ba.add_point('p', np.array([1.1, 2.1, 11.]), False)
+        ba.add_point_prior('p', np.array([1., 2., prior_z]), np.array([.1, .1, .0001]), False)
+        ba.add_point_projection_observation('shot', 'p', np.array([.1, .2]), .001)
+        ba.run()
+        outputs.append(ba.get_point('p').p)
+    np.testing.assert_allclose(outputs, [[1., 2., 10.]] * 2, atol=1e-5)
+
+
+def run(args):
+    from opensfm import dataset, io, pybundle, pygeometry
+    started = time.time()
+    output = args.output
+    output.mkdir(parents=True, exist_ok=True)
+    run_path, audit_dir = args.run, args.audit
+    geometry = run_path / 'sparse/odm_input/opensfm/reconstruction.json'
+    baseline_hash = sha(geometry)
+    inputs = dict(baseline_sha256=baseline_hash, controls_sha256=sha(audit_dir/'controls.json.gz'),
+                  audit_sha256=sha(audit_dir/'audit.json'), mode=args.mode,
+                  max_iterations=args.iterations, source_sha256=sha(Path(__file__)),
+                  native_image=os.environ.get('SCAN_NATIVE_IMAGE'))
+    receipt = output/'result.json'
+    if receipt.exists():
+        prior = json.loads(receipt.read_text())
+        if prior['inputs'] != inputs or prior['candidate_sha256'] != sha(output/'reconstruction.json'):
+            raise ValueError('Completed result does not match requested inputs')
+        print('Verified completed result', receipt, flush=True)
+        return
+    if (output/'RUNNING.json').exists():
+        raise ValueError('Partial result exists; choose a new output or inspect before retrying')
+    atomic_json(output/'RUNNING.json', inputs)
+    verify_xy_only()
+    data = dataset.DataSet(str(geometry.parent))
+    rec = data.load_reconstruction()[0]
+    original_cameras = json.loads(geometry.read_text())[0]['cameras']
+    if len(rec.cameras) != 1:
+        raise ValueError('Expected one shared fixed camera')
+    names = main_component(run_path, set(rec.shots))
+    origin = np.array(json.loads((run_path/'deliverables/transform.json').read_text())['mesh_to_global_utm_translation'])
+    audit = json.loads((audit_dir/'audit.json').read_text())
+    controls = json.load(gzip.open(audit_dir/'controls.json.gz', 'rt'))
+    tracks = data.load_tracks_manager()
+    graph, point_ids, graph_report = freeze_graph(rec, tracks, names, data.config)
+    del tracks
+    before_image = image_errors(rec, graph)
+    before_scan = scan_errors(rec, controls, origin)
+    q, offset = horizontal_seed(audit, origin)
+    for shot in rec.shots.values():
+        center = q @ shot.pose.get_origin() + offset
+        rotation = shot.pose.get_rotation_matrix() @ q.T
+        shot.pose.set_rotation_matrix(rotation)
+        shot.pose.set_origin(center)
+    for point in rec.points.values():
+        point.coordinates = q @ point.coordinates + offset
+    seeded_centers = {n: np.array(rec.shots[n].pose.get_origin()) for n in names}
+    seed_scan = scan_errors(rec, controls, origin)
+    ba = pybundle.BundleAdjuster()
+    for camera in rec.cameras.values():
+        ba.add_camera(camera.id, camera, camera, True)
+    identity = pygeometry.Pose()
+    ba.add_rig_camera('identity', identity, identity, True)
+    for name in sorted(names):
+        shot = rec.shots[name]
+        ba.add_rig_instance(name, shot.pose, {name: shot.camera.id}, {name: 'identity'}, False)
+        # Weak shared gauge stabilization, not telemetry or terrain truth.
+        ba.add_rig_instance_position_prior(name, seeded_centers[name], np.full(3, 100.), '')
+    for point_id in point_ids:
+        ba.add_point(point_id, rec.points[point_id].coordinates, False)
+    for name, ids, uv in graph:
+        for point_id, pixel in zip(ids, uv):
+            ba.add_point_projection_observation(name, str(point_id), pixel, data.config['reprojection_error_sd'])
+    training = [r for r in controls if r['split'] == 'train']
+    if args.mode == 'scan-xy':
+        for i, row in enumerate(training):
+            shot = rec.shots[row['shot']]
+            center = shot.pose.get_origin()
+            direction = shot.pose.get_rotation_matrix().T @ shot.camera.pixel_bearing(row['refined_normalized_uv'])
+            xy = np.array(row['world_xyz'][:2]) - origin[:2]
+            distance = np.dot(xy-center[:2], direction[:2]) / np.dot(direction[:2], direction[:2])
+            if distance <= 0:
+                raise ValueError('SCAN latent point behind seeded camera')
+            initial = center + distance*direction
+            point_id = f'SCAN_{i:06d}'
+            ba.add_point(point_id, initial, False)
+            # The third prior coordinate is deliberately arbitrary and omitted.
+            ba.add_point_prior(point_id, np.r_[xy, 0.],
+                               np.array([row['sigma_xy_m'], row['sigma_xy_m'], row['sigma_z_m']]), False)
+            ba.add_point_projection_observation(row['shot'], point_id,
+                np.array(row['refined_normalized_uv']), 4./1920.)
+    settings = dict(shared_camera_fixed=True, scan_altitude_prior=False,
+        scan_sigma_xy_m=1., scan_sigma_z_m=10., scan_image_sd_raw_px=4.,
+        image_sd_normalized=data.config['reprojection_error_sd'],
+        camera_center_gauge_sd_m=100., raw_gps_or_rotation_priors=False,
+        loss='SoftLOneLoss', loss_threshold=1., solver='SPARSE_SCHUR',
+        threads=8, max_iterations=args.iterations,
+        initialization='Same training-only rigid XY fit for both arms; scale/tilt/height unchanged',
+        scan_training_controls=len(training) if args.mode == 'scan-xy' else 0)
+    atomic_json(output/'problem.json', dict(inputs=inputs, settings=settings, graph=graph_report,
+        baseline_image=before_image, baseline_scan=before_scan, seed_scan=seed_scan))
+    print('Prepared problem', json.dumps(graph_report), flush=True)
+    ba.set_adjust_absolute_position_std(False)
+    ba.set_point_projection_loss_function('SoftLOneLoss', 1.)
+    ba.set_linear_solver_type('SPARSE_SCHUR')
+    ba.set_max_num_iterations(args.iterations)
+    ba.set_num_threads(8)
+    ba.set_compute_covariances(False)
+    ba.set_compute_reprojection_errors(False)
+    print('Starting native bundle adjustment', args.mode, flush=True)
+    ba.run()
+    report = ba.full_report()
+    (output/'ceres-report.txt').write_text(report)
+    print(ba.brief_report(), flush=True)
+    for name in names:
+        pose = ba.get_rig_instance_pose(name)
+        rec.shots[name].pose.set_rotation_matrix(pose.get_rotation_matrix())
+        rec.shots[name].pose.set_origin(pose.get_origin())
+    for point_id in point_ids:
+        rec.points[point_id].coordinates = ba.get_point(point_id).p
+    candidate = io.reconstructions_to_json([rec])
+    if candidate[0]['cameras'] != original_cameras:
+        raise ValueError('Shared camera changed')
+    atomic_json(output/'reconstruction.json', candidate)
+    after_image = image_errors(rec, graph)
+    after_scan = scan_errors(rec, controls, origin)
+    displacement = np.array([np.linalg.norm(rec.shots[n].pose.get_origin()-seeded_centers[n]) for n in names])
+    result = dict(inputs=inputs, settings=settings, graph=graph_report,
+        baseline_image=before_image, baseline_scan=before_scan, seed_scan=seed_scan,
+        after_image=after_image, after_scan=after_scan,
+        camera_displacement_from_seed_m=dict(median=float(np.median(displacement)),
+            p90=float(np.percentile(displacement,90)), maximum=float(np.max(displacement))),
+        registered_cameras=len(rec.shots), optimized_cameras=len(names),
+        shared_camera_unchanged=True, baseline_unchanged=sha(geometry)==baseline_hash,
+        candidate_sha256=sha(output/'reconstruction.json'), elapsed_seconds=time.time()-started,
+        solver_brief_report=ba.brief_report(),
+        metric_definition=audit['metric_definition'])
+    if not result['baseline_unchanged']:
+        raise ValueError('Baseline changed')
+    atomic_json(receipt, result)
+    (output/'RUNNING.json').unlink()
+    print('Completed', receipt, flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--run', type=Path, required=True)
+    parser.add_argument('--audit', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--mode', choices=('image-only','scan-xy'), required=True)
+    parser.add_argument('--iterations', type=int, default=40)
+    run(parser.parse_args())
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,105 @@
+# Fixed-camera SCAN XY trial, 2026-10-19
+
+This is an isolated experiment on `experiment/scan-controls-20261019`. The
+supported main workflow and accepted Eitan/Bislah products are unchanged.
+
+## What was actually solved
+
+Each site has an image-only BA control and a SCAN-XY BA arm. Both start from
+the accepted reconstruction, with the same training-only rigid horizontal
+alignment, original landmark/image observations, fixed shared refined Brown
+camera, SoftLOne image loss, 100 m baseline-center gauge stabilization, solver
+and iteration limit. Camera poses and existing landmarks can move. Raw telemetry
+GPS/rotation priors are not reapplied. Minor native components are preserved
+but not optimized.
+
+The original active observation graph was not serialized in the native JSON.
+We therefore reapply the native AUTO outlier threshold to baseline projections,
+then freeze that graph identically in both arms. This is a controlled derivative,
+not an exact replay of the original BA. Image residuals below refer to this
+frozen population, not independently held-out image observations.
+
+SCAN uses the frozen audit's training partition only: native-verified reference
+provider, CSV_SEED, valid lifted inliers, deterministic image/map grid thinning,
+unit base weights, and no semantic labels, human point selection or baseline
+SCAN-residual rejection. Each retained SCAN observation adds an independent
+latent 3D point, a raw-pixel image measurement (4 px standard deviation), and
+equal 1 m X/Y priors. Native `use_altitude=False` genuinely omits the Z prior;
+the nominal separate Z uncertainty is 10 m and is unused. These are trial
+weights, not measured accuracy estimates. The pixel conversion accounts for
+nominal SCAN undistortion, resize, original raw distortion and the refined camera.
+
+No SCAN elevations, assumed geoid offset or per-flight calibration are used.
+Omitting a map-Z prior does not freeze heights: BA may change heights and tilt
+through image geometry and horizontal constraints. Absolute height remains
+unverified.
+
+## Numerical results
+
+The spatial-and-capture heldout metric is perpendicular horizontal distance
+between a reference XY point and the reconstructed viewing ray, with point
+height free. It is not full XY position error or surveyed ground accuracy.
+
+| Site | Image-only median / p90 | SCAN median / p90 | Image mean, control → SCAN |
+|---|---:|---:|---:|
+| Eitan | 1.758 / 5.022 m | 1.084 / 3.078 m | 1.132 → 1.145 px |
+| Bislah | 1.560 / 3.669 m | 0.509 / 1.476 m | 1.349 → 1.356 px |
+
+Both median and p90 improve for every flight's pooled heldout observations.
+Registered images and camera parameters are unchanged. Eitan uses 1,620,005
+image observations and 8,913 training SCAN controls; Bislah uses 1,299,702 and
+6,371. Both solvers converge. The earlier global rigid-only fits gave heldout
+medians 1.542 m and 0.957 m respectively, so the SCAN BA gains exceed that fit.
+
+Eitan's camera-center similarity fit indicates scale ratio 0.998695 and 1.861°
+tilt; Bislah's ratio is 0.998043 and tilt 1.137°. These require visual/height
+review before promotion. Exploratory numerical screening passes for both sites;
+the screens were not preregistered acceptance criteria.
+
+## Fast orthophoto derivatives
+
+`scan_fast.py` clones metadata into a separate dataset, rebuilds a consistent
+candidate ENU snapshot, rectified camera poses/landmarks, NVM and sparse PLY,
+and runs native fast products. Fixed calibration permits read-only reuse of
+the baseline rectified image pixels. Raw/rectified pose equality and camera
+parameters are verified. Geometry hashes must remain unchanged through native
+products, and baseline geometry hashes are rechecked.
+
+The native automatic crop changed the displayed coverage substantially in the
+first Eitan export. A tested edge window has 100% nonblack imagery in the
+pre-crop SCAN render and only 23% after automatic cropping. This is an export
+mask change, not absence of reconstructed imagery. For paired comparisons,
+`clip-scan-comparison.py` clips each original render to the accepted baseline's
+same boundary and exact raster grid, preserving the native automatic-crop
+product separately. It does not fit image alignment, alter geometry or fill
+unobserved pixels.
+
+Review uses small, deterministic, geographically spread windows within baseline
+coverage: at most six 80 m crops at 360 pixels per panel, with no fitted image
+registration. Whole-site overviews are capped at 600 pixels per dimension.
+No whole-resolution raster is loaded into a Python array.
+
+## Entry points
+
+```bash
+bash scripts/bundle-scan-controls.sh eitan image-only /absolute/output/eitan/image-only
+bash scripts/bundle-scan-controls.sh eitan scan-xy /absolute/output/eitan/scan-xy
+bash scripts/fast-scan-candidate.sh eitan /absolute/output/eitan/scan-xy /absolute/output/eitan/fast-scan-xy
+```
+
+Use `bislah` for the second site. Completed outputs are checked and reused;
+partial outputs are rejected for inspection. The pinned native runtime is used
+without dependency installation or solver/library overlays. BA is capped at
+12 GiB/8 CPUs (initial Eitan and Bislah-control launches used a 40 GiB cap);
+fast products at 40 GiB/8 CPUs, with GPU libraries exposed as in the supported
+launcher. Do not run two 40 GiB product jobs simultaneously.
+
+Run `scripts/summarize-scan-bundle.py SITE_DIRECTORY BASELINE_RUN` for the full
+per-flight comparison, then use `clip-scan-comparison.py` and
+`review-scan-orthos.py` in the same pinned image. The metadata, GDAL byte-buffer
+reads and native nonlinear optimizer do not require GDAL's incompatible NumPy
+array extension or host SciPy/pytest.
+
+Three native regression checks cover omission of arbitrary map Z, rigid XY
+initialization, and pose-center preservation during inverse/forward coordinate
+conversion. Neither site is automatically promoted by numerical screening.
