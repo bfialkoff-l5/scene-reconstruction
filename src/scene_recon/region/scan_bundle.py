@@ -156,6 +156,10 @@ def run(args):
                   audit_sha256=sha(audit_dir/'audit.json'), mode=args.mode,
                   max_iterations=args.iterations, source_sha256=sha(Path(__file__)),
                   native_image=os.environ.get('SCAN_NATIVE_IMAGE'))
+    if getattr(args, 'warm_start', False): inputs['warm_start']=True
+    if getattr(args, 'landmark_anchors', None):
+        inputs['landmark_anchors_sha256']=sha(args.landmark_anchors)
+        inputs['anchor_representation']=args.anchor_representation
     if args.camera_policy:
         inputs['camera_policy_sha256']=sha(args.camera_policy)
     receipt = output/'result.json'
@@ -184,7 +188,7 @@ def run(args):
     flights={r['name']:r['flight'] for r in json.loads((run_path/'rows.json').read_text())}
     before_image = image_errors(rec, graph, flights)
     before_scan = scan_errors(rec, controls, origin)
-    q, offset = horizontal_seed(audit, origin)
+    q, offset = (np.eye(3), np.zeros(3)) if getattr(args,'warm_start',False) else horizontal_seed(audit, origin)
     for shot in rec.shots.values():
         center = q @ shot.pose.get_origin() + offset
         rotation = shot.pose.get_rotation_matrix() @ q.T
@@ -217,8 +221,30 @@ def run(args):
         for point_id, pixel in zip(ids, uv):
             ba.add_point_projection_observation(name, str(point_id), pixel, data.config['reprojection_error_sd'])
     training = [r for r in controls if r['split'] == 'train']
+    anchors=[]; replaced=set()
+    if getattr(args,'landmark_anchors',None):
+        if args.mode!='scan-xy': raise ValueError('Landmark anchors require scan-xy mode')
+        payload=json.loads(args.landmark_anchors.read_text())
+        if payload['inputs']['geometry_sha256']!=baseline_hash or payload['inputs']['controls_sha256']!=inputs['controls_sha256']:
+            raise ValueError('Anchor input identities do not match BA')
+        anchors=payload['anchors']
+        if not anchors: raise ValueError('No verified anchors')
+        for anchor in anchors:
+            if anchor['point_id'] not in point_ids: raise ValueError('Anchor not in frozen graph')
+            for index in anchor['replaced_control_indices']:
+                if index in replaced or controls[index]['split']!='train': raise ValueError('Duplicate or held-out anchor control')
+                replaced.add(index)
+            xy=np.asarray(anchor['xy'])-origin[:2]
+            target=anchor['point_id']
+            if args.anchor_representation=='latent':
+                target='SCAN_ANCHOR_'+target
+                ba.add_point(target,rec.points[anchor['point_id']].coordinates,False)
+                ba.add_point_projection_observation(anchor['reference_shot'],target,
+                    np.asarray(anchor['feature_normalized_uv']),data.config['reprojection_error_sd'])
+            ba.add_point_prior(target,np.r_[xy,0.],np.array([anchor['sigma_xy_m']]*2+[10.]),False)
     if args.mode == 'scan-xy':
-        for i, row in enumerate(training):
+        for i, row in enumerate(controls):
+            if row['split']!='train' or i in replaced: continue
             shot = rec.shots[row['shot']]
             center = shot.pose.get_origin()
             direction = shot.pose.get_rotation_matrix().T @ shot.camera.pixel_bearing(row['refined_normalized_uv'])
@@ -235,13 +261,14 @@ def run(args):
             ba.add_point_projection_observation(row['shot'], point_id,
                 np.array(row['refined_normalized_uv']), 4./1920.)
     settings = dict(shared_camera_fixed=camera_policy is None, camera_policy=camera_policy,
-        scan_altitude_prior=False,
+        scan_altitude_prior=False,landmark_xy_anchors=len(anchors),
+        anchor_representation=getattr(args,'anchor_representation','linked') if anchors else None,replaced_latent_controls=len(replaced),
         scan_sigma_xy_m=1., scan_sigma_z_m=10., scan_image_sd_raw_px=4.,
         image_sd_normalized=data.config['reprojection_error_sd'],
         camera_center_gauge_sd_m=100., raw_gps_or_rotation_priors=False,
         loss='SoftLOneLoss', loss_threshold=1., solver='SPARSE_SCHUR',
         threads=8, max_iterations=args.iterations,
-        initialization='Same training-only rigid XY fit for both arms; scale/tilt/height unchanged',
+        initialization=('Preserved geometry warm start; no extra alignment' if getattr(args,'warm_start',False) else 'Same training-only rigid XY fit for both arms; scale/tilt/height unchanged'),
         scan_training_controls=len(training) if args.mode == 'scan-xy' else 0)
     atomic_json(output/'problem.json', dict(inputs=inputs, settings=settings, graph=graph_report,
         baseline_image=before_image, initial_camera_image=initial_camera_image,
@@ -311,6 +338,9 @@ def main():
     parser.add_argument('--mode', choices=('image-only','scan-xy'), required=True)
     parser.add_argument('--iterations', type=int, default=40)
     parser.add_argument('--camera-policy', type=Path)
+    parser.add_argument('--warm-start',action='store_true')
+    parser.add_argument('--landmark-anchors',type=Path)
+    parser.add_argument('--anchor-representation',choices=('latent','linked'),default='linked')
     run(parser.parse_args())
 
 

@@ -17,6 +17,9 @@ def main():
     parser.add_argument('--iterations', type=int, default=40)
     parser.add_argument('--native-image', default=IMAGE)
     parser.add_argument('--camera-policy',type=Path)
+    parser.add_argument('--warm-start',action='store_true')
+    parser.add_argument('--landmark-anchors',type=Path)
+    parser.add_argument('--anchor-representation',choices=('latent','linked'),default='linked')
     args = parser.parse_args()
     if args.iterations < 1:
         parser.error('iterations must be positive')
@@ -42,6 +45,9 @@ def main():
     if args.camera_policy:
         args.camera_policy=args.camera_policy.resolve()
         cmd += ['--mount',f'type=bind,source={args.camera_policy},target=/camera-policy.json,readonly']
+    if args.landmark_anchors:
+        args.landmark_anchors=args.landmark_anchors.resolve()
+        cmd += ['--mount',f'type=bind,source={args.landmark_anchors},target=/landmark-anchors.json,readonly']
     for name,value in dict(PYTHONPATH='/experiment/src:/code/SuperBuild/install/bin/opensfm:/code:/code/SuperBuild/install/local/lib/python3.12/dist-packages:/code/SuperBuild/install/lib/python3.12/dist-packages',SCAN_NATIVE_IMAGE=args.native_image,PYTHONDONTWRITEBYTECODE='1',PYTHONHASHSEED='0',OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='8').items():
         cmd += ['-e',name+'='+value]
     cmd += ['--entrypoint','/code/venv/bin/python',args.native_image,'-m','scene_recon.region.scan_bundle']
@@ -49,6 +55,8 @@ def main():
         cmd += ['--'+name,str(getattr(args,name))]
     if args.camera_policy:
         cmd += ['--camera-policy','/camera-policy.json']
+    if args.warm_start: cmd+=['--warm-start']
+    if args.landmark_anchors: cmd+=['--landmark-anchors','/landmark-anchors.json','--anchor-representation',args.anchor_representation]
     subprocess.run(cmd,check=True)
 
 
