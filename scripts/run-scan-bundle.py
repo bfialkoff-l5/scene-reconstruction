@@ -14,7 +14,7 @@ def main():
     for name in ('run', 'audit', 'output'):
         parser.add_argument('--'+name, type=Path, required=True)
     parser.add_argument('--mode', choices=('image-only', 'scan-xy'), required=True)
-    parser.add_argument('--iterations', type=int, default=200)
+    parser.add_argument('--iterations', type=int, default=40)
     args = parser.parse_args()
     if args.iterations < 1:
         parser.error('iterations must be positive')

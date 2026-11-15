@@ -6,7 +6,9 @@ development and product checks pass.
 
 ## Convergence policy
 
-The default SCAN bundle iteration budget is 200 for every site and every arm.
+The default SCAN bundle iteration budget remains 40 for every site and every arm.
+The explicit 200-iteration development trial did not converge on Dvira or improve
+its heldout scores, so that budget change was not adopted as the default recipe.
 Only the native Ceres `CONVERGENCE` termination passes the convergence gate.
 An iteration cap, failure, unknown or missing termination leaves a diagnostic
 candidate but makes it ineligible for the numerical quality screen. The paired
