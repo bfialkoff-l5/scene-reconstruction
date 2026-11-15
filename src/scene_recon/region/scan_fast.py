@@ -35,6 +35,8 @@ def run(args):
     from opensfm import dataset
     from opensfm.actions import undistort, export_visualsfm, export_ply
     source = args.run/'sparse/odm_input'
+    boundary_source=getattr(args,'boundary_source',None)
+    boundary_hash=sha(boundary_source) if boundary_source is not None else None
     candidate = args.candidate/'reconstruction.json'
     result = json.loads((args.candidate/'result.json').read_text())
     if result['candidate_sha256'] != sha(candidate):
@@ -48,7 +50,7 @@ def run(args):
     completed = args.output/'result.json'
     if completed.exists():
         saved = json.loads(completed.read_text())
-        if saved['candidate_sha256'] != sha(candidate) or saved['ortho_sha256'] != sha(Path(saved['ortho'])):
+        if saved['candidate_sha256'] != sha(candidate) or saved.get('boundary_source_sha256')!=boundary_hash or saved['ortho_sha256'] != sha(Path(saved['ortho'])):
             raise ValueError('Completed fast result changed')
         print('Verified completed fast product', completed, flush=True)
         return
@@ -92,8 +94,13 @@ def run(args):
     mission = json.loads((args.run/'mission.json').read_text())['mission']
     mission['execution']['threads'] = 8
     mission['execution']['min_free_gb'] = 50
+    product_boundary_distance=None
+    if boundary_source is not None:
+        transform=json.loads((args.run/'deliverables/transform.json').read_text())
+        raw=json.loads(candidate.read_text())[0]
+        product_boundary_distance=boundary_distance(boundary_source,raw,transform,args.output/'initial-region-boundary.json')
     print('Rebuilt rectified geometry, NVM and sparse PLY; starting native fast products', flush=True)
-    native(target, mission, 'fast')
+    native(target, mission, 'fast',product_boundary_distance=product_boundary_distance)
     if {p:sha(target/'opensfm'/p) for p in inputs} != inputs:
         raise ValueError('Fast stage changed candidate geometry')
     if frozen(source) != originals:
@@ -104,6 +111,9 @@ def run(args):
     if raster is None or raster.RasterXSize == 0:
         raise ValueError('Invalid orthophoto')
     atomic_json(completed, dict(candidate_sha256=sha(candidate), baseline_sha256=originals,
+        boundary_source_sha256=boundary_hash,
+        boundary_policy='Native buffer derived to contain initial automatic region' if boundary_source else 'Native camera-center auto-boundary',
+        product_boundary_distance=product_boundary_distance,
         geometry_unchanged_during_products=True, fixed_camera_rectified_pixels_reused=True,
         rectified_poses_verified=True, ortho=str(ortho), ortho_sha256=sha(ortho),
         raster=dict(width=raster.RasterXSize,height=raster.RasterYSize,
@@ -111,11 +121,46 @@ def run(args):
     print('Completed fast ortho', ortho, flush=True)
 
 
+def containment_buffer(initial_vertices,camera_centers):
+    """Native convex camera hull buffer sufficient to contain every initial vertex."""
+    import cv2
+    initial_vertices=np.asarray(initial_vertices,dtype=float)
+    camera_centers=np.asarray(camera_centers,dtype=float)
+    pivot=np.median(camera_centers[:,:2],axis=0)
+    hull=cv2.convexHull((camera_centers[:,:2]-pivot).astype(np.float32))
+    if len(hull)<3:raise ValueError('Need three noncollinear cameras for a product boundary')
+    required=max(0.,max(-cv2.pointPolygonTest(hull,tuple(map(float,p-pivot)),True) for p in initial_vertices[:,:2]))
+    return float(np.ceil(required)+1.) # One metre covers coordinate/curve discretization.
+
+
+def boundary_distance(source,raw,transform,target):
+    """Preserve initial coverage using the supported native buffer option."""
+    from osgeo import ogr,osr
+    from opendm.shots import get_origin
+    data=ogr.Open(str(source));layer=data.GetLayer()
+    if layer.GetFeatureCount()!=1:raise ValueError('Expected one initial region boundary')
+    feature=layer.GetNextFeature();geometry=feature.GetGeometryRef().Clone()
+    if geometry.GetGeometryName()!='POLYGON':raise ValueError('Expected polygon region boundary')
+    src=layer.GetSpatialRef().Clone();dst=osr.SpatialReference();dst.SetFromUserInput(transform['crs'])
+    src.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    dst.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    if geometry.Transform(osr.CoordinateTransformation(src,dst))!=0:raise ValueError('Boundary projection failed')
+    vertices=np.array(geometry.GetGeometryRef(0).GetPoints())[:,:2]
+    origin=np.array(transform['mesh_to_global_utm_translation'])
+    cameras=np.array([get_origin(s)+origin for s in raw['shots'].values() if s.get('gps_dop',999999)<999999])
+    distance=containment_buffer(vertices,cameras)
+    atomic_json(target,dict(source=str(source),source_sha256=sha(source),buffer_m=distance,
+        initial_vertices_global_utm=vertices.tolist(),native_camera_count=len(cameras),
+        policy='Derive native camera-hull buffer large enough to contain the initial automatic region, before point filtering and meshing. No hand-selected polygon or geometry correction. Exterior area may grow and requires support review.'))
+    return distance
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', type=Path, required=True)
     parser.add_argument('--candidate', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--boundary-source',type=Path,help='Recorded initial reconstruction boundary GPKG; experimental product-only policy')
     run(parser.parse_args())
 
 

@@ -98,7 +98,7 @@ def prepare(run, rows, mission):
     return result
 
 
-def command(dataset, mission, mode):
+def command(dataset, mission, mode, *, product_boundary_distance=None):
     dense = mode in ('depth','dense-products')
     threads = mission['execution']['dense_threads' if dense else 'threads']
     cmd = [sys.executable, '-m', 'scene_recon.region.odm_native',
@@ -114,10 +114,15 @@ def command(dataset, mission, mode):
     cmd += {'sparse':['--end-with','opensfm'], 'fast':['--rerun-from','odm_filterpoints'],
             'depth':['--rerun-from','openmvs','--end-with','openmvs'],
             'dense-products':['--rerun-from','odm_filterpoints']}[mode]
+    if product_boundary_distance is not None:
+        if mode=='sparse':raise ValueError('Product boundary must not change sparse reconstruction')
+        if not math.isfinite(product_boundary_distance) or product_boundary_distance<=0:
+            raise ValueError('Product boundary distance must be positive and finite')
+        cmd+=['--auto-boundary-distance',str(product_boundary_distance)]
     return cmd
 
 
-def native(dataset, mission, mode):
+def native(dataset, mission, mode, *, product_boundary_distance=None):
     """Use stock native libraries, with no experimental mask/BLAS overlay."""
     check_resources(dataset, mission)
     env = dict(os.environ)
@@ -130,7 +135,7 @@ def native(dataset, mission, mode):
     env.pop('REGION_ODM_DEPTH_CAP', None)
     if mode in ('depth','dense-products'):
         env['REGION_ODM_DEPTH_CAP'] = '640'
-    cmd = command(dataset, mission, mode)
+    cmd = command(dataset, mission, mode, product_boundary_distance=product_boundary_distance)
     atomic_json(dataset.parent/(mode+'-command.json'), dict(command=cmd, depth_cap=env.get('REGION_ODM_DEPTH_CAP'), native_overlays=False))
     log = dataset.parent/(mode+'.log')
     with log.open('a') as stream:

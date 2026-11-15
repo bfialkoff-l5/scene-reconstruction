@@ -14,9 +14,13 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ('run','baseline','candidate','output'):
         parser.add_argument('--'+name,type=Path,required=True)
+    parser.add_argument('--preserve-initial-boundary',action='store_true',
+        help='Use the baseline automatic boundary throughout product generation')
     args=parser.parse_args()
     args.run,args.baseline,args.candidate,args.output=(p.resolve() for p in (args.run,args.baseline,args.candidate,args.output))
     result=json.loads((args.candidate/'result.json').read_text())
+    boundary=args.baseline/'fast/odm_input/odm_georeferencing/odm_georeferenced_model.bounds.gpkg'
+    if args.preserve_initial_boundary and not boundary.is_file():parser.error('Initial baseline boundary is missing')
     if not result['solver']['converged'] or not result['shared_camera_unchanged']:
         parser.error('Require converged SCAN geometry with unchanged calibration relative to its own freshly rectified sparse run')
     if any(args.output==p or args.output.is_relative_to(p) or p.is_relative_to(args.output)
@@ -36,6 +40,7 @@ def main():
     for key,value in env.items():cmd+=['-e',key+'='+value]
     cmd+=['--entrypoint','/code/venv/bin/python',IMAGE,'-m','scene_recon.region.scan_fast',
         '--run',str(args.run),'--candidate',str(args.candidate),'--output',str(args.output)]
+    if args.preserve_initial_boundary:cmd+=['--boundary-source',str(boundary)]
     (args.output/'command.json').write_text(json.dumps(cmd,indent=2)+'\n')
     subprocess.run(cmd,check=True)
 
