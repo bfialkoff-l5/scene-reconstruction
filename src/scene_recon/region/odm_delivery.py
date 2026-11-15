@@ -69,6 +69,9 @@ def package(run, fast, dense, solved, mission):
     transform=dict(crs=mission['projected_crs'],units='metres',mesh_axes='X east, Y north, Z up',
                    mesh_to_global_utm_translation=[east,north,0],cloud_laz='Already global; do not apply mesh translation',
                    vertical_datum='Inherited from raw telemetry; unverified, no SCAN height shift applied')
+    if solved.get('height_constraints') is not None:
+        transform['vertical_datum']='Terrain-regularized heights with explicit common datum offset; not independently surveyed. Original SCAN Z was not used.'
+        transform['terrain_height_prior']=solved['height_constraints']
     atomic_json(deliver/'transform.json',transform)
     model=dense_ds/'odm_texturing/odm_textured_model_geo.obj'
     cleaned=run/'dense/delivered-model.obj'

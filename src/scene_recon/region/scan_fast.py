@@ -37,6 +37,7 @@ def run(args):
     source = args.run/'sparse/odm_input'
     boundary_source=getattr(args,'boundary_source',None)
     boundary_hash=sha(boundary_source) if boundary_source is not None else None
+    fitted_export=getattr(args,'export_fitted_graph',False)
     candidate = args.candidate/'reconstruction.json'
     result = json.loads((args.candidate/'result.json').read_text())
     if result['candidate_sha256'] != sha(candidate):
@@ -50,7 +51,7 @@ def run(args):
     completed = args.output/'result.json'
     if completed.exists():
         saved = json.loads(completed.read_text())
-        if saved['candidate_sha256'] != sha(candidate) or saved.get('boundary_source_sha256')!=boundary_hash or saved['ortho_sha256'] != sha(Path(saved['ortho'])):
+        if saved['candidate_sha256'] != sha(candidate) or saved.get('boundary_source_sha256')!=boundary_hash or bool(saved.get('fitted_export'))!=fitted_export or saved['ortho_sha256'] != sha(Path(saved['ortho'])):
             raise ValueError('Completed fast result changed')
         print('Verified completed fast product', completed, flush=True)
         return
@@ -60,6 +61,28 @@ def run(args):
     clone_dataset(source, target, originals)
     shutil.copy2(candidate, target/'opensfm/reconstruction.json')
     data = dataset.DataSet(str(target/'opensfm'))
+    export_report=None
+    if fitted_export:
+        from .fitted_export import apply_fitted_export
+        from .scan_controls import main_component
+        baseline=dataset.DataSet(str(source/'opensfm'))
+        base_rec=baseline.load_reconstruction()[0]
+        names=main_component(args.run,set(base_rec.shots))
+        camera_snapshot=json.loads((target/'opensfm/reconstruction.json').read_text())[0]
+        export_report=apply_fitted_export(data,baseline,names,result['graph'],
+            baseline.config['triangulation_min_ray_angle'])
+        after=json.loads((target/'opensfm/reconstruction.json').read_text())[0]
+        if after['cameras']!=camera_snapshot['cameras'] or set(after['shots'])!=set(camera_snapshot['shots']):
+            raise ValueError('Fitted export changed cameras or shot membership')
+        for name,shot in after['shots'].items():
+            before=camera_snapshot['shots'][name]
+            np.testing.assert_allclose(shot['rotation'],before['rotation'],atol=1e-12,rtol=0.)
+            np.testing.assert_allclose(shot['translation'],before['translation'],atol=1e-10,rtol=0.)
+            if {k:v for k,v in shot.items() if k not in ('rotation','translation')}!={k:v for k,v in before.items() if k not in ('rotation','translation')}:
+                raise ValueError('Fitted export changed shot metadata')
+        for point,value in after['points'].items():
+            if value!=camera_snapshot['points'][point]:raise ValueError('Fitted export changed retained point geometry')
+        atomic_json(args.output/'fitted-export.json',export_report)
     # ODM traverses earlier stages even with --rerun-from. A consistent ENU
     # snapshot prevents it applying the UTM conversion to already-UTM geometry.
     # Rebuild this file from the candidate using the inverse native transform.
@@ -91,6 +114,8 @@ def run(args):
     export_ply.run_dataset(data, no_cameras=True, no_points=False, depthmaps=False, point_num_views=True)
     inputs = {p:sha(target/'opensfm'/p) for p in ('reconstruction.json','reconstruction.topocentric.json',
         'undistorted/reconstruction.json','undistorted/reconstruction.nvm','reconstruction.ply')}
+    if fitted_export:
+        inputs.update({p:sha(target/'opensfm'/p) for p in ('tracks.csv','undistorted/tracks.csv')})
     mission = json.loads((args.run/'mission.json').read_text())['mission']
     mission['execution']['threads'] = 8
     mission['execution']['min_free_gb'] = 50
@@ -111,6 +136,7 @@ def run(args):
     if raster is None or raster.RasterXSize == 0:
         raise ValueError('Invalid orthophoto')
     atomic_json(completed, dict(candidate_sha256=sha(candidate), baseline_sha256=originals,
+        fitted_export=export_report,
         boundary_source_sha256=boundary_hash,
         boundary_policy='Native buffer derived to contain initial automatic region' if boundary_source else 'Native camera-center auto-boundary',
         product_boundary_distance=product_boundary_distance,
@@ -169,6 +195,7 @@ def main():
     parser.add_argument('--candidate', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--boundary-source',type=Path,help='Recorded initial reconstruction boundary GPKG; experimental product-only policy')
+    parser.add_argument('--export-fitted-graph',action='store_true',help='Experimental faithful graph export plus native triangulation-angle screen')
     run(parser.parse_args())
 
 

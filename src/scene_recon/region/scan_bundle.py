@@ -189,6 +189,13 @@ def run(args):
                   native_image=os.environ.get('SCAN_NATIVE_IMAGE'))
     weighting = getattr(args, 'photo_weighting', 'uniform')
     if weighting != 'uniform': inputs['photo_weighting'] = weighting
+    terrain_path = getattr(args, 'terrain_gpkg', None)
+    if terrain_path is not None:
+        if args.mode != 'scan-xy':
+            raise ValueError('Terrain experiment requires SCAN XY controls')
+        inputs['terrain_height_prior'] = dict(gpkg_sha256=sha(terrain_path),
+            sigma_z_m=args.terrain_sigma_z_m, height_offset_m=args.terrain_height_offset_m,
+            adapter_sha256=sha(Path(__file__).with_name('terrain_height_prior.py')))
     if getattr(args, 'warm_start', False): inputs['warm_start']=True
     if getattr(args, 'landmark_anchors', None):
         inputs['landmark_anchors_sha256']=sha(args.landmark_anchors)
@@ -215,6 +222,13 @@ def run(args):
     origin = np.array(json.loads((run_path/'deliverables/transform.json').read_text())['mesh_to_global_utm_translation'])
     audit = json.loads((audit_dir/'audit.json').read_text())
     controls = json.load(gzip.open(audit_dir/'controls.json.gz', 'rt'))
+    terrain = None
+    if terrain_path is not None:
+        from .terrain_height_prior import TerrainHeightPrior
+        terrain = TerrainHeightPrior.from_gpkg(terrain_path,
+            [r['world_xyz'][:2] for r in controls if r['split']=='train'],
+            json.loads((run_path/'deliverables/transform.json').read_text())['crs'],
+            args.terrain_sigma_z_m, args.terrain_height_offset_m)
     tracks = data.load_tracks_manager()
     graph, point_ids, graph_report = freeze_graph(rec, tracks, names, data.config)
     photo_sd, photo_sd_report = photographic_uncertainties(
@@ -276,7 +290,10 @@ def run(args):
                 ba.add_point(target,rec.points[anchor['point_id']].coordinates,False)
                 ba.add_point_projection_observation(anchor['reference_shot'],target,
                     np.asarray(anchor['feature_normalized_uv']),data.config['reprojection_error_sd'])
-            ba.add_point_prior(target,np.r_[xy,0.],np.array([anchor['sigma_xy_m']]*2+[10.]),False)
+            if terrain is None:
+                ba.add_point_prior(target,np.r_[xy,0.],np.array([anchor['sigma_xy_m']]*2+[10.]),False)
+            else:
+                ba.add_point_prior(target,*terrain.prior(np.asarray(anchor['xy']),origin,anchor['sigma_xy_m']))
     if args.mode == 'scan-xy':
         for i, row in enumerate(controls):
             if row['split']!='train' or i in replaced: continue
@@ -291,8 +308,11 @@ def run(args):
             point_id = f'SCAN_{i:06d}'
             ba.add_point(point_id, initial, False)
             # The third prior coordinate is deliberately arbitrary and omitted.
-            ba.add_point_prior(point_id, np.r_[xy, 0.],
-                               np.array([row['sigma_xy_m'], row['sigma_xy_m'], row['sigma_z_m']]), False)
+            if terrain is None:
+                ba.add_point_prior(point_id, np.r_[xy, 0.],
+                                   np.array([row['sigma_xy_m'], row['sigma_xy_m'], row['sigma_z_m']]), False)
+            else:
+                ba.add_point_prior(point_id,*terrain.prior(np.asarray(row['world_xyz'][:2]),origin,row['sigma_xy_m']))
             ba.add_point_projection_observation(row['shot'], point_id,
                 np.array(row['refined_normalized_uv']), 4./1920.)
     settings = dict(shared_camera_fixed=camera_policy is None, camera_policy=camera_policy,
@@ -306,6 +326,11 @@ def run(args):
         threads=8, max_iterations=args.iterations,
         initialization=('Preserved geometry warm start; no extra alignment' if getattr(args,'warm_start',False) else 'Same training-only rigid XY fit for both arms; scale/tilt/height unchanged'),
         scan_training_controls=len(training) if args.mode == 'scan-xy' else 0)
+    if terrain is not None:
+        settings['terrain_height_prior'] = dict(**terrain.metadata,
+            sigma_z_m=terrain.sigma_z_m, height_offset_m=terrain.height_offset_m,
+            population='All training SCAN latent points and landmark anchors; no held-out priors',
+            scan_altitude_used=False)
     atomic_json(output/'problem.json', dict(inputs=inputs, settings=settings, graph=graph_report,
         baseline_image=before_image, initial_camera_image=initial_camera_image,
         baseline_scan=before_scan, seed_scan=seed_scan))
@@ -377,6 +402,9 @@ def main():
                         help='Original track uncertainty only; uniform preserves legacy experiments')
     parser.add_argument('--camera-policy', type=Path)
     parser.add_argument('--warm-start',action='store_true')
+    parser.add_argument('--terrain-gpkg',type=Path,help='Experimental weak terrain Z priors; SCAN XY weights unchanged')
+    parser.add_argument('--terrain-sigma-z-m',type=float,default=10.)
+    parser.add_argument('--terrain-height-offset-m',type=float,default=0.,help='One explicit common datum/gauge offset, metres; not per-flight calibration')
     parser.add_argument('--landmark-anchors',type=Path)
     parser.add_argument('--anchor-representation',choices=('latent','linked'),default='linked')
     run(parser.parse_args())
