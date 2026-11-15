@@ -14,6 +14,7 @@ from .odm import clone_dataset, frozen, assert_frozen, native
 from .odm_delivery import package
 from .scan_controls import sha
 from .schema import atomic_json
+from .scan_promotion import require_converged_pair
 
 
 BASE = Path('/home/ubuntu/eitan-results/20261019-current-full/eitan_recon/region-runs')
@@ -28,10 +29,13 @@ def verify_assets(receipt):
 
 
 def run_site(site, root, *, baseline=None, previous=None, source=None):
-    run = root/site
-    run.mkdir(parents=True, exist_ok=True)
     baseline = baseline or BASE/f'{site}-integrated-five-20261018-v1'
     previous = previous or TRIAL/site
+    # Gate before staging products or allocating a dense dataset. Legacy reports
+    # are parsed too; an old numerical-screen pass cannot bypass convergence.
+    require_converged_pair(previous)
+    run = root/site
+    run.mkdir(parents=True, exist_ok=True)
     source = source or previous/('fast-scan-xy-v3' if site=='eitan' else 'fast-scan-xy')/'odm_input'
     source_receipt = json.loads((source.parent/'result.json').read_text())
     candidate = previous/'scan-xy/reconstruction.json'

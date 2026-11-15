@@ -13,6 +13,8 @@ candidate but makes it ineligible for the numerical quality screen. The paired
 summary checks both image-only and SCAN convergence, including for legacy runs
 whose result JSON did not record structured solver status. Raising the budget
 does not change tolerances or imply that every problem will converge.
+Full dense continuation enforces this gate before staging a dense dataset; it
+checks the native reports for both arms even when an older summary passed.
 
 The site-independent launcher accepts explicit run/audit paths. It uses the
 pinned native engine, read-only source/input mounts, a separate output directory,
