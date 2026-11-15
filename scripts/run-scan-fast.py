@@ -27,7 +27,7 @@ def main():
     uid,gid=os.environ.get('SUDO_UID',str(os.getuid())),os.environ.get('SUDO_GID',str(os.getgid()))
     if os.geteuid()==0:os.chown(args.output,int(uid),int(gid))
     repo=Path(__file__).resolve().parents[1]
-    cmd=['docker','run','--rm','--init','--network','none','--memory','40g','--memory-swap','40g','--cpus','8','--user',uid+':'+gid]
+    cmd=['docker','run','--rm','--init','--gpus','all','--network','none','--memory','40g','--memory-swap','40g','--cpus','8','--user',uid+':'+gid]
     for source,target,ro in ((repo,Path('/experiment'),True),(args.baseline,args.baseline,True),
                              (args.run,args.run,True),(args.candidate,args.candidate,True),(args.output,args.output,False)):
         cmd+=['--mount',f'type=bind,source={source},target={target}'+(',readonly' if ro else '')]
