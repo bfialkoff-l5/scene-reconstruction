@@ -83,3 +83,42 @@ Dvira pilot artifacts, inputs, source copies, launch receipts and review live at
 no verified anchors under its error limits; it was rejected before optimization.
 That audit's code and outputs are preserved with the experiment rather than
 included in the production pipeline.
+
+## Surface audit and matched dense product experiment
+
+`scene_recon.region.scan_surface_audit` traces a frozen diagnostic sample through
+source CSV/frame identities, actual decoded video pixels, nominal undistortion,
+archived query JPEGs, native Brown rays and both preserved product meshes. It
+writes <=384px map crops, raw-frame chips, first-hit triangle support, additional
+intersections and reference-XY occlusion diagnostics. It changes no fitting
+observations. Source identity is a different claim from physical map-feature
+identity; ambiguous seasonal/repetitive features must remain explicitly unresolved.
+
+The Dvira sample and source/coverage/visual evidence are preserved in
+`../scan-surface-audit-20261115/`. Its gate authorizes only one matched dense
+product experiment: exact frame checks pass, coarse recognizable features span
+all five flights, and surface/coverage changes materially affect the full-XY
+score. It does **not** certify precise SCAN correspondence accuracy. The visual
+labels are diagnostics and are never used to filter production anchors/holdouts.
+
+The reusable `scene_recon.region.scan_dense_pair` consumes an already-converged
+arm, its comparison arm, that arm's frozen fast checkpoint, the original baseline
+for mission/packaging metadata, an explicit audit gate and a new output directory.
+It verifies equal input controls/anchors, photographic graph and fixed shared
+camera, hashes both solved geometries, and rejects altitude priors. Native depth
+and products use the preserved 640px/medium/12-thread/40GiB/no-RefineMesh recipe;
+actual depth headers and four geometry exports are checked. No new BA is run.
+Products include native fast/dense orthos, LAZ, textured mesh ZIP and transforms.
+
+```bash
+python -m scene_recon.region.scan_dense_pair \
+  --arm CONTROL_OR_CANDIDATE --other OTHER_ARM \
+  --fast THAT_ARMS_FAST_CHECKPOINT --baseline ORIGINAL_REGION_RUN \
+  --audit-gate /audit/gate.json --output /output/ARM
+```
+
+Run the two arms sequentially in the pinned GPU image with memory/swap capped at
+40GiB, inputs mounted read-only and output on persistent EBS. Resume verifies
+identity and completed checkpoints. Preserve the old dense product as a third
+comparison; native product coverage failures and ambiguous correspondences remain
+reported even when presenting a common-coverage diagnostic stratum.
