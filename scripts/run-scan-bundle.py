@@ -15,6 +15,8 @@ def main():
         parser.add_argument('--'+name, type=Path, required=True)
     parser.add_argument('--mode', choices=('image-only', 'scan-xy'), required=True)
     parser.add_argument('--iterations', type=int, default=40)
+    parser.add_argument('--native-image', default=IMAGE)
+    parser.add_argument('--camera-policy',type=Path)
     args = parser.parse_args()
     if args.iterations < 1:
         parser.error('iterations must be positive')
@@ -35,11 +37,18 @@ def main():
     cmd=['docker','run','--rm','--network','none','--memory','12g','--memory-swap','12g','--cpus','8','--user',uid+':'+gid]
     for source,target,readonly in ((repo,Path('/experiment'),True),(args.run,args.run,True),(args.audit,args.audit,True),(args.output,args.output,False)):
         cmd += ['--mount',f'type=bind,source={source},target={target}'+(',readonly' if readonly else '')]
-    for name,value in dict(PYTHONPATH='/experiment/src:/code/SuperBuild/install/bin/opensfm:/code:/code/SuperBuild/install/local/lib/python3.12/dist-packages:/code/SuperBuild/install/lib/python3.12/dist-packages',SCAN_NATIVE_IMAGE=IMAGE,PYTHONDONTWRITEBYTECODE='1',PYTHONHASHSEED='0',OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='8').items():
+    if not args.native_image.startswith('sha256:') or len(args.native_image)!=71:
+        parser.error('Native image must be an immutable content ID')
+    if args.camera_policy:
+        args.camera_policy=args.camera_policy.resolve()
+        cmd += ['--mount',f'type=bind,source={args.camera_policy},target=/camera-policy.json,readonly']
+    for name,value in dict(PYTHONPATH='/experiment/src:/code/SuperBuild/install/bin/opensfm:/code:/code/SuperBuild/install/local/lib/python3.12/dist-packages:/code/SuperBuild/install/lib/python3.12/dist-packages',SCAN_NATIVE_IMAGE=args.native_image,PYTHONDONTWRITEBYTECODE='1',PYTHONHASHSEED='0',OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='8').items():
         cmd += ['-e',name+'='+value]
-    cmd += ['--entrypoint','/code/venv/bin/python',IMAGE,'-m','scene_recon.region.scan_bundle']
+    cmd += ['--entrypoint','/code/venv/bin/python',args.native_image,'-m','scene_recon.region.scan_bundle']
     for name in ('run','audit','output','mode','iterations'):
         cmd += ['--'+name,str(getattr(args,name))]
+    if args.camera_policy:
+        cmd += ['--camera-policy','/camera-policy.json']
     subprocess.run(cmd,check=True)
 
 

@@ -81,14 +81,21 @@ def freeze_graph(rec, tracks, names, config):
         membership='Baseline projection errors with native AUTO formula; frozen identically for both arms; original rejected-observation membership was not serialized.')
 
 
-def image_errors(rec, graph):
+def image_errors(rec, graph, flights=None):
     errors = []
+    by_flight = {}
     for name, ids, uv in graph:
         shot = rec.shots[name]
         xyz = np.array([rec.points[p].coordinates for p in ids])
         projection = shot.camera.project_many(shot.pose.transform_many(xyz))
-        errors.append(np.linalg.norm(projection - uv, axis=1) * max(shot.camera.width, shot.camera.height))
-    return error_stats(np.concatenate(errors))
+        values=np.linalg.norm(projection - uv, axis=1) * max(shot.camera.width, shot.camera.height)
+        errors.append(values)
+        if flights is not None:
+            by_flight.setdefault(flights[name],[]).append(values)
+    result=error_stats(np.concatenate(errors))
+    if flights is not None:
+        result['by_flight']={name:error_stats(np.concatenate(values)) for name,values in by_flight.items()}
+    return result
 
 
 def scan_errors(rec, controls, origin):
@@ -144,6 +151,8 @@ def run(args):
                   audit_sha256=sha(audit_dir/'audit.json'), mode=args.mode,
                   max_iterations=args.iterations, source_sha256=sha(Path(__file__)),
                   native_image=os.environ.get('SCAN_NATIVE_IMAGE'))
+    if args.camera_policy:
+        inputs['camera_policy_sha256']=sha(args.camera_policy)
     receipt = output/'result.json'
     if receipt.exists():
         prior = json.loads(receipt.read_text())
@@ -167,7 +176,8 @@ def run(args):
     tracks = data.load_tracks_manager()
     graph, point_ids, graph_report = freeze_graph(rec, tracks, names, data.config)
     del tracks
-    before_image = image_errors(rec, graph)
+    flights={r['name']:r['flight'] for r in json.loads((run_path/'rows.json').read_text())}
+    before_image = image_errors(rec, graph, flights)
     before_scan = scan_errors(rec, controls, origin)
     q, offset = horizontal_seed(audit, origin)
     for shot in rec.shots.values():
@@ -180,8 +190,15 @@ def run(args):
     seeded_centers = {n: np.array(rec.shots[n].pose.get_origin()) for n in names}
     seed_scan = scan_errors(rec, controls, origin)
     ba = pybundle.BundleAdjuster()
+    camera_policy=None
+    locked_camera={}
     for camera in rec.cameras.values():
-        ba.add_camera(camera.id, camera, camera, True)
+        if args.camera_policy:
+            from .scan_camera import prepare_camera
+            camera_policy,locked_camera=prepare_camera(ba,camera,args.camera_policy)
+        else:
+            ba.add_camera(camera.id, camera, camera, True)
+    initial_camera_image=image_errors(rec,graph,flights)
     identity = pygeometry.Pose()
     ba.add_rig_camera('identity', identity, identity, True)
     for name in sorted(names):
@@ -212,7 +229,8 @@ def run(args):
                                np.array([row['sigma_xy_m'], row['sigma_xy_m'], row['sigma_z_m']]), False)
             ba.add_point_projection_observation(row['shot'], point_id,
                 np.array(row['refined_normalized_uv']), 4./1920.)
-    settings = dict(shared_camera_fixed=True, scan_altitude_prior=False,
+    settings = dict(shared_camera_fixed=camera_policy is None, camera_policy=camera_policy,
+        scan_altitude_prior=False,
         scan_sigma_xy_m=1., scan_sigma_z_m=10., scan_image_sd_raw_px=4.,
         image_sd_normalized=data.config['reprojection_error_sd'],
         camera_center_gauge_sd_m=100., raw_gps_or_rotation_priors=False,
@@ -221,7 +239,8 @@ def run(args):
         initialization='Same training-only rigid XY fit for both arms; scale/tilt/height unchanged',
         scan_training_controls=len(training) if args.mode == 'scan-xy' else 0)
     atomic_json(output/'problem.json', dict(inputs=inputs, settings=settings, graph=graph_report,
-        baseline_image=before_image, baseline_scan=before_scan, seed_scan=seed_scan))
+        baseline_image=before_image, initial_camera_image=initial_camera_image,
+        baseline_scan=before_scan, seed_scan=seed_scan))
     print('Prepared problem', json.dumps(graph_report), flush=True)
     ba.set_adjust_absolute_position_std(False)
     ba.set_point_projection_loss_function('SoftLOneLoss', 1.)
@@ -236,6 +255,15 @@ def run(args):
     convergence = solver_status(report)
     (output/'ceres-report.txt').write_text(report)
     print(ba.brief_report(), flush=True)
+    camera_validation=None
+    if camera_policy is not None:
+        from .scan_camera import validate_camera
+        for camera in rec.cameras.values():
+            for kind,value in ba.get_camera(camera.id).get_parameters_map().items():
+                if kind.name in locked_camera and value!=locked_camera[kind.name]:
+                    raise ValueError('Held camera parameter changed')
+                camera.set_parameter_value(kind,value)
+            camera_validation=validate_camera(camera)
     for name in names:
         pose = ba.get_rig_instance_pose(name)
         rec.shots[name].pose.set_rotation_matrix(pose.get_rotation_matrix())
@@ -243,10 +271,10 @@ def run(args):
     for point_id in point_ids:
         rec.points[point_id].coordinates = ba.get_point(point_id).p
     candidate = io.reconstructions_to_json([rec])
-    if candidate[0]['cameras'] != original_cameras:
+    if camera_policy is None and candidate[0]['cameras'] != original_cameras:
         raise ValueError('Shared camera changed')
     atomic_json(output/'reconstruction.json', candidate)
-    after_image = image_errors(rec, graph)
+    after_image = image_errors(rec, graph, flights)
     after_scan = scan_errors(rec, controls, origin)
     displacement = np.array([np.linalg.norm(rec.shots[n].pose.get_origin()-seeded_centers[n]) for n in names])
     result = dict(inputs=inputs, settings=settings, graph=graph_report,
@@ -255,7 +283,9 @@ def run(args):
         camera_displacement_from_seed_m=dict(median=float(np.median(displacement)),
             p90=float(np.percentile(displacement,90)), maximum=float(np.max(displacement))),
         registered_cameras=len(rec.shots), optimized_cameras=len(names),
-        shared_camera_unchanged=True, baseline_unchanged=sha(geometry)==baseline_hash,
+        shared_camera_unchanged=candidate[0]['cameras']==original_cameras,
+        shared_camera_count=len(rec.cameras),held_camera_parameters_unchanged=True,
+        camera_validation=camera_validation,baseline_unchanged=sha(geometry)==baseline_hash,
         candidate_sha256=sha(output/'reconstruction.json'), elapsed_seconds=time.time()-started,
         solver_brief_report=ba.brief_report(),
         solver=convergence,
@@ -275,6 +305,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--mode', choices=('image-only','scan-xy'), required=True)
     parser.add_argument('--iterations', type=int, default=40)
+    parser.add_argument('--camera-policy', type=Path)
     run(parser.parse_args())
 
 
