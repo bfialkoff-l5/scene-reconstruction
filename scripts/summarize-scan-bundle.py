@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import cv2
 import numpy as np
+from scene_recon.region.solver_report import solver_status
 
 
 def geometry(baseline, candidate):
@@ -52,7 +53,10 @@ def main():
         heldout_improves[flight] = metric['median_m'] < old['median_m'] and metric['p90_m'] < old['p90_m']
     b = control['after_scan']['splits']['both_holdout']
     a = scan['after_scan']['splits']['both_holdout']
-    checks = dict(both_holdout_median_improves=a['median_m'] < b['median_m'],
+    convergence = {mode: solver_status((args.site_directory/mode/'ceres-report.txt').read_text())
+                   for mode in results}
+    checks = dict(both_arms_converged=all(s['converged'] for s in convergence.values()),
+        both_holdout_median_improves=a['median_m'] < b['median_m'],
         both_holdout_p90_improves=a['p90_m'] < b['p90_m'],
         all_flight_heldout_median_and_p90_improve=all(heldout_improves.values()),
         image_mean_within_5_percent_of_control=scan['after_image']['mean_px'] <= 1.05*control['after_image']['mean_px'],
@@ -60,7 +64,7 @@ def main():
         all_scan_rays_forward=scan['after_scan']['forward_fraction']==1.,
         scale_change_below_2_percent=abs(comparisons['scan-xy']['geometry']['scale']-1) < .02,
         baselines_unchanged=control['baseline_unchanged'] and scan['baseline_unchanged'])
-    output = dict(schema='scan-bundle-comparison-v1', arms=comparisons,
+    output = dict(schema='scan-bundle-comparison-v2', arms=comparisons, solver=convergence,
         original_baseline=dict(image=scan['baseline_image'],scan=scan['baseline_scan']),
         rigid_xy_seed=scan['seed_scan'], screening_checks=checks,
         per_flight_checks=heldout_improves, numerical_screen_passed=all(checks.values()),

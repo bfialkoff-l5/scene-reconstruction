@@ -18,6 +18,7 @@ import numpy as np
 
 from .scan_controls import main_component, perpendicular_residual, sha, stats
 from .schema import atomic_json
+from .solver_report import solver_status
 
 
 def horizontal_seed(audit, origin):
@@ -232,6 +233,7 @@ def run(args):
     print('Starting native bundle adjustment', args.mode, flush=True)
     ba.run()
     report = ba.full_report()
+    convergence = solver_status(report)
     (output/'ceres-report.txt').write_text(report)
     print(ba.brief_report(), flush=True)
     for name in names:
@@ -256,6 +258,8 @@ def run(args):
         shared_camera_unchanged=True, baseline_unchanged=sha(geometry)==baseline_hash,
         candidate_sha256=sha(output/'reconstruction.json'), elapsed_seconds=time.time()-started,
         solver_brief_report=ba.brief_report(),
+        solver=convergence,
+        eligible_for_quality_screen=convergence['converged'],
         metric_definition=audit['metric_definition'])
     if not result['baseline_unchanged']:
         raise ValueError('Baseline changed')
@@ -270,7 +274,7 @@ def main():
     parser.add_argument('--audit', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--mode', choices=('image-only','scan-xy'), required=True)
-    parser.add_argument('--iterations', type=int, default=40)
+    parser.add_argument('--iterations', type=int, default=200)
     run(parser.parse_args())
 
 
