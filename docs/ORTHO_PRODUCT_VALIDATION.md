@@ -31,9 +31,12 @@ alone decide whether an orthophoto improved.
 ## Isolated boundary experiment
 
 Native automatic boundaries are a buffered convex hull of camera centers. Their
-buffer is normally computed from GSD. They affect point filtering before meshing
-as well as final raster cropping, so changing poses/calibration can change which
-ground is delivered even when the flight/frame selection remains fixed.
+buffer is normally computed from GSD and affects point filtering before meshing.
+Final cropping is a separate mechanism: the default crop is derived from the
+point cloud (sparse for fast ortho, dense for dense products). When that crop is
+disabled, the automatic boundary can instead become the final cutline. Changing
+poses/calibration or cloud density can therefore change delivered coverage even
+when flight/frame selection remains fixed.
 
 `scripts/run-scan-fast.py --preserve-initial-boundary` reads the initial native
 boundary from the supplied baseline run. In projected coordinates it computes
@@ -46,8 +49,9 @@ current hull contain the initial automatic region. The derived value is not a
 site-specific hand setting. Source hash, polygon vertices, buffer and policy are
 recorded in `initial-region-boundary.json`.
 
-This is a coverage-preserving experiment, not an exact fixed polygon: exterior
-area can grow, and apparent coverage can include poorly supported surface.
+This preserves the initial region during point filtering, not final raster
+coverage or an exact fixed polygon: exterior area can grow, the later cloud crop
+can still remove imagery, and apparent coverage can include poor surface.
 Keep standard point filtering, resource limits and image/geometry checks.
 Inspect newly exposed geometry and evaluate only common initial territory when
 comparing quality. An initially inadequate boundary still needs a future
