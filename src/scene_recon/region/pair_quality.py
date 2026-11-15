@@ -35,6 +35,12 @@ def ray_errors(rec,controls,origin):
     return np.abs(perpendicular_residual(np.array([r['world_xyz'][:2] for r in controls]),centers,directions))
 
 
+def paired_validity(errors,depths):
+    valid={arm:np.isfinite(values)&np.isfinite(depths[arm])&(depths[arm]>0)
+           for arm,values in errors.items()}
+    return np.logical_and.reduce(list(valid.values())),{arm:int((~mask).sum()) for arm,mask in valid.items()}
+
+
 def active_graph(rec,data,names,flights):
     tracks=data.load_tracks_manager()
     graph,_,report=freeze_graph(rec,tracks,names,data.config)
@@ -59,6 +65,7 @@ def common_image_errors(recs,datas,names,flights):
     grouped=defaultdict(list)
     for (name,feature),p in base.items():grouped[name].append((feature,p))
     values={arm:[] for arm in recs};missing=Counter();by_flight={arm:defaultdict(list) for arm in recs}
+    invalid={arm:Counter() for arm in recs};joined=0
     for name,features in grouped.items():
         if name not in recs['candidate'].shots:
             missing[flights[name]]+=len(features);continue
@@ -68,18 +75,24 @@ def common_image_errors(recs,datas,names,flights):
         kept=[(p,candidate[f]) for f,p in features if f in candidate]
         missing[flights[name]]+=len(features)-len(kept)
         if not kept:continue
+        joined+=len(kept)
         uv=np.array([obs[p].point for p,_ in kept])
+        errors={};depths={}
         for arm,col in (('control',0),('candidate',1)):
             shot=recs[arm].shots[name]
             xyz=np.array([recs[arm].points[p[col]].coordinates for p in kept])
             transformed=shot.pose.transform_many(xyz)
-            errors=np.linalg.norm(shot.camera.project_many(transformed)-uv,axis=1)*max(shot.camera.width,shot.camera.height)
-            if not np.isfinite(errors).all() or np.any(transformed[:,2]<=0):
-                raise ValueError('Common photographic observation is invalid or behind camera')
-            values[arm].append(errors);by_flight[arm][flights[name]].append(errors)
+            errors[arm]=np.linalg.norm(shot.camera.project_many(transformed)-uv,axis=1)*max(shot.camera.width,shot.camera.height)
+            depths[arm]=transformed[:,2]
+        valid,failures=paired_validity(errors,depths)
+        for arm in recs:
+            invalid[arm][flights[name]]+=failures[arm]
+            values[arm].append(errors[arm][valid]);by_flight[arm][flights[name]].append(errors[arm][valid])
     _,_,candidate_report=active_graph(recs['candidate'],datas['candidate'],names['candidate'],flights)
     return dict(population='Control native AUTO multi-view observations, joined by immutable shot/feature index; candidate errors are not prefiltered.',
-        original=len(base),common=sum(map(len,values['control'])),missing_by_flight=dict(missing),
+        original=len(base),joined=joined,common=sum(map(len,values['control'])),missing_by_flight=dict(missing),
+        invalid_or_behind_camera_by_arm_and_flight={arm:dict(counts) for arm,counts in invalid.items()},
+        numerical_error_scope='Conditional on valid finite front-facing projections in both arms. Missing/invalid observations remain explicit geometry failures and must be assessed alongside residuals.',
         errors={arm:dict(error_stats(np.concatenate(parts)),by_flight={f:error_stats(np.concatenate(v)) for f,v in by_flight[arm].items()}) for arm,parts in values.items()},
         own_active_graphs=dict(control=base_report,candidate=candidate_report))
 
