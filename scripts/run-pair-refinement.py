@@ -22,6 +22,8 @@ def main():
     parser.add_argument('--site',help='Optional manifest site label for a staged checkpoint')
     args=parser.parse_args()
     manifest=json.loads(args.manifest.read_text());root=args.output.resolve();root.mkdir(parents=True,exist_ok=True)
+    if args.site and args.site not in {site['site'] for site in manifest['sites']}:
+        parser.error('Requested site is absent from manifest')
     if shutil.disk_usage(root).free<50*2**30:parser.error('Need50GiB storage reserve')
     saved=root/'manifest.json'
     if saved.exists() and json.loads(saved.read_text())!=manifest:raise ValueError('Suite inputs changed')
@@ -36,6 +38,11 @@ def main():
         out=root/label;out.mkdir(exist_ok=True)
         if out.is_relative_to(run) or run.is_relative_to(out):raise ValueError('Inputs/outputs overlap')
         if os.geteuid()==0:os.chown(out,int(uid),int(gid))
+        if args.stage.startswith('sparse-'):
+            matching=json.loads((out/'matching.json').read_text())
+            if matching.get('no_op'):
+                print(label,'No matching changes; retaining original sparse solution',flush=True)
+                continue
         atomic_json(root/'status.json',dict(status='running',site=label,stage=args.stage))
         memory='12g' if args.stage=='plan' else '40g' if args.stage.startswith('sparse-') else '24g'
         cmd=['docker','run','--rm','--network','none','--memory',memory,'--memory-swap',memory,'--cpus','8','--user',uid+':'+gid]
