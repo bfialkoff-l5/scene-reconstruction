@@ -61,7 +61,11 @@ def main():
             atomic_json(root/'status.json',dict(status='running',site=name,mode=mode))
             cmd=[sys.executable,str(repo/'scripts/run-scan-bundle.py'),'--run',site['run'],'--audit',site['audit'],'--mode',mode,'--output',str(out),'--iterations',str(manifest['iterations'])]
             with (out/'execution.log').open('a') as log:
-                subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT,check=True)
+                try:
+                    subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT,check=True)
+                except Exception as exc:
+                    atomic_json(root/'status.json',dict(status='failed',site=name,mode=mode,error=str(exc)))
+                    raise
             previous=Path(site['previous'])/mode
             results[name][mode]=compare(json.loads((previous/'result.json').read_text()),json.loads((out/'result.json').read_text()),(previous/'ceres-report.txt').read_text(),manifest['policy'])
             atomic_json(root/'validation.json',dict(sites=results,complete=False,production_promoted=False))
