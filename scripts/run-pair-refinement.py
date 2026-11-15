@@ -18,7 +18,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manifest',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True)
-    parser.add_argument('--stage',choices=('plan','match'),default='plan')
+    parser.add_argument('--stage',choices=('plan','match','sparse-control','sparse-candidate'),default='plan')
+    parser.add_argument('--site',help='Optional manifest site label for a staged checkpoint')
     args=parser.parse_args()
     manifest=json.loads(args.manifest.read_text());root=args.output.resolve();root.mkdir(parents=True,exist_ok=True)
     if shutil.disk_usage(root).free<50*2**30:parser.error('Need50GiB storage reserve')
@@ -29,26 +30,28 @@ def main():
     repo=Path(__file__).resolve().parents[1]
     for site in manifest['sites']:
         label=site['site']
+        if args.site and label!=args.site:continue
         if Path(label).name!=label or label in ('.','..'):raise ValueError('Invalid site label')
         run,geometry=Path(site['run']).resolve(),Path(site['geometry']).resolve()
         out=root/label;out.mkdir(exist_ok=True)
         if out.is_relative_to(run) or run.is_relative_to(out):raise ValueError('Inputs/outputs overlap')
         if os.geteuid()==0:os.chown(out,int(uid),int(gid))
         atomic_json(root/'status.json',dict(status='running',site=label,stage=args.stage))
-        memory='12g' if args.stage=='plan' else '24g'
+        memory='12g' if args.stage=='plan' else '40g' if args.stage.startswith('sparse-') else '24g'
         cmd=['docker','run','--rm','--network','none','--memory',memory,'--memory-swap',memory,'--cpus','8','--user',uid+':'+gid]
         for source,target,ro in ((repo,Path('/experiment'),True),(run,run,True),(geometry,geometry,True),(out,out,False)):
             cmd+=['--mount',f'type=bind,source={source},target={target}'+(',readonly' if ro else '')]
         for name,value in dict(PYTHONPATH='/experiment/src:/code/SuperBuild/install/bin/opensfm:/code:/code/SuperBuild/install/local/lib/python3.12/dist-packages:/code/SuperBuild/install/lib/python3.12/dist-packages',PYTHONDONTWRITEBYTECODE='1',PYTHONHASHSEED='0',OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='8').items():
             cmd+=['-e',name+'='+value]
-        module='pair_refinement' if args.stage=='plan' else 'pair_matching'
+        module='pair_refinement' if args.stage=='plan' else 'pair_sparse' if args.stage.startswith('sparse-') else 'pair_matching'
         cmd+=['--entrypoint','/code/venv/bin/python',IMAGE,'-m','scene_recon.region.'+module,'--run',str(run),'--output',str(out)]
         if args.stage=='plan':cmd+=['--geometry',str(geometry),'--maximum-new-neighbors',str(manifest.get('maximum_new_neighbors',8))]
+        if args.stage.startswith('sparse-'):cmd+=['--arm',args.stage.split('-')[1]]
         try:
             with (out/(args.stage+'.log')).open('a') as log:subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT,check=True)
         except Exception as exc:
             atomic_json(root/'status.json',dict(status='failed',site=label,error=str(exc)));raise
-        report=json.loads((out/('plan.json' if args.stage=='plan' else 'matching.json')).read_text())
+        report=json.loads((out/('plan.json' if args.stage=='plan' else args.stage+'.json' if args.stage.startswith('sparse-') else 'matching.json')).read_text())
         print(label,report.get('counts',dict(retained_new_pairs=report.get('retained_new_pairs'),old_tracks_merged=report.get('old_tracks_merged'))),flush=True)
     atomic_json(root/'status.json',dict(status='complete',stage=args.stage))
 
