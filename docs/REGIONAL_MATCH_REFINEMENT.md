@@ -42,6 +42,8 @@ sudo python3 scripts/run-pair-refinement.py --manifest MANIFEST --output OUTPUT 
 sudo python3 scripts/run-pair-refinement.py --manifest MANIFEST --output OUTPUT --stage match
 sudo python3 scripts/run-pair-refinement.py --manifest MANIFEST --output OUTPUT --stage sparse-control
 sudo python3 scripts/run-pair-refinement.py --manifest MANIFEST --output OUTPUT --stage sparse-candidate
+sudo python3 scripts/run-pair-refinement.py --manifest MANIFEST --output OUTPUT --stage audit
+sudo python3 scripts/run-pair-refinement.py --manifest MANIFEST --output OUTPUT --stage quality-native
 ```
 
 `--site LABEL` permits a staged checkpoint without changing the manifest/policy.
@@ -50,6 +52,22 @@ Completed stages check identity/output hashes before reuse. Plan, matching and
 sparse stages have 12/24/40 GiB memory limits and a 50 GiB free-space reserve.
 Do not run simultaneous stages whose measured/allowed resource use exceeds the
 host budget. Plan/match and sparse logs/receipts remain per dataset and stage.
+
+After matching, `scripts/run-crossflight-suite.py --manifest MANIFEST --output
+OUTPUT` runs the sparse controls/candidates, common SCAN audits, photographic
+comparison, equal-policy SCAN-XY bundle adjustments and final sparse comparisons
+sequentially. It checks source identity before every stage, waits for an existing
+sparse checkpoint lock, records `suite-status.json`, and stops on failure. The
+diagnostic BA budget defaults to 200 iterations for both arms; reaching the cap
+does not qualify as convergence. It never promotes or starts dense production.
+
+Common photographic measurements are joined by immutable image/feature index;
+candidate errors are not independently filtered to make them look smaller.
+Missing reconstructed observations and controls are reported. Map-ray residuals
+retain the established control coordinates/splits and use training-only rigid XY
+seeds for each geometry. A paired geographic-block bootstrap reports uncertainty
+for the primary p90 change. This is still a free-height bearing-line metric,
+not full XY/height or surface/orthophoto validation.
 
 ## Quality decision
 
