@@ -4,6 +4,14 @@ This opt-in experiment tests a geometric change to SCAN bundle adjustment. It is
 not a production recipe change. Preserve the accepted reconstruction and use new
 output directories. The supported regional workflow is unchanged.
 
+Audit qualification: the SCAN BA adapter uses one configured photographic SD
+(7.68 raw pixels here), whereas the native engine uses each observation's stored
+`scale` as its standard deviation. On the frozen Dvira graph the native median
+is 5.48px and p90 13.04px. Both trial arms share the uniform setting, so their
+comparison is matched, but it does not replay the original native photographic
+weighting. Restoring those per-observation weights is a pending pipeline-fidelity
+experiment, not a demonstrated cause or a change to the running dense pair.
+
 The current SCAN model gives each map correspondence its own free-height latent
 point, constrained in XY and observed in one image. That does not directly tie
 that point's map position to an existing landmark observed across several images.
