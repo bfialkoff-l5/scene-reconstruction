@@ -39,6 +39,8 @@ def run(args):
     result = json.loads((args.candidate/'result.json').read_text())
     if result['candidate_sha256'] != sha(candidate):
         raise ValueError('Candidate does not match completed BA receipt')
+    if not result['shared_camera_unchanged']:
+        raise ValueError('Calibration-changing candidate requires fresh rectified images; fixed-camera fast adapter cannot reuse baseline pixels')
     originals = frozen(source)
     if originals['reconstruction.json'] != result['inputs']['baseline_sha256']:
         raise ValueError('Candidate baseline mismatch')
