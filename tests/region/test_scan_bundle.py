@@ -1,5 +1,22 @@
 import numpy as np
+import pytest
 from scene_recon.region.scan_bundle import horizontal_seed, verify_xy_only
+
+
+def test_image_metrics_handle_a_registered_shot_without_retained_observations():
+    from opensfm import types,pygeometry
+    from scene_recon.region.scan_bundle import image_errors
+    rec=types.Reconstruction()
+    camera=pygeometry.Camera.create_perspective(1.,0.,0.)
+    camera.id='cam';camera.width=1920;camera.height=1080
+    rec.add_camera(camera)
+    rec.create_shot('valid','cam');rec.create_shot('empty','cam')
+    rec.create_point('p',np.array([0.,0.,1.]))
+    graph=[('empty',[],np.empty((0,2))),('valid',['p'],np.array([[0.,0.]]))]
+    result=image_errors(rec,graph)
+    assert result['n']==1 and result['mean_px']==0.
+    with pytest.raises(ValueError,match='No retained photographic observations'):
+        image_errors(rec,graph[:1])
 
 
 def test_native_scan_prior_omits_altitude():

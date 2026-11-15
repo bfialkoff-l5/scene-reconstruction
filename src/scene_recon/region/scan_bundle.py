@@ -76,6 +76,7 @@ def freeze_graph(rec, tracks, names, config):
     point_ids = sorted(p for p, n in counts.items() if n >= 2)
     return graph, point_ids, dict(raw_front_finite_observations=len(e),
         retained_observations=sum(len(ids) for _, ids, _ in graph),
+        shots_without_retained_observations=[name for name,ids,_ in graph if not len(ids)],
         landmarks=len(point_ids), native_auto_threshold_normalized=float(threshold),
         native_auto_threshold_raw_px=float(threshold * 1920),
         membership='Baseline projection errors with native AUTO formula; frozen identically for both arms; original rejected-observation membership was not serialized.')
@@ -85,6 +86,8 @@ def image_errors(rec, graph, flights=None):
     errors = []
     by_flight = {}
     for name, ids, uv in graph:
+        if not len(ids):
+            continue
         shot = rec.shots[name]
         xyz = np.array([rec.points[p].coordinates for p in ids])
         projection = shot.camera.project_many(shot.pose.transform_many(xyz))
@@ -92,6 +95,8 @@ def image_errors(rec, graph, flights=None):
         errors.append(values)
         if flights is not None:
             by_flight.setdefault(flights[name],[]).append(values)
+    if not errors:
+        raise ValueError('No retained photographic observations to evaluate')
     result=error_stats(np.concatenate(errors))
     if flights is not None:
         result['by_flight']={name:error_stats(np.concatenate(values)) for name,values in by_flight.items()}
