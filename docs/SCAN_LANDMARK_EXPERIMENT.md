@@ -130,3 +130,21 @@ Run the two arms sequentially in the pinned GPU image with memory/swap capped at
 identity and completed checkpoints. Preserve the old dense product as a third
 comparison; native product coverage failures and ambiguous correspondences remain
 reported even when presenting a common-coverage diagnostic stratum.
+
+## Native photographic uncertainty experiment
+
+`scan_bundle --photo-weighting native-feature` passes the frozen photographic
+track's `Observation.scale` as the projection standard deviation, matching the
+pinned native `ba_helpers.cc` convention. It does not change graph membership,
+SCAN projections, synthetic single-view anchor projections, XY priors, altitude
+handling, gauge, camera parameters or loss function. The default `uniform`
+preserves the historical experimental objective. The supported regional native
+workflow already uses native weights and is unchanged.
+
+The BA receipt records the policy, ordered observation/uncertainty SHA256,
+count and normalized sigma quantiles. Invalid/missing native uncertainty fails
+explicitly. Never infer improvement from a lower objective value across these
+policies: the objective itself changes. Evaluate fixed observations, actual dense
+surfaces, per-flight outcomes and fixed-coordinate image windows. A completed
+unchanged uniform control may be reused with its original source/input receipts;
+verify every other solve setting, input, graph and camera matches before products.

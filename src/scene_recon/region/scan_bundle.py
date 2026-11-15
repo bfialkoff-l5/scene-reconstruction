@@ -8,9 +8,11 @@ original BA graph. SCAN points are never filtered using baseline residuals.
 from __future__ import annotations
 import argparse
 import gzip
+import hashlib
 import json
 import math
 import os
+import struct
 from pathlib import Path
 import time
 
@@ -103,6 +105,35 @@ def image_errors(rec, graph, flights=None):
     return result
 
 
+def photographic_uncertainties(graph, tracks, policy, uniform_sd):
+    """Keep frozen membership/order; native BA uses Observation.scale as sigma.
+
+    This applies only to original photographic tracks. SCAN projections and
+    synthetic anchor projections retain their separately specified uncertainty.
+    """
+    if policy not in ('uniform', 'native-feature'):
+        raise ValueError('Unknown photographic uncertainty policy')
+    arrays = []
+    digest = hashlib.sha256()
+    for name, ids, _ in graph:
+        observations = tracks.get_shot_observations(name) if policy == 'native-feature' else None
+        values = np.array([observations[str(p)].scale if observations is not None else uniform_sd
+                           for p in ids], dtype=float)
+        if not np.isfinite(values).all() or np.any(values <= 0):
+            raise ValueError('Photographic uncertainty must be positive and finite')
+        for p, sigma in zip(ids, values):
+            digest.update(json.dumps([name, str(p)], separators=(',', ':')).encode())
+            digest.update(struct.pack('<d', float(sigma)))
+        arrays.append(values)
+    flat = np.concatenate(arrays)
+    if not len(flat):
+        raise ValueError('No photographic uncertainties')
+    return arrays, dict(policy=policy, observations=len(flat), ordered_sha256=digest.hexdigest(),
+        sd_normalized_quantiles=dict(zip(('minimum', 'p10', 'median', 'p90', 'maximum'),
+                                       np.percentile(flat, [0, 10, 50, 90, 100]).tolist())),
+        scope='Original frozen photographic observations only; SCAN and synthetic anchor uncertainties unchanged')
+
+
 def scan_errors(rec, controls, origin):
     centers, directions = [], []
     forward = []
@@ -156,6 +187,8 @@ def run(args):
                   audit_sha256=sha(audit_dir/'audit.json'), mode=args.mode,
                   max_iterations=args.iterations, source_sha256=sha(Path(__file__)),
                   native_image=os.environ.get('SCAN_NATIVE_IMAGE'))
+    weighting = getattr(args, 'photo_weighting', 'uniform')
+    if weighting != 'uniform': inputs['photo_weighting'] = weighting
     if getattr(args, 'warm_start', False): inputs['warm_start']=True
     if getattr(args, 'landmark_anchors', None):
         inputs['landmark_anchors_sha256']=sha(args.landmark_anchors)
@@ -184,6 +217,8 @@ def run(args):
     controls = json.load(gzip.open(audit_dir/'controls.json.gz', 'rt'))
     tracks = data.load_tracks_manager()
     graph, point_ids, graph_report = freeze_graph(rec, tracks, names, data.config)
+    photo_sd, photo_sd_report = photographic_uncertainties(
+        graph, tracks, weighting, data.config['reprojection_error_sd'])
     del tracks
     flights={r['name']:r['flight'] for r in json.loads((run_path/'rows.json').read_text())}
     before_image = image_errors(rec, graph, flights)
@@ -217,9 +252,9 @@ def run(args):
         ba.add_rig_instance_position_prior(name, seeded_centers[name], np.full(3, 100.), '')
     for point_id in point_ids:
         ba.add_point(point_id, rec.points[point_id].coordinates, False)
-    for name, ids, uv in graph:
-        for point_id, pixel in zip(ids, uv):
-            ba.add_point_projection_observation(name, str(point_id), pixel, data.config['reprojection_error_sd'])
+    for (name, ids, uv), sigmas in zip(graph, photo_sd):
+        for point_id, pixel, sigma in zip(ids, uv, sigmas):
+            ba.add_point_projection_observation(name, str(point_id), pixel, float(sigma))
     training = [r for r in controls if r['split'] == 'train']
     anchors=[]; replaced=set()
     if getattr(args,'landmark_anchors',None):
@@ -265,6 +300,7 @@ def run(args):
         anchor_representation=getattr(args,'anchor_representation','linked') if anchors else None,replaced_latent_controls=len(replaced),
         scan_sigma_xy_m=1., scan_sigma_z_m=10., scan_image_sd_raw_px=4.,
         image_sd_normalized=data.config['reprojection_error_sd'],
+        photographic_uncertainty=photo_sd_report,
         camera_center_gauge_sd_m=100., raw_gps_or_rotation_priors=False,
         loss='SoftLOneLoss', loss_threshold=1., solver='SPARSE_SCHUR',
         threads=8, max_iterations=args.iterations,
@@ -337,6 +373,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--mode', choices=('image-only','scan-xy'), required=True)
     parser.add_argument('--iterations', type=int, default=40)
+    parser.add_argument('--photo-weighting', choices=('uniform', 'native-feature'), default='uniform',
+                        help='Original track uncertainty only; uniform preserves legacy experiments')
     parser.add_argument('--camera-policy', type=Path)
     parser.add_argument('--warm-start',action='store_true')
     parser.add_argument('--landmark-anchors',type=Path)

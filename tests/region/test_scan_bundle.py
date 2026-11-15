@@ -3,6 +3,26 @@ import pytest
 from scene_recon.region.scan_bundle import horizontal_seed, verify_xy_only
 
 
+def test_native_feature_uncertainty_preserves_frozen_membership_and_alignment():
+    from types import SimpleNamespace
+    from scene_recon.region.scan_bundle import photographic_uncertainties
+    observations={'a':SimpleNamespace(scale=.002), 'b':SimpleNamespace(scale=.008),
+                  'excluded':SimpleNamespace(scale=0.)}
+    tracks=SimpleNamespace(get_shot_observations=lambda name:observations)
+    graph=[('shot', ['b', 'a'], np.zeros((2,2)))]
+    values, report=photographic_uncertainties(graph,tracks,'native-feature',.004)
+    np.testing.assert_array_equal(values[0],[.008,.002])
+    uniform, legacy=photographic_uncertainties(graph,tracks,'uniform',.004)
+    np.testing.assert_array_equal(uniform[0],[.004,.004])
+    assert report['observations']==legacy['observations']==2
+    assert report['ordered_sha256']!=legacy['ordered_sha256']
+    assert report==photographic_uncertainties(graph,tracks,'native-feature',.004)[1]
+    for invalid in (0.,-1.,float('nan'),float('inf')):
+        observations['a'].scale=invalid
+        with pytest.raises(ValueError,match='positive and finite'):
+            photographic_uncertainties(graph,tracks,'native-feature',.004)
+
+
 def test_image_metrics_handle_a_registered_shot_without_retained_observations():
     from opensfm import types,pygeometry
     from scene_recon.region.scan_bundle import image_errors
