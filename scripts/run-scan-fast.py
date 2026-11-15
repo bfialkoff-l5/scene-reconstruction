@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 IMAGE='sha256:6540018edf6468ba9f2cedc6ef73876e179123f803d603b1de3dada413ccc121'
 
@@ -31,10 +32,14 @@ def main():
     uid,gid=os.environ.get('SUDO_UID',str(os.getuid())),os.environ.get('SUDO_GID',str(os.getgid()))
     if os.geteuid()==0:os.chown(args.output,int(uid),int(gid))
     repo=Path(__file__).resolve().parents[1]
+    sys.path.insert(0,str(repo/'src'))
+    from scene_recon.region.image_cache import image_cache_aliases
     cmd=['docker','run','--rm','--init','--gpus','all','--network','none','--memory','40g','--memory-swap','40g','--cpus','8','--user',uid+':'+gid]
     for source,target,ro in ((repo,Path('/experiment'),True),(args.baseline,args.baseline,True),
                              (args.run,args.run,True),(args.candidate,args.candidate,True),(args.output,args.output,False)):
         cmd+=['--mount',f'type=bind,source={source},target={target}'+(',readonly' if ro else '')]
+    for source,target in image_cache_aliases(args.baseline):
+        cmd+=['--mount',f'type=bind,source={source},target={target},readonly']
     env=dict(PYTHONPATH='/experiment/src:/code/SuperBuild/install/bin/opensfm:/code:/code/SuperBuild/install/local/lib/python3.12/dist-packages:/code/SuperBuild/install/lib/python3.12/dist-packages',
         SCAN_NATIVE_IMAGE=IMAGE,PYTHONDONTWRITEBYTECODE='1',PYTHONHASHSEED='0',OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='8')
     for key,value in env.items():cmd+=['-e',key+'='+value]

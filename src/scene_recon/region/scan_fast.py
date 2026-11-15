@@ -149,8 +149,16 @@ def boundary_distance(source,raw,transform,target):
     origin=np.array(transform['mesh_to_global_utm_translation'])
     cameras=np.array([get_origin(s)+origin for s in raw['shots'].values() if s.get('gps_dop',999999)<999999])
     distance=containment_buffer(vertices,cameras)
+    points=ogr.Geometry(ogr.wkbMultiPoint)
+    for c in cameras:
+        point=ogr.Geometry(ogr.wkbPoint);point.AddPoint_2D(float(c[0]),float(c[1]));points.AddGeometry(point)
+    hull=points.ConvexHull()
+    for _ in range(8):
+        if hull.Buffer(distance).Contains(geometry):break
+        distance+=max(1.,float(np.ceil(distance*.001)))
+    else:raise ValueError('Could not verify initial-region containment with the native buffer')
     atomic_json(target,dict(source=str(source),source_sha256=sha(source),buffer_m=distance,
-        initial_vertices_global_utm=vertices.tolist(),native_camera_count=len(cameras),
+        initial_vertices_global_utm=vertices.tolist(),native_camera_count=len(cameras),native_buffer_containment_verified=True,
         policy='Derive native camera-hull buffer large enough to contain the initial automatic region, before point filtering and meshing. No hand-selected polygon or geometry correction. Exterior area may grow and requires support review.'))
     return distance
 

@@ -125,8 +125,19 @@ def run(args):
     from .pair_quality import block_bootstrap
     uncertainty=block_bootstrap(np.array([all_errors['control'][i] for i in paired]),
         np.array([all_errors['candidate'][i] for i in paired]),[rows[i]['geographic_cell'] for i in paired])
+    comparisons={}
+    for a,b in spec.get('comparisons',[['control','candidate']]):
+        indices=[i for i in range(len(rows)) if all_errors[a][i] is not None and all_errors[b][i] is not None]
+        comparisons[a+'_vs_'+b]=dict(common_hits=len(indices),
+            xy_error_m={p:stats([all_errors[p][i] for i in indices]) for p in (a,b)},
+            uncertainty=block_bootstrap(np.array([all_errors[a][i] for i in indices]),np.array([all_errors[b][i] for i in indices]),
+                                        [rows[i]['geographic_cell'] for i in indices]),
+            by_flight={f:{p:stats([all_errors[p][i] for i in indices if rows[i]['flight']==f]) for p in (a,b)}
+                       for f in sorted({r['flight'] for r in rows})})
     report=dict(schema='scan-surface-check-v1',controls_sha256=sha(spec['controls']),source_sha256=sha(Path(__file__)),
-        products=results,common_all_product_hits=len(common),
+        pixel_ray_validation_passed=all(v['raw_pixel_roundtrip']['above_point_one_pixel']==0 for v in results.values()),
+        pixel_ray_validation_tolerance_px=.1,
+        products=results,comparisons=comparisons,common_all_product_hits=len(common),
         common_xy_error_m={p['id']:stats([all_errors[p['id']][i] for i in common]) for p in spec['products']},
         control_candidate_common_hits=len(paired),control_candidate_uncertainty=uncertainty,
         control_candidate_common_xy_error_m={p:stats([all_errors[p][i] for i in paired]) for p in ('control','candidate')},
