@@ -148,3 +148,16 @@ policies: the objective itself changes. Evaluate fixed observations, actual dens
 surfaces, per-flight outcomes and fixed-coordinate image windows. A completed
 unchanged uniform control may be reused with its original source/input receipts;
 verify every other solve setting, input, graph and camera matches before products.
+
+`scene_recon.region.surface_track_check` is a read-only diagnostic for the actual
+product surface against the original frozen photographic correspondences. It
+chooses at most 40 SHA256-ranked tracks with at least three observations per
+original fixed window (first six), and at most eight deterministic views per
+track. A sample receipt is frozen from baseline geometry before reading product
+geometry. The measured feature ray in one view intersects the actual surface;
+the hit is projected into the other views and compared to their measured feature
+positions. Ordinary SfM landmark reprojection and the additional surface-induced
+shift are reported separately, in raw pixels. Surface misses, behind-camera
+projections and cross-view first-hit visibility discrepancies remain recorded.
+This diagnoses internal camera/surface consistency without SCAN or raster reads;
+it is not held-out accuracy, a visibility-certified score, or a new fitting term.
