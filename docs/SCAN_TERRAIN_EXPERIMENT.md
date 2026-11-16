@@ -90,3 +90,12 @@ source-patch comparisons on each product's own surface. Inspect the frozen visua
 windows before promotion. Terrain agreement alone is insufficient. This stage
 changes the 2.5D ortho surface; it does not improve the original cloud or full 3D
 mesh by construction.
+
+Native DSM regeneration must run in a writable working directory as well as
+use a writable output directory. GDAL FillNodata creates temporary work files
+relative to the working directory. The pinned native `create_dem` ignores that
+helper's failure return, so an existing output and a zero process exit are not
+sufficient validation. Capture GDAL failures as fatal and preserve the intermediate
+DSM with its receipt. The first standalone Dvira trial hit this failure and was
+rejected; its corrected repeat restored all 550 preserved surface intersections.
+The supported production runners already use writable working directories.
