@@ -5,6 +5,7 @@ writable between sparse, fast and dense stages. No historical solve is an input.
 """
 from __future__ import annotations
 from collections import Counter
+import errno
 import json
 import math
 import os
@@ -50,6 +51,17 @@ def assert_frozen(dataset, expected):
         raise RuntimeError(f'Camera/geometry files changed in {dataset}; refusing continuation')
 
 
+def link_immutable_image(source, target):
+    """Share input pixels across volumes/read-only bind mounts without copying."""
+    source, target = Path(source), Path(target)
+    try:
+        os.link(source, target)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        target.symlink_to(source.resolve())
+
+
 def prepare(run, rows, mission):
     import cv2
     import numpy as np
@@ -73,8 +85,8 @@ def prepare(run, rows, mission):
             if sha256(target) != row['image_sha256']:
                 raise ValueError(f'Changed prepared image: {name}')
         else:
-            # Same-volume immutable selected PNG; ODM reads but never rewrites it.
-            os.link(source, target)
+            # ODM reads immutable inputs; bind mounts may forbid hard links.
+            link_immutable_image(source, target)
         geo.append(name+' '+' '.join(map(str, row['center_utm'])))
         c2w = cv2.Rodrigues(np.asarray(row['rotation_prior']))[0].T
         r = c2w @ np.diag([1., -1., -1.])
