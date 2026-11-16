@@ -12,7 +12,16 @@ def run(args):
  report=json.load(open(args.consensus/'export.json'));cloud=args.consensus/(args.policy+'.ply')
  if report['outputs'][cloud.name]!=sha(cloud):raise ValueError('Consensus output receipt mismatch')
  if not report['rescued_points']:raise ValueError('No geometry rescue supported')
+ provenance=args.consensus/'identity.json'
+ if not provenance.exists():provenance=args.consensus/'provenance.json'
+ binding=json.load(open(provenance));input_hashes=set(binding['inputs'].values())
+ for p in [parent/'opensfm/undistorted/openmvs/scene_dense.ply',parent/'opensfm/undistorted/openmvs/scene_dense_dense_filtered.ply',parent/'odm_meshing/odm_25dmesh.ply']:
+  if sha(p) not in input_hashes:raise ValueError('Consensus does not belong to parent geometry/cloud')
+ actual={p.name:sha(p) for p in (parent/'opensfm/undistorted/openmvs/depthmaps').glob('depth*.dmap')}
+ expected_depths={Path(p).name:value for p,value in binding['depth_payloads'].items()}
+ if not actual or actual!=expected_depths:raise ValueError('Consensus parent depth maps differ')
  identity=dict(policy=args.policy,cloud_sha256=sha(cloud),export_receipt_sha256=sha(args.consensus/'export.json'),
+  consensus_provenance_sha256=sha(provenance),
   consensus_sha256=sha(args.consensus/'consensus.json'),parent_result_sha256=sha(args.parent_dense/'result.json'),
   parent_mesh_sha256=sha(parent/'odm_meshing/odm_25dmesh.ply'),parent_transform_sha256=sha(args.parent_dense/'deliverables/transform.json'),
   geometry=expected,native_image=os.environ['SCAN_NATIVE_IMAGE'],source_sha256=sha(Path(__file__)))

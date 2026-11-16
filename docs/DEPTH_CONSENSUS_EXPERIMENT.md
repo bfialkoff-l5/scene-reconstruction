@@ -43,10 +43,16 @@ verifies and reuses it; changed inputs/source or modified outputs fail. Earlier
 unreceipted research output must use a new directory. `--stage` allows verified
 prepare/consensus/export checkpoints. A ten-million-point rescue cap fails
 explicitly rather than silently changing density.
+With fewer than three flights or no supported alternatives, it exports the
+unchanged native fallback. A caller skips the derived-product experiment when
+the rescue count is zero; the supported one-flight workflow remains available.
 
 `python -m scene_recon.region.dense_cloud_derivative` consumes one verified
 output policy and clones a frozen solved camera checkpoint. Its required paths
 are explicit in `--help`. Parent dense and checkpoint geometry hashes must agree.
+The policy's provenance must also match the parent's raw cloud, retained cloud,
+mesh and every depth-map payload; a self-consistent cloud receipt from another
+scene is rejected before staging any reconstruction.
 The native statistical filter, boundary, meshing, nadir texture and ortho recipe
 remain unchanged. Adaptive native mesh spacing can change with cloud density
 and is recorded in the native log. Clouds and geometry remain separate from
