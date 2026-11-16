@@ -22,6 +22,8 @@ def render(cfg,root):
         from .surface_camera_check import check
         native_cfg=load(root/'spec.json');check(root,parent/'opensfm/undistorted/reconstruction.json',native_cfg['native_working_folder'])
     expected=frozen(source);assert_frozen(parent,expected);target=root/'render/odm_input';clone_dataset(source,target,expected)
+    cached=target/'opensfm/undistorted/openmvs/scene_dense_dense_filtered.ply';cached.parent.mkdir(exist_ok=True,parents=True)
+    if not cached.exists():cached.symlink_to((parent/'opensfm/undistorted/openmvs/scene_dense_dense_filtered.ply').resolve())
     folder=target/'odm_meshing';folder.mkdir(exist_ok=True)
     for name in ['odm_mesh.ply','odm_25dmesh.ply']:
         p=folder/name
@@ -36,7 +38,10 @@ def render(cfg,root):
     mission=load(cfg['mission'])['mission'];mission['execution'].update(threads=8,dense_threads=8,memory_gib=40,min_free_gb=50)
     args=command(target,mission,'dense-products');args[args.index('--rerun-from')+1]='mvs_texturing';args+=['--end-with','odm_orthophoto']
     os.environ.update(SCENE_RECON_GPS_DOP='0.5',SCENE_RECON_ROTATION_PRIORS=str(target/'rotation_priors.json'))
-    execute(args,root,'render');assert_frozen(source,expected);assert_frozen(parent,expected);assert_frozen(target,expected)
+    execute(args,root,'render')
+    text=(root/'render.log').read_text()
+    if any(('running ' in line.lower()) and any(tool in line for tool in ['DensifyPointCloud','PoissonRecon','dem2mesh']) for line in text.splitlines()):raise ValueError('Rendering unexpectedly reran depth or meshing')
+    assert_frozen(source,expected);assert_frozen(parent,expected);assert_frozen(target,expected)
     if identity(mesh['path'])!=mesh:raise ValueError('Texturing modified refined geometry')
     deliver=root/'deliverables';deliver.mkdir(exist_ok=True)
     for src,name in [(target/'odm_orthophoto/odm_orthophoto.tif','ortho.tif'),(target/'odm_georeferencing/odm_georeferenced_model.laz','input-filtered-cloud.laz'),(Path(mesh['path']),'refined-mesh.ply')]:
