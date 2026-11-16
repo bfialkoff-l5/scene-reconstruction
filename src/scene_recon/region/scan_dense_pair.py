@@ -20,8 +20,12 @@ def verify_pair(arm,other):
         if r['settings']['scan_altitude_prior']:raise ValueError('No verified SCAN height datum')
         results.append(r);cameras.append(json.load(open(p/'reconstruction.json'))[0]['cameras'])
     a,b=results
-    for key in ('baseline_sha256','controls_sha256','audit_sha256','landmark_anchors_sha256','native_image'):
+    for key in ('baseline_sha256','controls_sha256','audit_sha256','native_image'):
         if not a['inputs'].get(key) or a['inputs'][key]!=b['inputs'].get(key):raise ValueError('Pair identity differs: '+key)
+    # Landmark joins are optional. If supplied, both arms must use the exact
+    # same join asset and representation; unanchored matched arms remain valid.
+    for key in ('landmark_anchors_sha256','anchor_representation'):
+        if a['inputs'].get(key)!=b['inputs'].get(key):raise ValueError('Pair identity differs: '+key)
     if a['graph']!=b['graph'] or cameras[0]!=cameras[1]:raise ValueError('Pair graph or camera differs')
     return a
 

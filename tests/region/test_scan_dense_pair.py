@@ -31,3 +31,12 @@ def test_pair_gate_rejects_iteration_limit_and_mutated_geometry(tmp_path):
     with pytest.raises(ValueError,match='convergence'):verify_pair(a,b)
     (b/'ceres-report.txt').write_text('Termination: CONVERGENCE');(b/'reconstruction.json').write_text('[]')
     with pytest.raises(ValueError,match='Geometry receipt'):verify_pair(a,b)
+
+
+def test_unanchored_pair_is_valid_but_one_sided_anchor_is_rejected(tmp_path):
+    a,b=pair(tmp_path)
+    for p in (a,b):
+        r=json.loads((p/'result.json').read_text());r['inputs'].pop('landmark_anchors_sha256');(p/'result.json').write_text(json.dumps(r))
+    assert verify_pair(a,b)['shared_camera_unchanged']
+    r=json.loads((b/'result.json').read_text());r['inputs']['landmark_anchors_sha256']='unmatched';(b/'result.json').write_text(json.dumps(r))
+    with pytest.raises(ValueError,match='landmark_anchors'):verify_pair(a,b)

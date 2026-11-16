@@ -1,0 +1,60 @@
+# Experimental dense-cloud recovery and surface selection
+
+These optional adapters do not change the supported region workflow. Current
+experiment receipts and comparisons are in `scan-improvements-20261116` beside
+this worktree. No new policy is promoted automatically.
+
+`python -m scene_recon.region.depth_consensus` accepts `--raw`, `--native`,
+`--mesh`, `--depths`, and `--output`. All input paths are explicit. `--native`
+must be the native visibility-filtered cloud **before** the ODM statistical
+filter, so downstream processing applies that filter once in all arms.
+
+The initial prototype uses 2m XY / 0.5m Z support voxels, at least five original
+raw points, missing native support within 1m, and at least 1m separation from
+the existing mesh. Existing mesh heights use barycentric interpolation on its
+actual triangles; unresolved queries stay missing. A centroid-tree search can
+miss long triangles; it does not fill holes with an invented triangulation.
+
+Each candidate and existing-surface hypothesis is projected into the saved
+native camera-Z depth maps, using their actual K/R/C and depth dimensions.
+Only paired positive, finite, smooth four-neighbor samples vote. Three distinct
+flights must endorse the candidate, each with at least three maps, majority
+agreement within 2% relative camera Z, and a one-degree agreeing-direction
+witness. Three flights are required because PLY lacks exact source camera IDs.
+Flights receive equal weight. The candidate needs a 0.20 agreement advantage
+over the existing surface, and no eligible flight can have majority free-space
+contradictions. Shared calibration and estimation neighbors can correlate these
+votes; flight separation does not make them independent surveyed evidence.
+
+Multiple candidate layers are resolved by consensus margin; near ties remain
+unchanged. At least three adjacent cells must corroborate spatial support with
+height agreement within 2m. This is a single full-site rule: no window IDs,
+semantic classifications, SCAN holdouts, or hand-picked point IDs enter it.
+
+Two explicit output policies are compared:
+
+- `rescue.ply` preserves all native survivors and adds endorsed raw support.
+- `layer-selection.ply` additionally removes competing native points more than
+  1m from the endorsed layer, only within those supported cells.
+
+The CLI fingerprints inputs, every depth payload, rules, engine and source.
+Stage receipts verify cached outputs. Repeating identical completed work
+verifies and reuses it; changed inputs/source or modified outputs fail. Earlier
+unreceipted research output must use a new directory. `--stage` allows verified
+prepare/consensus/export checkpoints. A ten-million-point rescue cap fails
+explicitly rather than silently changing density.
+
+`python -m scene_recon.region.dense_cloud_derivative` consumes one verified
+output policy and clones a frozen solved camera checkpoint. Its required paths
+are explicit in `--help`. Parent dense and checkpoint geometry hashes must agree.
+The native statistical filter, boundary, meshing, nadir texture and ortho recipe
+remain unchanged. Adaptive native mesh spacing can change with cloud density
+and is recorded in the native log. Clouds and geometry remain separate from
+accepted products. The initial surface screen runs without unrelated full 3D
+texturing; promising/mixed surfaces can be rendered for visual evaluation.
+
+Evaluate actual surfaces and orthos, not just recovered-point counts: held-out
+XY intersections, lost/gained coverage, per-flight and fixed-window regressions,
+paired photographic projections and visible seams. Reused development holdouts
+do not establish generalization. Eitan/Bislah validation and visible improvement
+remain required before any production promotion.
