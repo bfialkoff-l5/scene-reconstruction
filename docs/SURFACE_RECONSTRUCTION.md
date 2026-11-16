@@ -33,6 +33,12 @@ previous filtered cloud is reused only for coordinate/boundary metadata and is
 delivered as `input-filtered-cloud.laz`, explicitly not a refined output cloud.
 No meshing or depth stage is silently rerun by this product path.
 
+The shared input surface does not guarantee identical delivered face sets.
+Native full-3D and nadir-mode texturing can retain different visible subsets;
+record their OBJ face counts alongside the untextured source mesh. Surface-ray
+checks measure that source geometry. They do not establish textured coverage,
+which must also be inspected in the actual ortho and flight-camera renders.
+
 Evaluation compares the actual full 3D surfaces before graph-cut, after graph-cut
 and after photographic refinement, plus the accepted terrain-prior control.
 Reused development SCAN ray checks, frozen source-photo patches and the original
