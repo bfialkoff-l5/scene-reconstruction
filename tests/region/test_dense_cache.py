@@ -1,5 +1,7 @@
 import json,struct
 import pytest
+from pathlib import Path
+from scene_recon.region import dense_cache
 from scene_recon.region.dense_cache import pack,restore,sha
 
 def fixture(tmp_path):
@@ -27,3 +29,15 @@ def test_unfinished_run_is_not_pruned(tmp_path):
  p,payload=fixture(tmp_path);(tmp_path/'result.json').write_text('{}')
  with pytest.raises(ValueError,match='completed matched'):pack(tmp_path)
  assert p.read_bytes()==payload
+
+def test_verified_cache_and_receipt_are_synced_before_working_copy_removal(tmp_path,monkeypatch):
+ p,payload=fixture(tmp_path);syncs=[];original=Path.unlink
+ def fsync(fd):syncs.append(fd)
+ def unlink(path,*args,**kwargs):
+  if path==p:
+   assert len(syncs)>=4
+   assert (tmp_path/'cache/depth-cache.json').exists()
+   assert (tmp_path/'cache/depthmaps/depth0000.dmap.gz').exists()
+  return original(path,*args,**kwargs)
+ monkeypatch.setattr(dense_cache.os,'fsync',fsync);monkeypatch.setattr(Path,'unlink',unlink)
+ pack(tmp_path)

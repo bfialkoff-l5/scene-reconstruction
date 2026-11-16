@@ -80,3 +80,17 @@ original bytes and checks every checksum without overwriting changed files.
 Restore before a later diagnostic that reads individual depth maps. Completed
 product reuse and ordinary ortho/mesh/point-cloud review do not require expansion.
 The cache receipt also records actual native far-depth bounds before packing.
+
+## Pinned texture-engine interpretation
+
+The engine pins OpenDroneMap/mvs-texturing commit
+`c5a4d0c9a434553533c6e39d426e349fcfa5f48d`. In
+`libs/tex/calculate_data_costs.cpp`, nadir mode replaces the GMI/area quality
+with an angular score and gives geometrically occluded candidates a much lower
+fallback score. It also changes culling. Therefore switching GMI to area while
+retaining nadir mode is only an eligibility/masking test, not an isolated test
+of those quality rankings. Removing nadir mode changes several behaviors and
+can leave many faces unseen. The corrected stock comparison retains nadir mode
+and toggles only `--skip_geometric_visibility_test`; it tests the visibility
+penalty, with the same angular ranking and input geometry. It must still pass
+coverage and appearance checks; disabling visibility is not presumed better.
