@@ -64,3 +64,19 @@ XY intersections, lost/gained coverage, per-flight and fixed-window regressions,
 paired photographic projections and visible seams. Reused development holdouts
 do not establish generalization. Eitan/Bislah validation and visible improvement
 remain required before any production promotion.
+
+## Lossless working-cache storage
+
+Four matched cross-site dense runs can exhaust the reserved working space if
+all native depth caches remain expanded. After a completed matched derivative,
+`python -m scene_recon.region.dense_cache pack --run PATH` stores each new depth
+map as a verified lossless gzip copy on the same EBS volume. Its receipt and
+compressed SHA256 are committed before removing the recoverable working copy.
+Portable products, camera geometry, point clouds and MVS archives are retained.
+Accepted checkpoints are not passed to this experiment's cache handler.
+
+`python -m scene_recon.region.dense_cache restore --run PATH` restores exact
+original bytes and checks every checksum without overwriting changed files.
+Restore before a later diagnostic that reads individual depth maps. Completed
+product reuse and ordinary ortho/mesh/point-cloud review do not require expansion.
+The cache receipt also records actual native far-depth bounds before packing.
