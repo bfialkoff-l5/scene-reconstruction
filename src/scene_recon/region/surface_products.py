@@ -12,7 +12,10 @@ def execute(args,root,name):
     with (root/(name+'.log')).open('a') as stream:subprocess.run(args,cwd=root,stdout=stream,stderr=subprocess.STDOUT,check=True)
 
 def render(cfg,root):
-    receipt=root/'render-complete.json';mesh=load(root/'refine-complete.json')['mesh']
+    receipt=root/'render-complete.json';original=load(root/'refine-complete.json')['mesh']
+    if identity(original['path'])!=original:raise ValueError('Original refined surface changed')
+    from .surface_aoi import run as bound
+    bound(cfg,root,'graphcut');mesh=bound(cfg,root,'refined')['mesh']
     if identity(mesh['path'])!=mesh:raise ValueError('Refined surface changed')
     if receipt.exists():
         if load(receipt)['mesh']!=mesh:raise ValueError('Rendered surface differs')
@@ -64,7 +67,7 @@ def evaluate(cfg,root):
     from .surface_check import run as check
     from .photo_surface_pair import run as photo
     latest=Path(cfg['source_dense']);accepted=Path(cfg['accepted_dense']);geometry=str(latest/'opensfm/reconstruction.json');transform=cfg['transform'];products=[]
-    for label,mesh,rec,tf in [('control',latest/'odm_meshing/odm_mesh.ply',geometry,transform),('graphcut',root/'graphcut.ply',geometry,transform),('candidate',root/'refined.ply',geometry,transform),('accepted',accepted/'odm_meshing/odm_mesh.ply',str(accepted/'opensfm/reconstruction.json'),cfg['accepted_transform'])]:
+    for label,mesh,rec,tf in [('control',latest/'odm_meshing/odm_mesh.ply',geometry,transform),('graphcut',root/'graphcut-aoi.ply',geometry,transform),('candidate',root/'refined-aoi.ply',geometry,transform),('accepted',accepted/'odm_meshing/odm_mesh.ply',str(accepted/'opensfm/reconstruction.json'),cfg['accepted_transform'])]:
         folder=Path(rec).parent;products.append(dict(id=label,mesh=str(mesh),geometry=rec,transform=tf,rectified=str(folder/'undistorted/reconstruction.json'),images=str(folder/'undistorted/images')))
     manifest=dict(controls=cfg['controls'],products=products,comparisons=[['control','graphcut'],['control','candidate'],['graphcut','candidate'],['accepted','candidate']]);atomic_json(root/'surface-inputs.json',manifest)
     if not (root/'surface-check.json').exists():check(argparse.Namespace(manifest=root/'surface-inputs.json',output=root/'surface-check.json'))
