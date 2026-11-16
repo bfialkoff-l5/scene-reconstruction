@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reconstruction review</title>
+  <link rel="stylesheet" href="review.css">
+  <script src="review.js" defer></script>
+</head>
+<body>
+  <header>
+    <strong>Reconstruction review</strong>
+    <nav class="site-nav" aria-label="Site navigation">
+      <button id="previous-site" title="Previous site (←)" aria-label="Previous site">←</button>
+      <select id="site" aria-label="Site"></select>
+      <button id="next-site" title="Next site (→)" aria-label="Next site">→</button>
+    </nav>
+    <select id="variant" aria-label="Reconstruction">
+      <option value="scan">SCAN</option>
+      <option value="baseline">Baseline</option>
+    </select>
+    <nav id="views" aria-label="View">
+      <button data-view="ortho" aria-pressed="true">Ortho</button>
+      <button data-view="pointcloud" aria-pressed="false">Point cloud</button>
+      <button data-view="mesh" aria-pressed="false">Mesh</button>
+    </nav>
+    <label id="reference-option"><input id="reference" type="checkbox" checked> Reference ortho</label>
+    <a id="native" target="_blank" rel="noopener">Open in WebODM ↗</a>
+  </header>
+  <main>
+    <label id="ortho-opacity-control" hidden>Reconstruction opacity <input id="ortho-opacity" aria-label="Reconstruction opacity" type="range" min="0" max="100" step="1" value="100"><output id="ortho-opacity-value">100%</output></label>
+    <div id="loading" role="status"><span class="spinner"></span><span id="message">Opening review…</span><button id="retry" hidden>Retry</button></div>
+  </main>
+  <footer><span id="position"></span><span>← → sites &nbsp; · &nbsp; ↓ next view &nbsp; · &nbsp; ↑ previous view</span><span id="status" aria-live="polite"></span></footer>
+</body>
+</html>

@@ -24,19 +24,26 @@ def read_photo(path,width,height):
     return np.stack([np.frombuffer(ds.GetRasterBand(i).ReadRaster(0,0,ds.RasterXSize,ds.RasterYSize,buf_xsize=width,buf_ysize=height),dtype=np.uint8).reshape(height,width) for i in range(1,4)],axis=-1)
 
 def run(cfg,root):
-    plan=json.loads((root/'frame-plan.json').read_text());names=plan['shots'];out=root/'frame-review';out.mkdir(exist_ok=True);w,h=512,288;latest=Path(cfg['source_dense']);accepted=Path(cfg['accepted_dense']);products=[('previous','Previous expanded mesh',latest),('accepted','Accepted terrain-prior mesh',accepted),('candidate','Graph-cut + photo refinement',root/'render/odm_input')];products=[(key,label,Path(folder)) for key,label,folder in cfg.get('frame_products',products)];(root/'frame-render-cache').mkdir(exist_ok=True);pictures={};metadata={}
+    heldout=json.loads(Path(cfg['heldout_poses']).read_text()) if cfg.get('heldout_poses') else None
+    poses={r['name']:r for r in heldout['frames'] if r['valid']} if heldout else {}
+    plan=dict(shots=list(poses),heldout_pose_source=cfg['heldout_poses'],attempts=heldout['frames'],method=heldout['method']) if heldout else json.loads((root/'frame-plan.json').read_text())
+    names=plan['shots'];out=root/cfg.get('frame_output','frame-review');out.mkdir(exist_ok=True);w,h=512,288;latest=Path(cfg['source_dense']);accepted=Path(cfg['accepted_dense']);products=[('previous','Previous expanded mesh',latest),('accepted','Accepted terrain-prior mesh',accepted),('candidate','Graph-cut + photo refinement',root/'render/odm_input')];products=[(key,label,Path(folder)) for key,label,folder in cfg.get('frame_products',products)];(root/'frame-render-cache').mkdir(exist_ok=True);pictures={};metadata={}
     for name in names:
-        rgb=read_photo(latest/'opensfm/undistorted/images'/(name+'.tif'),w,h);pictures[(name,'source')]=rgb;Image.fromarray(rgb).save(out/(name+'-source.png'))
+        rgb=read_photo(Path(poses[name]['image']) if heldout else latest/'opensfm/undistorted/images'/(name+'.tif'),w,h);pictures[(name,'source')]=rgb;Image.fromarray(rgb).save(out/(name+'-source.png'))
     for key,label,folder in products:
         rec=json.loads((folder/'opensfm/undistorted/reconstruction.json').read_text())[0];renderer=Renderer(folder/'odm_texturing/odm_textured_model_geo.obj',root/'frame-render-cache'/key);metadata[key]=renderer.info
         for name in names:
-            shot=rec['shots'][name+'.tif'];cam=rec['cameras'][shot['camera']]
+            shot=rec['shots'].get(name+'.tif');cam=rec['cameras'][shot['camera']] if shot else next(iter(rec['cameras'].values()))
             if cam['projection_type']!='perspective':raise ValueError('Native rectified perspective camera required')
-            rotation=cv2.Rodrigues(np.array(shot['rotation']))[0];center=-rotation.T@np.array(shot['translation']);f=cam['focal']*w
+            if heldout:
+                if abs(cam['focal']-poses[name]['focal'])>1e-8:raise ValueError('Heldout camera differs from surface camera')
+                rotation=np.array(poses[name]['R']);center=np.array(poses[name]['C'])
+            else:rotation=cv2.Rodrigues(np.array(shot['rotation']))[0];center=-rotation.T@np.array(shot['translation'])
+            f=cam['focal']*w
             # Existing renderer uses physical OpenGL pixel-center coordinates;
             # +0.5 converts native integer pixel centers to viewport coordinates.
             K=np.array([[f,0,w/2],[0,f,h/2],[0,0,1.]])
-            bgr,mask=renderer.render(rotation,center,K,w,h);rgb=bgr[:,:,::-1];pictures[(name,key)]=rgb;Image.fromarray(rgb).save(out/(name+'-'+key+'.png'));metadata.setdefault('coverage',{}).setdefault(name,{})[key]=float(mask.mean())
+            bgr,mask=renderer.render(rotation,center,K,w,h);rgb=bgr[:,:,::-1];pictures[(name,key)]=rgb;Image.fromarray(rgb).save(out/(name+'-'+key+'.png'));Image.fromarray((mask*255).astype(np.uint8)).save(out/(name+'-'+key+'-mask.png'));metadata.setdefault('coverage',{}).setdefault(name,{})[key]=float(mask.mean())
         for texture,vao,vbo in renderer.draws:texture.release();vao.release();vbo.release()
         if renderer.fbo:renderer.fbo.release()
         renderer.program.release();renderer.ctx.release();del renderer;gc.collect()
@@ -45,9 +52,10 @@ def run(cfg,root):
         contact=Image.new('RGB',(w*len(columns),h+60),'#142030');draw=ImageDraw.Draw(contact)
         for col,(key,label) in enumerate(columns):draw.text((col*w+8,8),label,fill='white');contact.paste(Image.fromarray(pictures[(name,key)]),(col*w,30))
         draw.text((8,h+38),name,fill='white');filename=f'contact-{index}.png';contact.save(out/filename);contacts.append(filename)
-    atomic_json(out/'manifest.json',dict(plan=plan,products=metadata,contacts=contacts,method='Same source-frame identity; each surface rendered at its own fitted native camera. No telemetry pose substitution, fitted image alignment or warp. Previous/candidate cameras identical; accepted pose differences remain part of contextual comparison. Full-resolution baked textures; bounded512x288 output. Black areas mark absent mesh. Reused training imagery, not independent survey accuracy.'))
+    atomic_json(out/'manifest.json',dict(plan=plan,products=metadata,contacts=contacts,method=plan['method'] if heldout else 'Same source-frame identity; each surface rendered at its own fitted native camera. No telemetry pose substitution, fitted image alignment or warp. Previous/candidate cameras identical; accepted pose differences remain part of contextual comparison. Full-resolution baked textures; bounded512x288 output. Black areas mark absent mesh. Reused training imagery, not independent survey accuracy.'))
     page='<meta charset="utf-8"><title>Dvira source versus reconstructed frames</title><style>body{background:#142030;color:white;font:16px system-ui;margin:20px}img{max-width:100%;display:block;margin-bottom:25px}a{color:#b8e0ff}</style><h1>Source photographs and actual reconstructed views</h1><p>Five camera frames selected before final results by maximum frozen-sample support within each flight, with stable hash tie-breaks.512×288pixels per panel. Previous and candidate share the same fitted cameras. Accepted is contextual, using its own solved pose. Full-resolution baked textures; no alignment or image warp.</p>'
     page+=''.join('<img src="'+name+'">' for name in contacts)+'<p><a href="manifest.json">Source identities and render metadata</a></p>'
+    if heldout:page=page.replace('Five camera frames selected before final results by maximum frozen-sample support within each flight, with stable hash tie-breaks.','Previously unused video frames localized against frozen SfM tracks; no camera/surface optimization. Failed pose attempts are retained in the manifest.').replace('Accepted is contextual, using its own solved pose.','Every surface uses the same independently localized frame pose and shared calibration.')
     (out/'index.html').write_text(page)
 
 def main():

@@ -5,10 +5,10 @@ import numpy as np
 from .surface_reconstruction import identity,ENGINE
 from .schema import atomic_json
 
-def check(root,rectified,working_folder):
+def check(root,rectified,working_folder,stages=None):
     from opensfm import io
     rec=io.reconstructions_from_json(json.loads(Path(rectified).read_text()))[0];summary={}
-    for stage in ['graphcut-aoi','refined-aoi']:
+    for stage in stages or ['graphcut-aoi','refined-aoi']:
         mesh=root/(stage+'.ply');dest=root/(stage+'-camera-check.ply');mlp=dest.with_suffix('.mlp')
         args=[str(ENGINE/'ReconstructMesh'),str(root/(stage+'.mvs')),'--mesh-export','1','--archive-type','3','--cuda-device','-2','--output-file',str(dest),'--verbosity','3','--working-folder',working_folder,'--max-threads','2']
         atomic_json(root/(stage+'-camera-command.json'),args)

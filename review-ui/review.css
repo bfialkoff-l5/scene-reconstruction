@@ -1,0 +1,16 @@
+:root{color-scheme:dark;font:14px system-ui,sans-serif;background:#111821;color:#e5edf5}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;height:100dvh;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid #334150;background:#19232e;flex-wrap:wrap}
+strong{font-size:15px;margin-right:8px}button,select,a{font:inherit}button,select{border:1px solid #425469;border-radius:6px;padding:8px 11px;background:#223140;color:#edf4fa;cursor:pointer}
+button:hover,select:hover{background:#30475a}button:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid #7cc5ff;outline-offset:3px}button:disabled{opacity:.4;cursor:default}
+nav{display:flex;gap:4px;align-items:center}#site{min-width:112px}#views button[aria-pressed=true]{background:#b9deff;color:#102238;border-color:#b9deff}
+#reference-option{display:flex;align-items:center;gap:6px;color:#c5d5e4;font-size:13px;white-space:nowrap}input{accent-color:#8bc8ff}
+header a{margin-left:auto;font-size:12px;color:#b7d8f5;text-decoration:none;white-space:nowrap}
+main{position:relative;flex:1;min-height:0}iframe{position:absolute;inset:0;border:0;width:100%;height:100%;background:#17212b;display:block}iframe.viewer-inactive{visibility:hidden;pointer-events:none}
+#loading{position:absolute;inset:0;display:flex;justify-content:center;align-items:center;gap:12px;background:#14202bed;z-index:5;flex-wrap:wrap;padding:24px}
+#loading[hidden]{display:none}#loading.error .spinner{display:none}.spinner{width:20px;height:20px;border:2px solid #455d72;border-top-color:#a7d8ff;border-radius:50%;animation:spin .8s linear infinite}
+#ortho-opacity-control{position:absolute;z-index:4;bottom:16px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;background:#19232eef;border:1px solid #425469;border-radius:7px;padding:9px 12px;font-size:12px;white-space:nowrap}#ortho-opacity{width:160px}#ortho-opacity-value{min-width:34px;text-align:right}
+footer{display:flex;justify-content:space-between;gap:12px;padding:7px 16px;color:#9eb1c4;font-size:12px;border-top:1px solid #334150;min-height:30px}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(max-width:800px){header{gap:8px;padding:9px}strong{display:none}header a{margin-left:0}footer{font-size:10px;padding:6px 8px}#position{display:none}}
+@media(prefers-reduced-motion:reduce){.spinner{animation:none}}
