@@ -27,7 +27,7 @@ def run(folder,output,control,candidate):
     def summarize(values):
         gains=[r['gain'] for r in values if 'gain' in r]
         return dict(common_patches=len(gains),median_gain=float(np.median(gains)) if gains else None,mean_gain=float(np.mean(gains)) if gains else None,improve_over_point02=sum(v>.02 for v in gains),worsen_over_point02=sum(v<-.02 for v in gains))
-    result=dict(control=control,candidate=candidate,source_eligible_patches=attempts,covered_patches=counts,paired=summarize(rows),by_frame={name:summarize([r for r in rows if r['shot']==name]) for name in manifest['plan']['shots']},rows=rows,method='Fixed32x32pixel grid at512x288; only source texture/black-border eligibility, all missing rendered coverage counted. Correlation uses common visible pixels; constant rendered patches score0. No fitted image alignment or candidate-dependent source-patch reselection.',limitations=manifest['method'])
+    result=dict(control=control,candidate=candidate,source_eligible_patches=attempts,covered_patches=counts,paired=summarize(rows),by_frame={name:summarize([r for r in rows if r['shot']==name]) for name in manifest['plan']['shots']},rows=rows,method='Fixed32x32pixel grid on the saved bounded render (overview or native-detail crop as recorded in its manifest); only source texture/black-border eligibility, all missing rendered coverage counted. Correlation uses common visible pixels; constant rendered patches score0. No fitted image alignment or candidate-dependent source-patch reselection.',limitations=manifest['method'])
     atomic_json(output,result);return result
 
 def main():

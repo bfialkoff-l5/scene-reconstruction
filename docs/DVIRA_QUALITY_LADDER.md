@@ -128,3 +128,20 @@ not an established explanation for the visible defects. The new texture arm
 bundles that guard with resolution/sharpness weighting; attribute gains only
 after actual delivered-render evaluation. Original costs and geometry remain
 unchanged.
+
+## Native-resolution detail check
+
+An overview comparison can hide small-detail changes. Set
+`native_detail_crop: true` with the frozen `heldout_poses` manifest and
+`frame_output: "detail-review"` to render a fixed 512 x 512 bottom-center crop
+at native source-pixel resolution. Every frame uses the same crop rule, fixed
+before candidate scoring. Rectification uses the shared solved camera; the
+saved raw-frame checksum must match. The virtual camera shifts its principal
+point for the crop while preserving its native focal length and pose.
+
+The six-million-face detail check was mixed: 2,370 common patches, median gain
+-0.00085, mean +0.01118, 855 improvements versus 834 degradations over 0.02.
+Coverage was 2,376 versus 2,372 patches out of 2,560 source-eligible patches.
+This supports neither a consistent detail gain nor replacing the smaller
+control. These neighboring video frames are correlated; patch counts are not
+independent survey samples. Keep per-frame results and actual images visible.
