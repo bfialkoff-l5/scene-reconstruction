@@ -41,3 +41,28 @@ SCAN matches are not independent surveyed truth. Count every missing ray/patch,
 inspect common and recovered coverage, and report local regressions. Product
 acceptance requires actual visible improvement; no automatic promotion follows
 from point count, lower reprojection error, or surface smoothness alone.
+
+For the pre-carving scene, distant observations may extend far outside the
+existing project. `surface_aoi` derives the entire project's XY envelope from
+its input filtered cloud and adds40m context. It applies no Z bound/correction
+and does not select individual review regions. Finished graph-cut and refined
+meshes are cropped consistently before texturing and ortho rendering. The
+original global meshes are preserved. This keeps far-field geometry from
+creating multi-gigapixel orthos. The crop is after photographic refinement in
+the current run; its global refinement is allowed to finish uninterrupted.
+
+`surface_camera_check` independently exports both native surface scenes and
+compares all calibrated camera centers/rotations with frozen rectified SfM.
+The pinned MLP exporter prints poses to6significant digits; calibration/viewport
+fields in this exporter are malformed and must not be treated as valid camera
+measurements. Only extrinsics are checked through MLP. Intrinsic input files
+remain frozen and native refinement changes mesh vertices, not camera models.
+
+Optional `surface_frame_review` uses the existing certified EGL renderer at
+512x288 output. Frame identities are frozen before final results: within each
+flight, choose the frame with the greatest frozen-photo-sample support and a
+stable SHA256 tie-break. Source rectified photographs are compared with the
+previous expanded, accepted and candidate textured meshes. Each product uses
+its own fitted camera; previous/candidate cameras are identical. No telemetry
+pose substitution, image alignment or warp is applied. All source photographs
+were used in fitting, so these are diagnostic views, not independent accuracy.
