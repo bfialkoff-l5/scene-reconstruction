@@ -1,8 +1,9 @@
 """Reweight native eligible face/view costs by resolution and image sharpness.
 
 Consumes the pinned texrecon SPT0.2 interface (uint32 face,uint16 view,float32
-cost). Keeps every native entry and its visibility/angular preference. It does
-not add observations, move pixels or vertices, or classify terrain by hand.
+cost). Keeps physically valid native observations and their angular preference.
+Rejects behind-camera observations admitted by native nadir vertical-face
+culling. Does not add observations, move vertices, or classify terrain by hand.
 """
 import argparse,json,time
 from pathlib import Path
@@ -52,28 +53,32 @@ def run(cfg,root):
         maps.append(cv2.resize(sharp,(160,90),interpolation=cv2.INTER_AREA));rotations.append(R);origins.append(C);focals.append(focal);images[str(path)]=identity(path)
     maps=np.asarray(maps);rotations=np.asarray(rotations);origins=np.asarray(origins);focals=np.asarray(focals)
     if len({(c['width'],c['height']) for c in rect['cameras'].values()})!=1:raise ValueError('Mixed image modes need explicit projection support')
-    cache=Path(cfg.get('scratch',root));cache.mkdir(parents=True,exist_ok=True);metrics=np.memmap(cache/'pair-quality.f32',mode='w+',dtype='<f4',shape=(nnz,2));best_res=np.zeros(nf,np.float32);best_sharp=np.zeros(nf,np.float32);started=time.time()
+    cache=Path(cfg.get('scratch',root));cache.mkdir(parents=True,exist_ok=True);metrics=np.memmap(cache/'pair-quality.f32',mode='w+',dtype='<f4',shape=(nnz,2));validity=np.memmap(cache/'pair-valid.u1',mode='w+',dtype='u1',shape=(nnz,));best_res=np.zeros(nf,np.float32);best_sharp=np.zeros(nf,np.float32);started=time.time();behind=0;outside=0;valid_count=0;native_faces=np.zeros(nf,bool);valid_faces=np.zeros(nf,bool)
     for start in range(0,nnz,250000):
         end=min(nnz,start+250000);batch=costs[start:end];fi=batch['face'];vi=batch['view']
         if np.any(fi>=nf) or np.any(vi>=nv) or not np.isfinite(batch['cost']).all() or np.any((batch['cost']<0)|(batch['cost']>1)):raise ValueError('Invalid sparse native costs')
         delta=centers[fi]-origins[vi];p=np.einsum('nij,nj->ni',rotations[vi],delta);z=p[:,2]
-        if np.any(z<=0):raise ValueError('Native eligible projection behind camera')
-        u=(focals[vi]*p[:,0]/z+(w-1)/2)/w*160;v=(focals[vi]*p[:,1]/z+(h-1)/2)/h*90
-        if np.any((u<0)|(u>=160)|(v<0)|(v>=90)):raise ValueError('Native eligible face center outside source image')
-        sharp=maps[vi,np.clip(v.astype(int),0,89),np.clip(u.astype(int),0,159)]
-        resolution=focals[vi]*np.sqrt(np.abs(np.einsum('ij,ij->i',normals[fi],delta))/z**3)
-        metrics[start:end,0]=resolution;metrics[start:end,1]=sharp;np.maximum.at(best_res,fi,resolution);np.maximum.at(best_sharp,fi,sharp)
-    output=root/'quality-costs.spt';changed=0;before_sum=0.;after_sum=0.
+        front=z>1e-6;behind+=int((~front).sum());safe_z=np.where(front,z,1.)
+        u=focals[vi]*p[:,0]/safe_z+(w-1)/2;v=focals[vi]*p[:,1]/safe_z+(h-1)/2
+        # One original-pixel tolerance covers native pixel-center conventions;
+        # source sharpness at the image boundary is clamped, never extrapolated.
+        inside=(u>=-1)&(u<=w)&(v>=-1)&(v<=h)&np.isfinite(u)&np.isfinite(v);valid=front&inside;outside+=int((front&~inside).sum());validity[start:end]=valid;valid_count+=int(valid.sum());native_faces[fi]=True;valid_faces[fi[valid]]=True
+        sharp=np.zeros(len(batch),np.float32);resolution=np.zeros(len(batch),np.float32)
+        sharp[valid]=maps[vi[valid],np.clip((v[valid]/h*90).astype(int),0,89),np.clip((u[valid]/w*160).astype(int),0,159)]
+        resolution[valid]=focals[vi[valid]]*np.sqrt(np.abs(np.einsum('ij,ij->i',normals[fi[valid]],delta[valid]))/z[valid]**3)
+        metrics[start:end,0]=resolution;metrics[start:end,1]=sharp;np.maximum.at(best_res,fi[valid],resolution[valid]);np.maximum.at(best_sharp,fi[valid],sharp[valid])
+    if valid_count<.95*nnz:raise ValueError('Unexpectedly many invalid native projections; verify indexing/cameras before texturing')
+    output=root/'quality-costs.spt';changed=0;before_sum=0.;after_sum=0.;output_header=f'SPT 0.2 {nf} {nv} {valid_count}\n'.encode()
     with output.open('wb') as stream:
-        stream.write(header_line)
+        stream.write(output_header)
         for start in range(0,nnz,250000):
-            end=min(nnz,start+250000);batch=np.array(costs[start:end]);fi=batch['face'];values=metrics[start:end]
+            end=min(nnz,start+250000);valid=validity[start:end].astype(bool);batch=np.array(costs[start:end][valid]);fi=batch['face'];values=metrics[start:end][valid]
             relative_resolution=np.divide(values[:,0],best_res[fi],out=np.ones(len(batch)),where=best_res[fi]>1e-10);relative_sharp=np.divide(values[:,1],best_sharp[fi],out=np.ones(len(batch)),where=best_sharp[fi]>1e-10)
             weight=(.25+.75*np.sqrt(np.clip(relative_resolution,0,1)))*(.25+.75*np.sqrt(np.clip(relative_sharp,0,1)))
             old=batch['cost'].copy();batch['cost']=1-(1-old)*weight;changed+=int(np.sum(np.abs(batch['cost']-old)>1e-6));before_sum+=float(old.sum());after_sum+=float(batch['cost'].sum());stream.write(batch.tobytes())
-    if output.stat().st_size!=offset+nnz*DTYPE.itemsize:raise ValueError('Reweighted cost output size differs')
+    if output.stat().st_size!=len(output_header)+valid_count*DTYPE.itemsize:raise ValueError('Reweighted cost output size differs')
     if inputs!={k:identity(p) for k,p in [('costs',source),('mesh',mesh),('nvm',nvm),('rectified',cfg['rectified'])]}:raise ValueError('Source geometry/costs changed')
-    result=dict(inputs=inputs,output=identity(output),faces=nf,views=nv,eligible_entries=nnz,changed_costs=changed,mean_cost_before=before_sum/nnz,mean_cost_after=after_sum/nnz,camera_checks=checks,source_images=images,elapsed_seconds=time.time()-started,policy='Native visibility/angular score multiplied by per-face relative projected area resolution and bounded contrast-normalized source sharpness; weights [.0625,1]; entries/face order unchanged. No region-specific thresholds or geometric corrections.',limitations='Source-photo sharpness can respond to noise and aliasing; test actual renders, coverage and seams rather than treating this score as ground truth.')
+    result=dict(inputs=inputs,output=identity(output),faces=nf,views=nv,native_entries=nnz,eligible_entries=valid_count,rejected_behind_camera=behind,rejected_outside_image=outside,native_observed_faces=int(native_faces.sum()),physically_observed_faces=int(valid_faces.sum()),changed_costs=changed,mean_cost_before=before_sum/valid_count,mean_cost_after=after_sum/valid_count,camera_checks=checks,source_images=images,elapsed_seconds=time.time()-started,policy='Physically valid native visibility/angular score multiplied by per-face relative projected area resolution and bounded contrast-normalized source sharpness; weights [.0625,1]; native face/view indices and valid observations unchanged. Nonphysical projections excluded uniformly; no region-specific thresholds or geometric corrections.',limitations='Native nadir vertical faces can admit behind-camera observations. Filtering these is bundled with quality weighting; compare delivered products before attributing any gain. Source-photo sharpness can respond to noise and aliasing.')
     result['algorithm_sha256']=identity(__file__)['sha256'];atomic_json(receipt,result);return result
 
 def main():

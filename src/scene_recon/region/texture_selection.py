@@ -58,7 +58,7 @@ def run(cfg,root,costs_only=None):
     assert_frozen(fast,expected);assert_frozen(source,expected);assert_frozen(target,expected)
     if identity(source/'odm_meshing/odm_mesh.ply')!=source_mesh or identity(source/'opensfm/undistorted/reconstruction.json')!=source_rec:raise ValueError('Original texture geometry/cameras changed')
     package(cfg,root,source_mesh,'texture-policy')
-    atomic_json(root/'texture-policy-complete.json',dict(source_mesh=source_mesh,source_rectified=source_rec,geometry_changed=False,policy='Native visibility/angular scores reweighted by relative projected resolution and local image sharpness through SPT0.2; stock engine unchanged'))
+    atomic_json(root/'texture-policy-complete.json',dict(source_mesh=source_mesh,source_rectified=source_rec,geometry_changed=False,policy='Nonphysical face/image projections excluded uniformly; valid native visibility/angular scores reweighted by relative projected resolution and local sharpness through SPT0.2; stock engine unchanged'))
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--spec',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--costs-only',choices=['nadir','full3d']);a=p.parse_args();run(json.loads(a.spec.read_text()),a.output,a.costs_only)

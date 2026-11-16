@@ -19,14 +19,16 @@ no height cutoff or hand-drawn correction area.
    its effects to the face budget.
 2. **Depth detail:** independently compute native depth at a 960-pixel maximum
    dimension, preserving calibration and poses. Reconstruct and texture a
-   separate surface. Increasing point count alone does not establish a gain.
+   separate two-million-face surface against the matched 640-pixel control.
+   Do not combine a depth change with a face-budget change when attributing gains. Increasing point count alone does not establish a gain.
 3. **Texture sources:** keep the existing refined graph-cut surface fixed and
    reweight the native eligible face/view costs by relative projected
    resolution and local, contrast-normalized image sharpness. Use texrecon's
    existing SPT 0.2 external-cost interface; do not patch the native engine.
 
-The native texture policy retains every eligible pair and the original
-visibility/angular preference. Each quality term has a floor and is normalized
+The texture policy retains every physically valid native pair and its original
+visibility/angular preference. It uniformly excludes behind-camera projections
+and projections outside the image (with a one-original-pixel boundary tolerance). Each quality term has a floor and is normalized
 within each face's available views. Sharpness can respond to noise/aliasing;
 only actual delivered renders can establish whether this policy helps.
 
@@ -106,3 +108,23 @@ site task manifest. Import with `scripts/webodm-import-experiment.py` inside
 WebODM using `REVIEW_IMPORT_SPEC`; never replace an accepted task. The reused
 640-pixel input point cloud must remain labeled as such. It does not become a
 new or refined cloud merely because its surface or texture was improved.
+
+## First completed detail result
+
+The six-million-face full3D texture completed, but its nadir texture exhausted
+the 48 GiB container; no six-million-face ortho is claimed. On ten unused frames
+against the pure two-million-face control, coverage was 888 versus 890 eligible
+patches (1,262 source-eligible overall). Median paired correlation gain was
+-0.01353 across 886 common patches, with 161 improvements and 379 degradations
+larger than 0.02. This does not support promoting the larger mesh. The earlier
+graph-cut change itself had a much larger positive appearance effect. The
+960-pixel depth arm therefore uses the matched two-million-face budget.
+
+The native nadir special case skips frustum/backface culling on near-vertical
+triangles. The prepared Dvira costs contained 109,497 behind-camera pairs out
+of 305,687,680 entries, all on such triangles (3,642 affected faces). None was
+selected by the native control labeling. This is a physical-validity guard,
+not an established explanation for the visible defects. The new texture arm
+bundles that guard with resolution/sharpness weighting; attribute gains only
+after actual delivered-render evaluation. Original costs and geometry remain
+unchanged.
