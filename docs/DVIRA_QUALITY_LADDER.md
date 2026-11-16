@@ -187,6 +187,26 @@ control. Assess both visible coverage and actual rendered appearance before
 accepting the stronger support threshold. The full parent MVS scene is preserved
 on EBS, so the subset can be regenerated if its NVMe cache is lost.
 
+The three-view candidate completed its 2M mesh, textures, ortho and viewer
+import. Against the ordinary two-view-minimum 960 control, unused-frame
+overview median paired ZNCC was -0.00246 (205 gains / 261 losses over 0.02);
+native-detail median was -0.00235, mean -0.02265 (726 gains / 863 losses).
+Detail coverage was 2,372 patches for both, with 2,368 common patches. Fixed
+ortho windows still show torn vegetation textures. Do not promote the filter.
+
+A direct comparison of ordinary 960 depth against the previous **refined** good
+surface also used matching saved native-detail plans and source-image hashes.
+Median paired gain was +0.00812, mean +0.03765, with 1,017 gains / 720 losses
+over 0.02 across 2,367 common patches. Coverage was 2,372 versus 2,380. This is a
+modest, mixed candidate gain; it does not resolve distorted tree crowns.
+
+The additional exported-ortho diagnostic sampled all three final rasters through
+the previous good surface: ordinary 960 median +0.00121 versus that control;
+three-view median -0.00804 versus ordinary 960. All covered 138 patches. These
+samples are conditioned on the previous surface and cannot independently judge
+which candidate height is correct. Keep candidate-own-surface 3D render checks
+separate. None of these results establishes parity with Eitan or Bislah.
+
 ## Browser verification
 
 WebODM mounts map task groups progressively. The wrapper waits for all listed
