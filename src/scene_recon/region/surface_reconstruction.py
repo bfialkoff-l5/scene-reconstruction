@@ -33,7 +33,7 @@ def run(stage,spec,root):
         if previous['inputs']!=signature or identity(previous['mesh']['path'])!=previous['mesh']:raise ValueError('Unverified graph-cut input')
         output=root/'refined.mvs'
         args=[str(ENGINE/'RefineMesh'),str(root/'graphcut.mvs'),'--output-file',str(output),'--resolution-level',str(cfg['refine_resolution_level']),'--min-resolution','640','--max-views',str(cfg['refine_max_views']),'--scales','2','--reduce-memory','1','--decimate','1','--max-face-area','32','--cuda-device','-2']
-    args+=['--archive-type','3','--max-threads',str(cfg['threads']),'--working-folder',str(root)]
+    args+=['--archive-type','3','--max-threads',str(cfg['threads']),'--working-folder',cfg['native_working_folder']]
     atomic_json(root/(stage+'-command.json'),args);started=time.time()
     with (root/(stage+'.log')).open('a') as stream:
         stream.write('\nNative surface attempt '+str(started)+'\n');stream.flush();result=subprocess.run(args,cwd=root,stdout=stream,stderr=subprocess.STDOUT)
