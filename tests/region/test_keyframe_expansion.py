@@ -33,7 +33,7 @@ def test_native_growth_recovers_hidden_landmarks_and_then_a_bridge_camera(tmp_pa
         (folder/'config.yaml').write_text('optimize_camera_parameters: false\nbundle_use_gps: false\nbundle_use_gcp: false\nbundle_use_rotation_prior: false\ntriangulation_type: ROBUST\nprocesses: 1\n')
         (folder/'reference_lla.json').write_text(json.dumps(dict(latitude=31.,longitude=35.,altitude=0.)))
     camera=pygeometry.Camera.create_brown(.9,1.,np.zeros(2),np.zeros(5));camera.id='synthetic';camera.width=1000;camera.height=600
-    rec=types.Reconstruction();rec.add_camera(camera);rotation=np.diag([1.,-1.,-1.]);centers={'old-a':np.array([0.,0.,60.]),'old-b':np.array([15.,0.,65.]),'new-a':np.array([0.,10.,63.]),'new-b':np.array([12.,10.,66.])}
+    rec=types.Reconstruction();rec.add_camera(camera);rotation=np.diag([1.,-1.,-1.]);centers={'orphan':np.array([30.,30.,60.]),'old-a':np.array([0.,0.,60.]),'old-b':np.array([15.,0.,65.]),'new-a':np.array([0.,10.,63.]),'new-b':np.array([12.,10.,66.])}
     for folder in [seed,probe]:(folder/'image_list.txt').write_text(''.join(str(folder/name)+'\n' for name in centers))
     for name in ['old-a','old-b']:rec.create_shot(name,camera.id,pygeometry.Pose(rotation,-rotation@centers[name]))
     rng=np.random.default_rng(7);points=np.c_[rng.uniform(-15,15,88),rng.uniform(-12,12,88),rng.uniform(0,3,88)];tracks=pymap.TracksManager()
@@ -45,11 +45,11 @@ def test_native_growth_recovers_hidden_landmarks_and_then_a_bridge_camera(tmp_pa
             uv=camera.project(rotation@(point-centers[name]));tracks.add_observation(name,tid,pymap.Observation(*map(float,uv),.005,100,100,100,i,pymap.Observation.NO_SEMANTIC_VALUE,pymap.Observation.NO_SEMANTIC_VALUE))
     raw=io.reconstructions_to_json([rec]);(seed/'reconstruction.json').write_text(json.dumps(raw));(probe/'camera_models.json').write_text(json.dumps(raw[0]['cameras']));(probe/'exif').mkdir()
     for name in centers:(probe/'exif'/(name+'.exif')).write_text(json.dumps(dict(camera='synthetic',orientation=1,capture_time=0.,gps=dict(latitude=31.,longitude=35.,altitude=60.,dop=10.))))
-    tracks.write_to_file(str(probe/'tracks.csv'));(root/'plan.json').write_text(json.dumps(dict(origin_utm=[0,0,0])));(root/'candidate-rows.json').write_text(json.dumps([dict(name=name,retrieval_center_utm=centers[name].tolist()) for name in ['new-a','new-b']]));spec=root/'spec.json';spec.write_text(json.dumps(dict(fitted_dataset=str(seed),plan=str(root/'plan.json'))))
+    tracks.write_to_file(str(probe/'tracks.csv'));(root/'plan.json').write_text(json.dumps(dict(origin_utm=[0,0,0])));(root/'candidate-rows.json').write_text(json.dumps([dict(name=name,retrieval_center_utm=centers[name].tolist()) for name in ['new-a','new-b','orphan']]));spec=root/'spec.json';spec.write_text(json.dumps(dict(fitted_dataset=str(seed),plan=str(root/'plan.json'))))
     grow(spec,root)
     result=json.loads((root/'growth.json').read_text());grown=json.loads((probe/'grown-reconstruction.json').read_text())[0]
-    assert result['localized_candidates']==2 and result['new_points']==24
-    assert set(grown['shots'])==set(centers)
-    for name in centers:
+    assert result['localized_candidates']==2 and result['new_points']==24 and result['unlocalized_candidates']==1
+    assert set(grown['shots'])==set(centers)-{'orphan'}
+    for name in set(centers)-{'orphan'}:
         pose=io.reconstructions_from_json([grown])[0].shots[name].pose
         np.testing.assert_allclose(pose.get_origin(),centers[name],atol=1e-5)

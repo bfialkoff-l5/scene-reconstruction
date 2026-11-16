@@ -211,7 +211,10 @@ def grow(spec,root):
     width,height=next(iter(original_camera.values()))['width'],next(iter(original_camera.values()))['height'];scale=max(width,height);offset=np.array([(width-1)/2,(height-1)/2]);camera_priors=data.load_camera_models();rig_priors=data.load_rig_cameras();added_total=len(set(rec.shots)-oldnames)
     while names:
         candidates=[]
+        available_shots=set(tracks.get_shot_ids())
         for name in names:
+            if name not in available_shots:
+                reports[name]=dict(accepted=False,reason='no_surviving_verified_tracks');continue
             obs=tracks.get_shot_observations(name);ids=[tid for tid in obs if tid in rec.points]
             if len(ids)>=40:candidates.append((len(ids),name,ids,obs))
         if not candidates:break
