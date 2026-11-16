@@ -42,13 +42,17 @@ def run(cfg,root,costs_only=None):
             execute(cmd,stage+'-native');atomic_json(native_receipt,dict(command=cmd,costs=identity(costs),mesh=source_mesh))
         if costs_only:return
         config=dict(costs=str(costs),mesh=original[2],nvm=original[1],rectified=str(source/'opensfm/undistorted/reconstruction.json'),scratch=str(scratch/stage));atomic_json(root/(stage+'-quality-spec.json'),config);result=reweight(config,root/(stage+'-quality'))
-        weighted=original.copy();weighted[3]=str(target/folder/'odm_textured_model_geo');weighted+=['-D',result['output']['path']]
+        # Keep the small native face/view labeling for attribution; loading an
+        # external SPT does not write another copy of the large cost matrix.
+        weighted=[c for c in original if c!='--no_intermediate_results'];weighted[3]=str(target/folder/'odm_textured_model_geo');weighted+=['-D',result['output']['path']]
         receipt=root/(stage+'-texture-complete.json')
         if receipt.exists():
             old=json.loads(receipt.read_text())
             if old['command']!=weighted or identity(old['obj']['path'])!=old['obj']:raise ValueError('Weighted texture output changed')
         else:
-            execute(weighted,stage+'-weighted');atomic_json(receipt,dict(command=weighted,obj=identity(Path(weighted[3]+'.obj'))))
+            execute(weighted,stage+'-weighted');labeling=Path(weighted[3]+'_labeling.vec')
+            if labeling.stat().st_size!=result['faces']*8:raise ValueError('Unexpected native uint64 face-labeling size')
+            atomic_json(receipt,dict(command=weighted,obj=identity(Path(weighted[3]+'.obj')),labeling=identity(labeling)))
     render=next(c for c in commands if c[0].endswith('/odm_orthophoto'));render=[v.replace(str(source),str(target)) for v in render]
     ortho=target/'odm_orthophoto/odm_orthophoto.tif';original=ortho.with_name('odm_orthophoto.original.tif')
     if not original.exists():
