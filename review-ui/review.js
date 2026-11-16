@@ -89,14 +89,21 @@
     if (!none.checked) none.click();
     const button = await until(() => doc.querySelector('[title="Layers"]'), token);
     if (!doc.querySelector('.leaflet-control-layers-control.open')) button.click();
-    await until(() => doc.querySelectorAll('.layer-group-title').length >= 2, token);
+    // WebODM mounts task groups progressively. Waiting for any two groups can
+    // race an older selected task or the reference after new imports arrive.
+    await until(() => (entry.mapTasks || Object.values(site().tasks)).every(t => {
+      const heading = [...doc.querySelectorAll('.layer-group-title')]
+        .find(h => h.textContent.trim() === t.name);
+      return heading && [...heading.parentElement.querySelectorAll('.layer-control-title')]
+        .some(row => row.querySelector('a[title="Orthophoto"]'));
+    }), token);
     let active;
     for (const heading of doc.querySelectorAll('.layer-group-title')) {
       const row = [...heading.parentElement.querySelectorAll('.layer-control-title')]
         .find(r => r.querySelector('a[title="Orthophoto"]'));
       if (!row) continue;
-      const selected = heading.textContent === task().name;
-      const reference = heading.textContent === site().tasks.reference?.name;
+      const selected = heading.textContent.trim() === task().name;
+      const reference = heading.textContent.trim() === site().tasks.reference?.name;
       const desired = selected || (reference && state.reference);
       const toggle = row.querySelector('a.toggle:not(.expand-layer)');
       if (!!toggle.querySelector('.fa-check-square') !== desired) { toggle.click(); await pause(30); }
@@ -235,11 +242,14 @@
     clearTimeout(preloadTimer);
     paint();
     const token = ++loadVersion;
-    const url = state.view === 'ortho' ? `/map/project/${site().project}/` : task().model;
+    const taskSet = Object.values(site().tasks).map(t => t.id).sort().join(',');
+    const url = state.view === 'ortho'
+      ? `/map/project/${site().project}/?review_tasks=${encodeURIComponent(taskSet)}` : task().model;
     const role = state.view === 'ortho' ? 'ortho' : 'model';
     const previous = records.get(role);
     const reload = forceReload || cachedSite !== state.site || previous?.url !== url;
     const entry = record(role, url, forceReload);
+    if (role === 'ortho') entry.mapTasks = Object.values(site().tasks);
     activate(entry);
     busy(`Opening ${site().label} ${state.view === 'pointcloud' ? 'point cloud' : state.view}…`);
     try {

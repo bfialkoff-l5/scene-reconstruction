@@ -145,3 +145,52 @@ Coverage was 2,376 versus 2,372 patches out of 2,560 source-eligible patches.
 This supports neither a consistent detail gain nor replacing the smaller
 control. These neighboring video frames are correlated; patch counts are not
 independent survey samples. Keep per-frame results and actual images visible.
+
+## Completed comparison batch (2026-11-16)
+
+All cases retained the same 1,696 selected images and shared solved camera/poses.
+These are experimental post-SfM stages, not changes to the supported regional
+recipe. The previous graph-cut 2M plus refinement product remains selectable.
+
+| Change | Evidence on ten unused frames | Decision |
+| --- | --- | --- |
+| 6M instead of 2M faces | Native-detail median paired ZNCC -0.00085; overview -0.01353. Nadir texturing exhausted 48 GiB, so no completed 6M ortho. | Mixed detail; no promotion. |
+| 960 instead of 640 depth, matched 2M faces | Native-detail median +0.00486, mean +0.02736; overview median +0.00583. Coverage essentially unchanged; one flight regressed. | Modest candidate improvement, not parity with other sites. |
+| Resolution/sharpness texture weighting | Native-detail median -0.00004; overview -0.00023. Exact exported-ortho patches median +0.00017, mean -0.02163. | No consistent gain; no promotion. |
+| Ortho from the completed full 3D texture | More missing coverage around vegetation/field edges; exact-ortho median -0.00318. | Reject for this dataset. |
+
+The exported-ortho check samples 150 source-eligible 17 x 17 patches from the
+same native-detail frames. Each source pixel is intersected with one fixed
+surface and sampled in bounded GeoTIFF windows: no image alignment, flat-plane
+approximation or candidate-specific surface fit. There are 138 common patches
+for texture weighting and 133 for the full-3D ortho. These correlated samples
+are appearance evidence, not independent accuracy measurements.
+
+Native texture atlas packing is not bitwise repeatable. Repeating unchanged
+controls produced small mixed appearance changes; tiny scores alone are not
+grounds to change the recipe. Preserve repeatability images and per-frame
+results alongside candidate comparisons.
+
+## Confidence subset follow-up
+
+The fused 960 scene contains 109,380,174 points; 51,990,262 have exactly two
+supporting depth-map observations. The isolated follow-up uses the pinned native
+`DensifyPointCloud --export-number-views -3` early-return export, retaining
+57,389,912 points with at least three observations. It recomputes no depth,
+changes no cameras and applies no hand-selected spatial exclusions. Supporting
+observations are not necessarily distinct flights.
+
+`scene_recon.region.confidence_subset` records parent/camera identities, validates
+the retained support counts and expected total, and refuses changed completed
+inputs. Its downstream graph-cut and texture settings match the two-view 960
+control. Assess both visible coverage and actual rendered appearance before
+accepting the stronger support threshold. The full parent MVS scene is preserved
+on EBS, so the subset can be regenerated if its NVMe cache is lost.
+
+## Browser verification
+
+WebODM mounts map task groups progressively. The wrapper waits for all listed
+ortho groups before changing layers, and includes the current task IDs in its
+map cache key so importing a candidate cannot silently reuse an obsolete map.
+Browser checks cover ortho/mesh loading, exactly the selected reconstruction
+plus reference ortho, and opacity changes affecting only the reconstruction.
