@@ -17,7 +17,11 @@ def render(cfg,root):
     if receipt.exists():
         if load(receipt)['mesh']!=mesh:raise ValueError('Rendered surface differs')
         return
-    source=Path(cfg['source_fast']);parent=Path(cfg['source_dense']);expected=frozen(source);assert_frozen(parent,expected);target=root/'render/odm_input';clone_dataset(source,target,expected)
+    source=Path(cfg['source_fast']);parent=Path(cfg['source_dense']);
+    if not (root/'camera-check.json').exists():
+        from .surface_camera_check import check
+        native_cfg=load(root/'spec.json');check(root,parent/'opensfm/undistorted/reconstruction.json',native_cfg['native_working_folder'])
+    expected=frozen(source);assert_frozen(parent,expected);target=root/'render/odm_input';clone_dataset(source,target,expected)
     folder=target/'odm_meshing';folder.mkdir(exist_ok=True)
     for name in ['odm_mesh.ply','odm_25dmesh.ply']:
         p=folder/name
