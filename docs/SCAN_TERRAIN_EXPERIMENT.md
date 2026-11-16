@@ -52,3 +52,41 @@ Inspect delivered and pre-cutline TIFFs separately. An automatic crop can hide
 available but imperfect imagery. Restoring it is a coverage-policy change, not
 proof of reliable geometry. Use the existing recorded-boundary interface for a
 controlled product-boundary experiment; do not introduce hand-drawn patches.
+
+## Optional DSM residual regularization
+
+`python -m scene_recon.region.terrain_surface` is an experimental surface-stage
+adapter, disabled in the supported workflow. It reads a native Float32 DSM,
+independent bare-earth terrain and the recorded mesh-to-UTM translation. On a
+one-metre processing lattice it fits local affine DSM-minus-terrain residuals,
+then streams bounded corrections onto the original native grid. Constant slopes
+are retained, strong residual edges partition fitting, and corrections taper at
+edges and missing cells. It does not fit cameras or alter source cloud points.
+
+```bash
+python -m scene_recon.region.terrain_surface \
+  --dsm native/mesh_dsm.tif --terrain-gpkg /terrain/israelDTM.gpkg \
+  --transform-json deliverables/transform.json --crs EPSG:32636 \
+  --output trial/mesh_dsm.tif --receipt trial/regularization.json \
+  --spacing-m 1 --sigma-xy-m 10 --sigma-residual-m 3 \
+  --max-correction-m 3 --edge-jump-m 3 --taper-m 5 --workers 2
+```
+
+Use the pinned native image and a separate output directory. A completed receipt
+binds input and adapter hashes, numerical/runtime versions, parameters, output
+hash, mask checks and correction statistics. Exact repeat calls reuse a verified
+output; changed identities or unreceipted outputs fail rather than overwrite.
+Native grid, extent, projection, mask and missing values are preserved. Range-bin
+interpolation approximates the nonlinear range kernel. Tests cover affine
+invariance, holes, steps, numerical caps and receipt integrity.
+
+This can flatten legitimate low structures or canopy and does not establish
+surveyed accuracy. The first Dvira trial fixes all parameters before evaluation
+and rebuilds native gridded meshes, textures and cutlines for both the regenerated
+DSM control and its regularized derivative. Compare both against the preserved
+good product: a native rebuild can itself change geometry. Report paired held-out
+surface intersections, missingness, per-flight/window changes and exact
+source-patch comparisons on each product's own surface. Inspect the frozen visual
+windows before promotion. Terrain agreement alone is insufficient. This stage
+changes the 2.5D ortho surface; it does not improve the original cloud or full 3D
+mesh by construction.
