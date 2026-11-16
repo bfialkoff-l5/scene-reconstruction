@@ -78,3 +78,25 @@ and selection approximation, not a depth covariance estimate. More verified
 tracks/cameras alone never establish a better reconstructed surface. Review
 common coverage and newly recovered areas separately; do not silently promote
 an experiment to the accepted viewer.
+
+## Dvira broad experiment outcome (2026-11-16)
+
+The complete local search localized 1,653 of 2,295 proposals. Contribution-based
+selection retained 203 additions (172 direct, 31 bridge), giving 1,696 total
+frames and 24,339 new triangulated landmarks. Native fast and full bounded dense
+processing, portable packaging and paired evaluation completed successfully.
+
+The dense result did **not** establish a general improvement over the accepted
+terrain-prior dense product. It contained 15.07 M filtered points versus 11.91 M,
+and fewer small ortho holes, but visible local rippling persisted with mixed
+changes. On 549 common SCAN mesh-ray samples, median XY disagreement changed
+8.48 to 7.99 m and P90 23.71 to 22.27 m; the clustered 95% interval for the P90
+change included regression. Across 565 common photographic patch comparisons,
+mean ZNCC gain was -0.0012, median +0.0038. Grid 2 improved on average, grid 3
+worsened, and grid 6 had no valid paired photographic score. All 18 reference
+ortho displacement fits failed evidence guards; they provide no alignment score.
+
+Keep this workflow experimental; retain the accepted result. Verified additional
+views and lower bundle reprojection error are intermediate evidence, not a
+surface acceptance criterion. Sparse FAST cutline holes must also be separated
+from actual DENSE coverage before using them to diagnose missing photographs.
