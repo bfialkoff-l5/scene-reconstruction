@@ -20,6 +20,7 @@ def run(cfg,root):
     if not all(math.isfinite(x) for x in policy.values()):raise ValueError('Nonfinite policy')
     if not 0<policy['cluster_angle_deg']<policy['reference_angle_deg']<90 or not 0<policy['quality_floor']<=1:raise ValueError('Invalid confidence policy')
     signature=dict(config=cfg,source=identity(source),helper=identity(helper),algorithm=identity(__file__),policy=policy)
+    if cfg.get('rectified'):signature['rectified']=identity(cfg['rectified'])
     marker=root/'confidence-complete.json'
     if marker.exists():
         old=json.loads(marker.read_text())
@@ -31,7 +32,11 @@ def run(cfg,root):
         result=subprocess.run(cmd,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True)
         (root/(name+'.stderr')).write_text(result.stderr)
         result=json.loads(result.stdout);atomic_json(root/(name+'.json'),result);return result
-    started=time.time();before=invoke(source,'-',1.,'inspect-source')
+    started=time.time()
+    if cfg.get('rectified'):
+        from .interface_camera_check import check
+        check(source,cfg['rectified'],root/'interface-camera-check.json')
+    before=invoke(source,'-',1.,'inspect-source')
     if before['zero_weights'] or before['minimum']<=0 or not before['maximum']>before['minimum']:raise ValueError('Requires available positive nonuniform native weights')
     normalizer=before['sample_median']
     if not math.isfinite(normalizer) or normalizer<=0:raise ValueError('Invalid native confidence median')

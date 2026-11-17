@@ -63,7 +63,12 @@ python -m scene_recon.region.confidence_scene --spec confidence.json --output re
 ```
 
 Configuration contains `input_interface`, `output_interface`, `helper`, and
-optional `reference_angle_deg`, `cluster_angle_deg`, `quality_floor`. Output must
+optional `reference_angle_deg`, `cluster_angle_deg`, `quality_floor`. Provide
+`rectified` pointing to the frozen rectified reconstruction JSON to check every
+exported image identity, intrinsic matrix and camera pose before processing.
+The Dvira export passed this check for all 1,696 images, with zero normalized
+intrinsic discrepancy and maximum center discrepancy below 1e-12 m (serialization
+consistency, not physical accuracy). Output must
 be a different file beside its input: byte-identical relative image paths then
 keep their meaning. Do not relocate the interface without rewriting those paths.
 
