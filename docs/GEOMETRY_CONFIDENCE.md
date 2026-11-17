@@ -86,3 +86,87 @@ only and geometry-weighted comparisons distinct. Evaluate ghost overlap, valid
 ground islands, the frozen source-frame suite and coverage before texturing a
 winner. If that passes, retain the separately validated 85-degree texture setting.
 Never promote based only on triangle/point count or disappearance of black pixels.
+
+## Dvira evaluation, 2026-11-17: global weighting rejected
+
+The two completed native runs failed acceptance. Raw native weights produced an
+empty cleaned mesh. Normalized soft geometric weights produced a mesh and removed
+the known floating layer, but retained only 20,794 of 60,930 previously covered 5 m
+cells (40,136 lost, none added). Every sampled cell on a valid detached ground
+island disappeared. Conditional held-out error improved while coverage collapsed;
+this is exactly why accuracy must always be reported alongside evaluated coverage.
+Neither arm may replace the accepted refined85-degree result or become a default.
+The adapter serialization and all 1,696 cameras passed preservation checks; that
+establishes input fidelity, not reconstruction quality.
+
+## Conservative detached-surface evidence
+
+`region.component_visibility` audits connected mesh components. It never edits
+the dominant component. A detached component is eligible only when every vertex
+and triangle centroid has an alternative dominant surface more than 5 m beneath
+it, and broadly distributed strong photographic evidence contradicts its depth.
+Unique coverage and unknown evidence remain. These are explicit engineering
+thresholds, not calibrated confidence probabilities.
+
+Sparse landmarks require 6 inlier views, median reprojection<=2px, each accepted
+observation<=4px, and>=1 degree triangulation. Depth margins propagate pixel and
+angle sensitivity with a 10 m floor. A veto requires>=10 distinct landmarks (or 2 m
+worldXY cells when SCAN is included),>=2 direction groups, witness hull>=25% of
+component hull,<=2 endorsing landmarks/cells, and>=95% contradictions. Same-flight
+support is neither automatic approval nor automatic rejection.
+
+Optional verified SCAN training observations supply equal-uncertainty X and Y.
+Their Z is never used for range evidence. Ray range is inferred from XY; nearly
+vertical rays and cross-track-incompatible observations remain unknown. Original
+capture/geographic holdouts are excluded. `region.scan_training_rays` expands the
+original verified raw native matches without pose-budget thinning and checks
+all 8,515 established training pixel conversions exactly. It produced 302,030
+training rays, but only two distinct map cells contradicted the known redundant
+floating component; that is insufficient evidence for whole-component removal.
+
+```bash
+python -m scene_recon.region.scan_training_rays --spec rays.json --output rays
+python -m scene_recon.region.component_visibility --spec visibility.json --output audit
+# Only after reviewing the evidence, --apply writes a separate candidate.
+# Retained vertices/faces are checked bit-for-bit; source assets remain intact.
+```
+
+Specs and receipts for the actual tests are under the persistent experiment root
+`scan-improvements-20261116/dvira-geometry-confidence-20261117`. The veto is a
+standalone experimental stage. No invocation has been added to the default recipe.
+
+## Recover missing SCAN evidence using solved cameras
+
+All eight depth maps that supported the elevated artifact used only same-flight
+neighbors; absence of cross-flight support alone does not prove an error. All
+eight source frames had failed the original CSV-seeded SCAN verification.
+The isolated retry used the reconstruction's rectified calibration, rotation and
+horizontal position. It preserved VizNav's original CSV-to-ellipsoidal-height
+conversion because the reconstruction's absolute height datum is not established.
+It did not silently pass reconstruction Z to an ellipsoidal pose constructor.
+
+`scripts/build-scan-seed-adapter.py` builds an isolated adapter against the pinned
+offline runtime. It preserves the original executable and libraries, validates
+rotation, homogeneous row, frame presence and native UTM strip, and records the
+source/compiler commands/executable hashes. A `reconstruction-seeds.yml` explicitly
+names the coordinate and height policies. This is a bounded diagnostic adapter,
+not yet an integrated automatic SCAN recovery stage. Input poses are render seeds,
+never accepted matches or groundtruth by themselves.
+
+All eight frames passed the unchanged existing spatial-holdout and fresh-rematch
+checks. Example11132's median seed residual fell from roughly 617 px to 21 px.
+Fresh rectified pixels must be converted via the refined perspective bearing
+and raw Brown camera projection, never confused with nominal-undistorted or raw
+pixels. Conversion roundtrips and original train/holdout partitions are checked
+before admitting fresh XY evidence. Passing SCAN verification is not yet proof
+that the full mesh or reconstruction improved.
+
+Fresh verification did not establish a safe whole-component deletion. With the
+1,777 additional training rays, only three distinct 2 m cells contradicted it,
+covering 8.33% of its XY hull; the configured requirements remain ten cells and
+25% hull coverage. Zero endorsing cells does not turn unknown regions into
+negative evidence. No mesh was deleted, retextured, published as better, or
+promoted. The next justified pipeline change is automatic reconstruction-seeded
+SCAN recovery for unresolved registered frames followed by a paired pose/depth
+reconstruction test; this 8-frame diagnostic has not validated that full change.
+Nine focused Python tests and four standalone confidence-adapter tests passed.
