@@ -64,3 +64,31 @@ source/build receipts, test images and any delivered candidate use EBS. Its
 explicit storage reserve is 30 GiB; the prior quality-ladder reserve remains
 unchanged. Accepted outputs are preserved and no global recipe is promoted
 without the completed comparison evidence.
+
+## Completed Dvira comparison, 2026-11-17
+
+The controlled 75/85 run completed on the frozen refined graph-cut surface.
+Accepted-view faces increased from 1,238,121 to 1,787,604 out of 1,817,337;
+unseen faces decreased from 579,216 to 29,733. The matched rebuilt75 control
+reproduces the original observed-face population; tiny numerical differences
+in individual costs make the matched rebuilt-binary comparison necessary.
+
+On ten unused frames, overview coverage rose 887→1,087 patches and native-detail
+coverage 2,380→2,528. No previously covered patches were lost in those samples.
+Common-detail median paired ZNCC gain was +0.00116 against the matched75 control
+and +0.00035 against the original good product: little change to existing detail.
+The 148 newly covered detail patches had median correlation 0.470 (7 nonpositive);
+the 200 new overview patches had median 0.770 (6 nonpositive). These nearby video
+frames are correlated and poses depend on frozen SfM, not surveyed truth.
+
+The two user-identified flight5 crops improved rendered coverage from80.87%→100%
+and63.85%→89.84%. Large field holes are recovered; some new texture is visibly
+soft/stretched and a far-field geometry gap remains. This establishes a texture
+coverage improvement, not a complete fix for Dvira geometry or ortho alignment.
+
+The review variant `textureangle85` is labeled mesh-only/same-ortho. Full-resolution
+candidate OBJ/MTL/textures, exact compiled binary, small source archives, camera
+and model proofs, source snapshots and review images are on EBS. Large native
+cost matrices, labels and reconstructible array caches use NVMe. Original
+accepted tasks and the supported default75 remain preserved. Broader cross-site
+validation is required before promoting a new global default.
