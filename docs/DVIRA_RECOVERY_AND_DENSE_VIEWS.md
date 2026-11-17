@@ -74,6 +74,25 @@ Relevant fork source was inspected and preserved with SHA 256s in the experiment
   checks original inputs afterward. Requested IDs must roundtrip through the
   native parser and appear in actual output depth headers. Missing references
   retain native automatic eligibility; proposed supports need valid initial maps.
+* The installed OpenSfM fork's `undistort.add_subshot_tracks` copies non-panorama
+  observations verbatim into `undistorted/tracks.csv`: their coordinates still
+  use the raw camera. The initial COLMAP adapter incorrectly treated them as
+  rectified. Its actual sparse projection residual was about 90 px even though
+  the algebraic projection-convention test passed. The corrected adapter reads
+  raw tracks, maps Brown bearings into the rectified perspective camera, excludes
+  observations outside the resulting image canvas, and writes actual point-error
+  metadata rather than zero placeholders. A Brown principal-point/distortion
+  regression test covers this failure. No independent dense run used the bad
+  export. This is a new adapter correction, not an identified cause of the
+  accepted native mesh artifacts.
+* Actual image pixels were checked separately from track metadata: eight
+  distributed frames, four SHA-ranked tracks each, 17×17 source/rectified patches.
+  All 31 valid current lens-map comparisons exceeded .9 correlation (median
+  .9924); the legacy track locations had median .0293. The rectified image cache
+  agrees with the current Brown model. An independent TXT decoder checked stored
+  errors and quaternion/pose projection on the final COLMAP export: maximum error
+  disagreement 2.4e-12 px; mean stored point reprojection error 1.2525 px. These
+  are interface/image-consistency checks, not surveyed accuracy measurements.
 
 ## Measurements so far
 

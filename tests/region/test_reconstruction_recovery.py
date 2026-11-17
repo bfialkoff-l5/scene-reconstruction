@@ -2,7 +2,7 @@ import json
 import numpy as np
 from scene_recon.region.scan_recovery import pending_frames
 from scene_recon.region.depth_neighbors import complement
-from scene_recon.region.colmap_fixed import colmap_pixel
+from scene_recon.region.colmap_fixed import colmap_pixel,rectified_observation
 from scene_recon.region.depth_contradictions import veto
 
 
@@ -33,6 +33,17 @@ def test_no_unsupported_view_is_added():
 def test_colmap_pixel_center_convention():
     assert np.allclose(colmap_pixel([-.45,-.25],10,6),[.5,.5])
     assert np.allclose(colmap_pixel([0.,0.],10,6),[5.,3.])
+
+
+def test_raw_brown_tracks_need_lens_mapping_before_rectified_export():
+    from opensfm import pygeometry
+    raw=pygeometry.Camera.create_brown(1.1,1.,[-.002,-.044],[-.1,.2,-.007,-.002,-.12])
+    rect=pygeometry.Camera.create_perspective(1.1,0.,0.)
+    xyz=np.array([.1,.05,1.])
+    original=raw.project(xyz);expected=rect.project(xyz)
+    actual=rectified_observation(raw,rect,original)
+    assert np.linalg.norm((original-expected)*1920)>50
+    np.testing.assert_allclose(actual,expected,atol=1e-8,rtol=0)
 
 
 def test_only_independent_repeated_free_space_evidence_can_veto():
