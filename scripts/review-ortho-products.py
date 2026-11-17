@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bounded common-grid product review; diagnostic local shifts are never applied."""
 import argparse
+import hashlib
 from html import escape
 import json
 from pathlib import Path
@@ -19,7 +20,9 @@ def crop(ds,bounds,size):
     bands=[np.frombuffer(out.GetRasterBand(b).ReadRaster(buf_type=gdal.GDT_Byte),np.uint8).reshape(size,size) for b in (1,2,3)]
     rgb=np.stack(bands,axis=-1)
     alpha=np.frombuffer(out.GetRasterBand(out.RasterCount).ReadRaster(buf_type=gdal.GDT_Byte),np.uint8).reshape(size,size)
-    return rgb,alpha>0
+    # Native ortho cutline alpha can stay opaque over zero-RGB renderer holes.
+    # Treat that exact background value as absent visible imagery too.
+    return rgb,(alpha>0)&np.any(rgb!=0,axis=-1)
 
 
 def displacement(source,reference,mask,metres_per_pixel):
@@ -101,9 +104,10 @@ def main():
     paired_summary=dict(common_valid_windows=len(paired),total_windows=len(records),
         windows=[dict(name=w['name'],control_m=w['diagnostics']['control']['median_match_displacement_m'],
                       candidate_m=w['diagnostics']['candidate']['median_match_displacement_m']) for w in paired])
-    result=dict(policy='Fixed geographic windows, bounded <=512px reads; no fitted image alignment applied. Display 512px; displacement measured at reference 0.5m scale. Product labels identify each surface method; compare matching methods when attributing an effect.',
+    result=dict(review_script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),input_manifest_sha256=hashlib.sha256(args.manifest.read_bytes()).hexdigest(),policy='Fixed geographic windows, bounded <=512px reads; no fitted image alignment applied. Display 512px; displacement measured at reference 0.5m scale. Product labels identify each surface method; compare matching methods when attributing an effect.',
         products=products,metadata=metadata,windows=records,summary=summary,paired_summary=paired_summary,contact_sheets=contact,
         default_pair=spec.get('default_pair',['control','candidate']),
+        coverage_definition='Fraction with nonzero alpha AND at least one nonzero RGB channel. Exact black renderer background is excluded; this measures visible imagery, not geometric truth. Very dark nonzero imagery remains valid.',
         warning='Summary populations can differ. Compare individual common valid windows, report failures, and visually check seam/coverage behavior. These diagnostics alone do not certify improvement.')
     (out/'manifest.json').write_text(json.dumps(result,indent=2)+'\n')
     payload=json.dumps(result).replace('<','\\u003c')

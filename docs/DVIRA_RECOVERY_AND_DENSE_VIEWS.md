@@ -174,3 +174,31 @@ None of these measurements yet establishes a generally improved replacement.
 Finish the paired depth/surface/appearance comparisons, retain coverage and valid
 ground islands, and use the separately validated 85 degree full 3D texturing when
 presenting a candidate. Report missing coverage alongside conditional accuracy.
+
+## Visible-image coverage and matched products
+
+The original-controls and recovered-controls unrefined surfaces are complete.
+Historical upper-layer probes fall from4 to0 against the matched control (the
+original unrefined baseline had18). Covered5m mesh cells increase61,072→61,348,
+with683lost and959added. Shared held-out surface-ray XY P90 falls22.26→20.46m;
+photographic correlation does not broadly improve. These remain coarse surfaces,
+not a replacement for the preserved photographically refined result.
+
+Use actual ortho visibility separately from mesh footprint. On a common1m grid
+inside the fixed cutline, recovered-SCAN unrefined85 visible coverage is98.95%
+versus98.66% in its matched control; preserved refined/nadir ortho coverage is
+99.85% and is contextual. At the historical defect160m window the matched change
+is90.95%→93.13%, still below the preserved refined context99.11%.
+
+An initial new overview audit incorrectly specified `dstNodata=0` while warping
+alpha as data. GDAL changed valid zeros to1, producing false100% coverage. That
+diagnostic was corrected and archived; source orthos were unchanged, with all four
+renderer-receipt hashes rechecked. The pre-existing per-window alpha review
+already honored the source alpha. Reviews now explicitly exclude exact-zero RGB
+background as well, retain nonzero dark pixels, and record script/manifest SHA256s.
+This is visible-image validity, not a geometric correctness or survey metric.
+
+The detached northern ground component is outside the fixed ortho cutline:
+uncut native textured coverage exists there while the cut product is blank.
+Its mesh/point evidence and footprint changes must be evaluated separately from
+ortho coverage. No cutline was changed in the paired reconstruction comparisons.
