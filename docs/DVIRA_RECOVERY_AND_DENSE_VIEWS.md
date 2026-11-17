@@ -98,7 +98,46 @@ The accepted mesh, ortho and viewer assets were not targets of these runs. An
 interrupted experimental fast stage revisited its shared rectified image cache;
 all 326 saved pre-run recovery inputs still matched decoded source pixels exactly
 at 960×540. Subsequent camera-product runs use private caches and read-only source
-mounts. The interrupted output is retained separately for diagnosis.
+mounts. A full-cache check found two interrupted derived TIFFs outside that saved
+cohort. They were restored from earlier cache copies after exact rectified-camera
+agreement; the damaged bytes and repair identities were retained. No raw imagery
+or calibration was lost. Both private fast arms subsequently checked all 1,696
+source/output image byte identities. The interrupted output is retained separately
+for diagnosis.
+
+Both fresh automatic-neighbor camera depth arms are complete. Preliminary raw
+cloud diagnostics are more promising than the sparse bearing scores: occupied
+5 m cells increased from 59,242 in the matched control to 59,349 with recovered
+SCAN. In the fixed historical artifact window enlarged by 25 m on every side,
+points more than 40 m above the old lower surface decreased from 6,050 to 447.
+The old lower surface is only a relative diagnostic, not ground truth. These are
+point-population measurements, not a mesh acceptance result; shifted artifacts,
+missing coverage and new errors elsewhere still need checking. The matched mesh,
+photographic, held-out surface and 85-degree texture comparisons are running.
+
+The original native visibility-filtered cloud still supports 86 of 96 historical
+false-layer probes within 1 m, exactly as the original raw cloud does. Simply
+switching that existing graph-cut input does not remove the known artifact.
+The complementary-neighbor warm run supports 82 of 96, so its raw-cloud evidence
+does not yet show a material repair.
+
+Its completed unrefined mesh also keeps the upper layer at all 18 historical
+5 m lattice probes. It retains 98.36% of baseline covered cells, losing 997 and
+adding 721 (60,654 covered versus 60,930). Its common held-out surface-ray check
+does not materially improve. This neighbor policy is not an accepted replacement.
+
+The known false layer is outside the original six geographic ortho windows.
+An additional evaluation window is frozen from the historical layer-audit
+bounding box, enlarged to 160 m context, with 80 m and 25.6 m detail views. These
+coordinates never feed frame selection, controls, fusion or meshing. Ten points
+in the unchanged 265-point photographic sample fall in that context window;
+regional summaries can label their existing scores without resampling points or
+changing source/target photographs. Sparse diagnostic support must be reported.
+
+All 18 fixed-window automatic registrations to the reference failed descriptor
+or local-fit guards. Their image crops remain usable for review; the missing
+registration scores cannot establish an alignment improvement. Do not substitute
+the number of failed fits for an accuracy metric.
 
 ## Reproduction artifacts and remaining acceptance
 
