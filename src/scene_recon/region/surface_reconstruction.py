@@ -27,7 +27,9 @@ def run(stage,spec,root):
         print('Verified completed',stage,flush=True);return
     if stage=='graphcut':
         output=root/'graphcut.mvs'
-        args=[str(ENGINE/'ReconstructMesh'),str(source),'--output-file',str(output),'--min-point-distance',str(cfg['min_point_distance_px']),'--constant-weight','1','--target-face-num',str(cfg['target_faces']),'--crop-to-roi','0']
+        constant=cfg.get('mesh_constant_weight',True)
+        if type(constant) is not bool:raise ValueError('mesh_constant_weight must be a boolean')
+        args=[str(ENGINE/'ReconstructMesh'),str(source),'--output-file',str(output),'--min-point-distance',str(cfg['min_point_distance_px']),'--constant-weight',str(int(constant)),'--target-face-num',str(cfg['target_faces']),'--crop-to-roi','0']
     else:
         previous=json.loads((root/'graphcut-complete.json').read_text())
         if previous['inputs']!=signature or identity(previous['mesh']['path'])!=previous['mesh']:raise ValueError('Unverified graph-cut input')
