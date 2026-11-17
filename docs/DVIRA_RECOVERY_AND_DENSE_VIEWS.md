@@ -145,6 +145,49 @@ Its completed unrefined mesh also keeps the upper layer at all 18 historical
 adding 721 (60,654 covered versus 60,930). Its common held-out surface-ray check
 does not materially improve. This neighbor policy is not an accepted replacement.
 
+### Completed paired coarse comparisons and search-range diagnosis
+
+The two fresh automatic-depth camera arms produced 61,072 versus 61,348 covered
+5 m cells. The recovered-control arm loses 683 control cells and adds 959,
+retaining 98.88%. At the old false-layer probes the fresh control already reduces
+18 upper hits to 4; recovered controls remove the remaining 4. Attribute 4→0 to
+the added controls, rather than attributing the full historical 18→0 change.
+The matched 585 common held-out surface-ray observations improve P90 XY error
+22.26→20.46 m, while 581 common photographic comparisons show a small median
+correlation change of −.0031. This is a local geometry improvement with mixed
+photographic evidence, not proof of a generally better final product.
+
+The conservative contradiction policy removes 55,903 of 48,883,793 raw points
+(0.114%). Its remeshed surface retains 99.85% of baseline covered cells but still
+hits the old upper layer at 17/18 locations. On 586 common held-out rays P90 is
+22.37→22.45 m; photographic median change is −.00025 on 582 comparisons. Unknown
+evidence was retained as specified. This policy does not repair the main defect.
+
+A subsequent read-only depth-range audit traces each artifact probe's **same
+image ray** to the independent DTM, rather than comparing vertical heights at the
+artifact's XY. All 347 smooth valid probe/map observations in the eight strongest
+supporting images intersect estimated terrain beyond their native search limits:
+far limits 316–503 m; zero-offset terrain intersections 648–1,230 m depending on
+image/pixel. All remain outside with common DTM height offsets −10 and +10 m.
+These are camera-Z depths, not Euclidean ranges. The DTM is coarse (25×32 m), has
+unverified absolute height and describes bare earth; these are sensitivity tests,
+not surveyed per-pixel ground truth or a guarantee that widening bounds works.
+
+The pinned fork's `SceneDensify.cpp::InitDepthMap` initializes limits from sparse
+point depths with factors .9/1.1. `DepthMap.cpp` uses them in random sampling,
+propagation acceptance and depth perturbation, then saves them unchanged in
+the depth-map header. Thus these headers are search limits, not merely the
+minimum/maximum surviving output pixels. Warm refinement inherits these limits.
+The negative neighbor result therefore does not rule out benefits from better
+neighbors **combined with valid terrain-inclusive search bounds**. Added views
+cannot recover depths excluded from the search. This is separate from the cold
+explicit-neighbor initialization defect described above.
+
+The independent COLMAP test is running with corrected fixed-camera export and
+real GPU PatchMatch. No final point cloud or mesh result is claimed yet. Full
+paired native photographic refinement, 85° textures and like-for-like 3D orthos
+are queued after all four coarse comparisons; current best is preserved.
+
 The known false layer is outside the original six geographic ortho windows.
 An additional evaluation window is frozen from the historical layer-audit
 bounding box, enlarged to 160 m context, with 80 m and 25.6 m detail views. These
