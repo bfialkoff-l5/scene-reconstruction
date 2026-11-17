@@ -1,0 +1,81 @@
+--- a/libs/tex/settings.h
++++ b/libs/tex/settings.h
+@@ -94,6 +94,9 @@
+     bool keep_unseen_faces = false;
+     bool nadir_mode = false;
+ 
++    // Degrees from the face normal; keep the upstream full3D default.
++    float max_view_angle = 75.0f;
++
+     int max_texture_size = 8 * 1024;
+ };
+ 
+--- a/libs/tex/calculate_data_costs.cpp
++++ b/libs/tex/calculate_data_costs.cpp
+@@ -209,7 +209,7 @@
+                     if (viewing_angle < 0.0f || viewing_direction.dot(view_to_face_vec) < 0.0f)
+                         continue;
+ 
+-                    if (std::acos(viewing_angle) > MATH_DEG2RAD(settings.nadir_mode ? 90.0f : 75.0f))
++                    if (std::acos(viewing_angle) > MATH_DEG2RAD(settings.nadir_mode ? 90.0f : settings.max_view_angle))
+                         continue;
+                 }
+ 
+--- a/apps/texrecon/arguments.cpp
++++ b/apps/texrecon/arguments.cpp
+@@ -8,6 +8,7 @@
+  */
+ 
+ #include "arguments.h"
++#include <cmath>
+ #include "util/file_system.h"
+ 
+ #define SKIP_GLOBAL_SEAM_LEVELING "skip_global_seam_leveling"
+@@ -20,6 +21,7 @@
+ #define NADIR_MODE    "nadir_mode"
+ #define NUM_THREADS "num_threads"
+ #define MAX_TEXTURE_SIZE "max_texture_size"
++#define MAX_VIEW_ANGLE "max_view_angle"
+ 
+ Arguments parse_args(int argc, char **argv) {
+     util::Arguments args;
+@@ -95,6 +97,8 @@
+         "How many threads to use. Set 1 for determinism.");
+     args.add_option('\0', MAX_TEXTURE_SIZE, true,
+         "Maximum size of output textures.");
++    args.add_option('\0', MAX_VIEW_ANGLE, true,
++        "Maximum full3D viewing angle from face normal in degrees (0,90], default75. Nadir mode retains90.");
+     args.parse(argc, argv);
+ 
+     Arguments conf;
+@@ -156,6 +160,12 @@
+                 conf.write_intermediate_results = false;
+             } else if (i->opt->lopt == NUM_THREADS) {
+                 conf.num_threads = std::stoi(i->arg);
++            } else if (i->opt->lopt == MAX_VIEW_ANGLE) {
++                std::size_t parsed = 0;
++                conf.settings.max_view_angle = std::stof(i->arg, &parsed);
++                if (parsed != i->arg.size() || !std::isfinite(conf.settings.max_view_angle)
++                    || conf.settings.max_view_angle <= 0.0f || conf.settings.max_view_angle > 90.0f)
++                    throw std::invalid_argument("max_view_angle must be finite and in (0,90]");
+             } else if (i->opt->lopt == MAX_TEXTURE_SIZE) {
+                 conf.settings.max_texture_size = std::stoi(i->arg);
+             } else {
+@@ -166,6 +176,9 @@
+             throw std::invalid_argument("Invalid short option");
+         }
+     }
++
++    if (conf.settings.nadir_mode && conf.settings.max_view_angle != 75.0f)
++        throw std::invalid_argument("max_view_angle applies to full3D texturing only");
+ 
+     if (conf.settings.nadir_mode){
+         // Always set to area
+@@ -188,6 +201,7 @@
+         << "Output prefix: \t" << out_prefix << std::endl
+         << "Datacost file: \t" << data_cost_file << std::endl
+         << "Labeling file: \t" << labeling_file << std::endl
++        << "Maximum full3D view angle: \t" << settings.max_view_angle << std::endl
+         << "Data term: \t" << choice_string<tex::DataTerm>(settings.data_term) << std::endl
+         << "Smoothness term: \t" << choice_string<tex::SmoothnessTerm>(settings.smoothness_term) << std::endl
+         << "Outlier removal method: \t" << choice_string<tex::OutlierRemoval>(settings.outlier_removal) << std::endl

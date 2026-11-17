@@ -1,0 +1,40 @@
+{
+  "base_image": "sha256:6540018edf6468ba9f2cedc6ef73876e179123f803d603b1de3dada413ccc121",
+  "archives": [
+    {
+      "name": "mvs-texturing",
+      "revision": "c5a4d0c9a434553533c6e39d426e349fcfa5f48d",
+      "url": "https://codeload.github.com/OpenDroneMap/mvs-texturing/tar.gz/c5a4d0c9a434553533c6e39d426e349fcfa5f48d",
+      "sha256": "295b11cb35c85f44908294bc89cd7d4f1057dee0016cc4cd35a5ed01570766f8",
+      "file": "mvs-texturing.tar.gz"
+    },
+    {
+      "name": "mve",
+      "revision": "90f13c18f92db6089c06c8c2451e283911f5f634",
+      "url": "https://codeload.github.com/OpenDroneMap/mve/tar.gz/90f13c18f92db6089c06c8c2451e283911f5f634",
+      "sha256": "f4d0d76a925d7482d14c2050b4488718c824947a3895eac196eac70ef19fc699",
+      "file": "mve.tar.gz"
+    },
+    {
+      "name": "mapmap",
+      "revision": "fa526e0963ca3e431a02aa7b9e87b85ba8a8e304",
+      "url": "https://codeload.github.com/dthuerck/mapmap_cpu/tar.gz/fa526e0963ca3e431a02aa7b9e87b85ba8a8e304",
+      "sha256": "01ab05c7f7e6e14f5a54bc2111f6af382b148a504670a30b42b70b1851767e39",
+      "file": "mapmap.tar.gz"
+    },
+    {
+      "name": "rayint",
+      "revision": "ad9f826a8b134090511709e5813a8ba56dc2e837",
+      "url": "https://codeload.github.com/pierotofy/rayint/tar.gz/ad9f826a8b134090511709e5813a8ba56dc2e837",
+      "sha256": "7ed6d0af9ba58cb359eaed25bd87fa818507abe41fe56cf7ff9929dd953212a7",
+      "file": "rayint.tar.gz"
+    },
+    {
+      "name": "eigen",
+      "revision": "3.3.2",
+      "url": "https://gitlab.com/libeigen/eigen/-/archive/3.3.2/eigen-3.3.2.tar.gz",
+      "sha256": "8d7611247fba1236da4dee7a64607017b6fb9ca5e3f0dc44d480e5d33d5663a5",
+      "file": "eigen.tar.gz"
+    }
+  ]
+}
