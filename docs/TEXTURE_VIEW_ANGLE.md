@@ -49,6 +49,14 @@ and quality of newly covered pixels against held-out source images. Increasing
 coverage alone is insufficient. Orthophotos use the separate nadir pass, so this
 full3D change specifically addresses mesh/source-frame render coverage.
 
+The appearance report includes `newly_covered` and `lost_coverage` patch counts
+and their source-image correlation, alongside the unchanged common-visible
+paired scores. Per-product source correlation is also retained for all covered
+patches. These scores use each product's visible pixels; they are descriptive
+quality checks, not a replacement for paired comparisons or independent survey
+accuracy. The reporting extension was checked against the saved current-best
+comparison: prior coverage, per-frame and paired measurements remain identical.
+
 The initial Dvira experiment uses the same 1,696-frame refined graph-cut 2M
 surface, cameras and calibration, with original assets mounted read-only. It
 does not rerun SfM, depth, geometry or SCAN. Bulk texture/array caches use NVMe;

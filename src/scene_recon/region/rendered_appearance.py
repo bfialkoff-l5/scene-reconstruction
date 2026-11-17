@@ -20,14 +20,27 @@ def run(folder,output,control,candidate):
                 if source_mask.mean()<.9 or source[source_mask].std()<3:continue
                 attempts+=1;covered={key:float((masks[key][p]&source_mask).mean())>=.9 for key in [control,candidate]}
                 for key in covered:counts[key]+=int(covered[key])
-                row=dict(shot=name,x=x,y=y,covered=covered,scores={})
+                row=dict(shot=name,x=x,y=y,covered=covered,scores={},single_scores={})
+                # Score each covered product independently as well. Otherwise
+                # the newly recovered part of a coverage fix is never assessed.
+                for key in [control,candidate]:
+                    if covered[key]:
+                        own=source_mask&masks[key][p]
+                        row['single_scores'][key]=zncc(source[own],renders[key][p][own])
                 if all(covered.values()):
                     common=source_mask&masks[control][p]&masks[candidate][p];row['scores']={key:zncc(source[common],renders[key][p][common]) for key in [control,candidate]};row['gain']=row['scores'][candidate]-row['scores'][control]
                 rows.append(row)
     def summarize(values):
         gains=[r['gain'] for r in values if 'gain' in r]
         return dict(common_patches=len(gains),median_gain=float(np.median(gains)) if gains else None,mean_gain=float(np.mean(gains)) if gains else None,improve_over_point02=sum(v>.02 for v in gains),worsen_over_point02=sum(v<-.02 for v in gains))
-    result=dict(control=control,candidate=candidate,source_eligible_patches=attempts,covered_patches=counts,paired=summarize(rows),by_frame={name:summarize([r for r in rows if r['shot']==name]) for name in manifest['plan']['shots']},rows=rows,method='Fixed32x32pixel grid on the saved bounded render (overview or native-detail crop as recorded in its manifest); only source texture/black-border eligibility, all missing rendered coverage counted. Correlation uses common visible pixels; constant rendered patches score0. No fitted image alignment or candidate-dependent source-patch reselection.',limitations=manifest['method'])
+    def coverage_quality(values,key):
+        scores=[r['single_scores'][key] for r in values if key in r['single_scores']]
+        return dict(patches=len(scores),median_zncc=float(np.median(scores)) if scores else None,
+                    mean_zncc=float(np.mean(scores)) if scores else None,
+                    nonpositive=sum(v<=0 for v in scores))
+    gained=[r for r in rows if r['covered'][candidate] and not r['covered'][control]]
+    lost=[r for r in rows if r['covered'][control] and not r['covered'][candidate]]
+    result=dict(control=control,candidate=candidate,source_eligible_patches=attempts,covered_patches=counts,paired=summarize(rows),by_frame={name:summarize([r for r in rows if r['shot']==name]) for name in manifest['plan']['shots']},newly_covered=coverage_quality(gained,candidate),lost_coverage=coverage_quality(lost,control),all_covered_quality={k:coverage_quality(rows,k) for k in [control,candidate]},rows=rows,method='Fixed32x32pixel grid on the saved bounded render (overview or native-detail crop as recorded in its manifest); only source texture/black-border eligibility, all missing rendered coverage counted. Paired correlation uses common visible pixels; constant rendered patches score0. Newly covered patches are additionally scored against source on candidate-visible pixels. No fitted image alignment or candidate-dependent source-patch reselection.',limitations=manifest['method'])
     atomic_json(output,result);return result
 
 def main():
