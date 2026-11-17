@@ -1,0 +1,118 @@
+# Reconstruction-guided SCAN recovery and dense-view refinement
+
+Experimental workflow, 2026-11-17. No accepted recipe/default or published best
+reconstruction has been replaced. The comparison site is Dvira; implementations
+consume explicit frame/camera/terrain inputs and contain no Dvira coordinates,
+hand-selected cleanup regions, semantic labels or acquisition-flight quotas.
+
+## Procedure and separation of effects
+
+1. Start from the shared calibrated-camera reconstruction and its native depth
+   baseline. Freeze input frame identities, camera model, reference-map provider
+   and original control partitions.
+2. `region.scan_recovery` retries every registered frame whose original SCAN
+   status is unresolved or absent. Use solved rectified images and calibration;
+   replace render-seed rotation and same-UTM XY, retaining VizNav's native
+   original-CSV ellipsoidal height conversion. Reconstruction Z has an unverified
+   datum and is never silently substituted. Keep the native spatial-holdout and
+   fresh-rematch checks unchanged. Record complete native match/pose evidence.
+3. `region.recovery_controls` converts fresh rectified pixels through the refined
+   perspective bearing and raw Brown projection. Require <=.01 px numerical
+   roundtrip. Keep all original control records and indices unchanged, including
+   geographic/capture holdouts. Apply deterministic 4×4 image bins,25 m map density
+   cap 16 on the new pool, with combined 20k cap; use equal X/Y uncertainty and
+   separate altitude policy. No matcher-score or semantic weighting.
+4. Compare two adjustments from the same frozen observation graph: original
+   controls versus original plus recovered controls. Same fixed shared camera,
+   weak terrain height prior, gauge and latent anchor recipe. Evaluate both on
+   exactly the original holdouts and separately on the new cohort. No direct
+   comparison between mixtures with different held-out populations.
+5. Re-export consistent camera/point/rectified/NVM data and compute fresh native
+   automatic-neighbor depth for both camera arms. Use private rectified caches:
+   ODM may revisit undistortion even after a fixed-camera export. The optional
+   `scan_fast --private-rectified-images` copies the cache, then checks source
+   bytes and decoded output pixels. Bind source datasets read-only too.
+6. Independently test `region.depth_neighbors` on the original solved cameras.
+   Whole-scene mesh probes propose overlapping views with 1–45 degree convergence,
+   shared visibility and bounded range ratio. Preserve native neighbors and add
+   up to four complementary directions. Interleave them into the first eight
+   positions; do not merely append them. Refine copies of valid baseline depths.
+7. Compare whole-site meshes at the same 2 M face budget and constant unit weights.
+   Evaluate ground coverage, false layers and photographic consistency together.
+   Keep the accepted refined 85 degree result as context, and the old unrefined
+   graph-cut as the matched surface control.
+8. Test `region.depth_contradictions` using independent-direction free-space
+   evidence on every lattice surface. Unknown, occluded, rough and insufficient
+   evidence retain geometry. Any raw point subset must retain cameras, original
+   per-point view IDs, confidence, normals and colors. `scripts/mvs-subset.cpp`
+   applies an ordered mask through the installed native MVSI-v7 serialization;
+   its synthetic test checks retained bytes, including normals/colors.
+9. Run independent COLMAP stereo/fusion with the same frozen solved cameras and
+   source pixels. `region.colmap_fixed` exports a complete tracked sparse model,
+   manually specified dense neighbors and the explicit +.5 pixel measurement
+   convention. It does not perform SfM or camera adjustment. Compare before
+   selecting any new mesh/texturing result.
+
+## Exact native integration findings
+
+The pinned engine reports OpenMVS 2.2 but is the OpenDroneMap fork 355, with native
+interface serialization 7; the original OpenSfM sparse export uses interface 6.
+Relevant fork source was inspected and preserved with SHA 256s in the experiment.
+
+* `--output-view-neighbors-file` exports and returns early. Use it in a separate
+  parser smoke check, never in the actual depth command.
+* `LoadViewNeighbors` bypasses `SelectNeighborViews`, which ordinarily populates
+  `depthData.points`. A cold custom-neighbor run therefore initializes an empty
+  sparse depth support list and a 0.1–100 m search range. Our first explicit-list
+  trial produced only 54,739 points and is invalid as a view-quality comparison.
+  This bug was introduced into that test path; the accepted automatic-neighbor
+  baseline did not take it. `dense_resolution.validate_initialization` now refuses
+  custom lists without verified initial depth maps.
+* Native depth filtering consults its first eight neighbors, regardless of a
+  larger photometric view budget. The proposal ordering must account for this.
+* Warm-depth refinement copies valid maps, verifies their pose/resolution and
+  checks original inputs afterward. Requested IDs must roundtrip through the
+  native parser and appear in actual output depth headers. Missing references
+  retain native automatic eligibility; proposed supports need valid initial maps.
+
+## Measurements so far
+
+Of 1,696 registered frames,326 had no verified old SCAN result:123 unresolved and
+203 absent. Retrying them recovered 281 verified frames in 144 seconds. Deterministic
+thinning appended 4,066 controls, of which 2,445 are training controls; all 13,951
+original controls remain unchanged.
+
+Both matched camera adjustments converged. Original held-out bearing errors are
+roughly unchanged. On the new geographic-heldout cohort, P95 fell 11.64→10.34 m;
+new capture-heldout P95 fell 11.75→10.91 m. Photographic mean reprojection increased
+slightly,1.379→1.388 px. These are mixed sparse-stage results, not proof that dense
+surfaces or orthophotos improved.
+
+The whole-site neighbor proposal added 6,784 views,5,667 from different flights
+without a flight-count requirement. The eight artifact-supporting reference
+frames obtained additional 11–33 degree proposals. The corrected warm-depth test
+completed with 48.19 M points versus 48.88 M in the original raw cloud; actual requested
+neighbor IDs were verified. Similar point count is not a quality verdict.
+
+The accepted mesh, ortho and viewer assets were not targets of these runs. An
+interrupted experimental fast stage revisited its shared rectified image cache;
+all 326 saved pre-run recovery inputs still matched decoded source pixels exactly
+at 960×540. Subsequent camera-product runs use private caches and read-only source
+mounts. The interrupted output is retained separately for diagnosis.
+
+## Reproduction artifacts and remaining acceptance
+
+Actual specs, source snapshots, pinned-image IDs, command logs and receipts:
+`scan-improvements-20261116/dvira-recovery-neighbors-20261117`. Bulk reproducible
+caches use `/opt/dlami/nvme/dvira-recovery-neighbors-20261117`; compact SCAN evidence,
+code and receipts remain on EBS. Current best assets remain separately preserved.
+
+The independent image is official COLMAP 20261109.9263, pinned by digest
+`sha256:4ffca49467bed9f1aef6944c5822d3da3b9257b3253fb4f0e22c012673185d98`.
+It reports 4.3.0.dev 0 with CUDA. Fixed-camera export verifies projection convention
+error below 1e-8 pixels. Runtime preparation is not a completed dense comparison.
+
+None of these measurements yet establishes a generally improved replacement.
+Finish the paired depth/surface/appearance comparisons, retain coverage and valid
+ground islands, and use the separately validated 85 degree full 3D texturing when
+presenting a candidate. Report missing coverage alongside conditional accuracy.

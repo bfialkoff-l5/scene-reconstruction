@@ -6,6 +6,7 @@ This is an experimental derivative, never a production recipe or baseline edit.
 """
 from __future__ import annotations
 import argparse
+import os
 import json
 from pathlib import Path
 import shutil
@@ -31,6 +32,10 @@ def apply_affine(rec, affine):
         point.coordinates = a @ point.coordinates + b
 
 
+def require_safe_pixel_cache(source, private):
+    if not private and os.access(Path(source)/'opensfm/undistorted/images',os.W_OK):
+        raise ValueError('Shared rectified pixels require a read-only source mount or --private-rectified-images')
+
 def run(args):
     from opensfm import dataset
     from opensfm.actions import undistort, export_visualsfm, export_ply
@@ -38,6 +43,8 @@ def run(args):
     boundary_source=getattr(args,'boundary_source',None)
     boundary_hash=sha(boundary_source) if boundary_source is not None else None
     fitted_export=getattr(args,'export_fitted_graph',False)
+    private_pixels=getattr(args,'private_rectified_images',False)
+    require_safe_pixel_cache(source,private_pixels)
     candidate = args.candidate/'reconstruction.json'
     result = json.loads((args.candidate/'result.json').read_text())
     if result['candidate_sha256'] != sha(candidate):
@@ -51,6 +58,7 @@ def run(args):
     completed = args.output/'result.json'
     if completed.exists():
         saved = json.loads(completed.read_text())
+        if bool(saved.get('private_rectified_images',False))!=private_pixels:raise ValueError('Completed rectified cache policy differs')
         if saved['candidate_sha256'] != sha(candidate) or saved.get('boundary_source_sha256')!=boundary_hash or bool(saved.get('fitted_export'))!=fitted_export or saved['ortho_sha256'] != sha(Path(saved['ortho'])):
             raise ValueError('Completed fast result changed')
         print('Verified completed fast product', completed, flush=True)
@@ -59,6 +67,15 @@ def run(args):
         raise ValueError('Partial fast derivative exists; inspect before retrying')
     args.output.mkdir(parents=True, exist_ok=True)
     clone_dataset(source, target, originals)
+    private_pixel_hashes={}
+    if private_pixels:
+        images=target/'opensfm/undistorted/images'
+        if not images.is_symlink():raise ValueError('Expected shared rectified cache before isolation')
+        parent_images=images.resolve();pending=images.with_name('images.private-pending')
+        shutil.copytree(parent_images,pending,symlinks=False)
+        private_pixel_hashes={p.name:sha(p) for p in pending.iterdir() if p.is_file()}
+        images.unlink();pending.rename(images)
+        atomic_json(args.output/'rectified-inputs.json',dict(source=str(parent_images),sha256=private_pixel_hashes))
     shutil.copy2(candidate, target/'opensfm/reconstruction.json')
     data = dataset.DataSet(str(target/'opensfm'))
     export_report=None
@@ -126,6 +143,18 @@ def run(args):
         product_boundary_distance=boundary_distance(boundary_source,raw,transform,args.output/'initial-region-boundary.json')
     print('Rebuilt rectified geometry, NVM and sparse PLY; starting native fast products', flush=True)
     native(target, mission, 'fast',product_boundary_distance=product_boundary_distance)
+    pixel_checks={}
+    if private_pixels:
+        import cv2
+        for name,digest in private_pixel_hashes.items():
+            original=parent_images/name;candidate_image=images/name
+            if sha(original)!=digest:raise ValueError('Original source pixels changed: '+name)
+            identical_bytes=sha(candidate_image)==digest
+            if not identical_bytes:
+                original_pixels=cv2.imread(str(original),cv2.IMREAD_UNCHANGED);output_pixels=cv2.imread(str(candidate_image),cv2.IMREAD_UNCHANGED)
+                if original_pixels is None or output_pixels is None or not np.array_equal(original_pixels,output_pixels):raise ValueError('Fixed-camera rectified pixels changed: '+name)
+            pixel_checks[name]=dict(identical_bytes=identical_bytes,decoded_pixels_verified=True)
+        atomic_json(args.output/'rectified-pixel-check.json',pixel_checks)
     if {p:sha(target/'opensfm'/p) for p in inputs} != inputs:
         raise ValueError('Fast stage changed candidate geometry')
     if frozen(source) != originals:
@@ -141,6 +170,7 @@ def run(args):
         boundary_policy='Native buffer derived to contain initial automatic region' if boundary_source else 'Native camera-center auto-boundary',
         product_boundary_distance=product_boundary_distance,
         geometry_unchanged_during_products=True, fixed_camera_rectified_pixels_reused=True,
+        private_rectified_images=private_pixels,private_pixel_checks=len(pixel_checks),
         rectified_poses_verified=True, ortho=str(ortho), ortho_sha256=sha(ortho),
         raster=dict(width=raster.RasterXSize,height=raster.RasterYSize,
                     geotransform=raster.GetGeoTransform(),projection=raster.GetProjection())))
@@ -195,6 +225,7 @@ def main():
     parser.add_argument('--candidate', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--boundary-source',type=Path,help='Recorded initial reconstruction boundary GPKG; experimental product-only policy')
+    parser.add_argument('--private-rectified-images',action='store_true',help='Isolate rectified cache before ODM; verify original and decoded output pixels afterward')
     parser.add_argument('--export-fitted-graph',action='store_true',help='Experimental faithful graph export plus native triangulation-angle screen')
     run(parser.parse_args())
 
