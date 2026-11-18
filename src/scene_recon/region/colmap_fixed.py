@@ -23,9 +23,20 @@ def rectified_observation(raw_camera,rectified_camera,raw_normalized):
     return rectified_camera.project(raw_camera.pixel_bearing(raw_normalized))
 
 
+def ensure_stereo_output_dirs(output):
+    """COLMAP PatchMatch writes into these folders but does not create them."""
+    for name in ['depth_maps','normal_maps','consistency_graphs']:
+        folder=Path(output)/'stereo'/name
+        folder.mkdir(parents=True,exist_ok=True)
+        # Fail before hours of GPU work if the actual worker cannot write here.
+        import tempfile
+        with tempfile.TemporaryFile(dir=folder):
+            pass
+
+
 def prepare(cfg,output):
     from opensfm import dataset
-    output=Path(output);output.mkdir(parents=True,exist_ok=True);sfm=Path(cfg['opensfm']);source=dataset.DataSet(str(sfm));raw=source.load_reconstruction()[0];data=source.undistorted_dataset();rec=data.load_undistorted_reconstruction()[0];tracks=source.load_tracks_manager();shot_ids=data.load_undistorted_shot_ids();raw_names={rect_name:raw_name for raw_name,children in shot_ids.items() for rect_name in children};names=sorted(rec.shots);index={n:i+1 for i,n in enumerate(names)};cameras=sorted(rec.cameras);camid={n:i+1 for i,n in enumerate(cameras)}
+    output=Path(output);output.mkdir(parents=True,exist_ok=True);ensure_stereo_output_dirs(output);sfm=Path(cfg['opensfm']);source=dataset.DataSet(str(sfm));raw=source.load_reconstruction()[0];data=source.undistorted_dataset();rec=data.load_undistorted_reconstruction()[0];tracks=source.load_tracks_manager();shot_ids=data.load_undistorted_shot_ids();raw_names={rect_name:raw_name for raw_name,children in shot_ids.items() for rect_name in children};names=sorted(rec.shots);index={n:i+1 for i,n in enumerate(names)};cameras=sorted(rec.cameras);camid={n:i+1 for i,n in enumerate(cameras)}
     inputs=dict(config=cfg,raw_geometry=identity(sfm/'reconstruction.json'),rectified=identity(sfm/'undistorted/reconstruction.json'),tracks=identity(sfm/'tracks.csv'),shot_ids=identity(sfm/'undistorted/undistorted_shot_ids.json'),neighbors=identity(cfg['neighbors']),algorithm=identity(__file__))
     if (output/'prepare.json').exists():
         old=json.loads((output/'prepare.json').read_text())

@@ -1,8 +1,26 @@
 import json
+import pytest
 import numpy as np
 from scene_recon.region.scan_recovery import pending_frames
 from scene_recon.region.depth_neighbors import complement
-from scene_recon.region.colmap_fixed import colmap_pixel,rectified_observation
+from scene_recon.region.colmap_fixed import colmap_pixel,rectified_observation,ensure_stereo_output_dirs
+
+
+def test_colmap_dense_output_layout_is_writable_and_idempotent(tmp_path):
+    ensure_stereo_output_dirs(tmp_path)
+    output=tmp_path/'stereo/depth_maps/completed.photometric.bin'
+    output.write_bytes(b'preserved')
+    ensure_stereo_output_dirs(tmp_path)
+    assert output.read_bytes()==b'preserved'
+    assert (tmp_path/'stereo/normal_maps').is_dir()
+    assert (tmp_path/'stereo/consistency_graphs').is_dir()
+
+
+def test_colmap_dense_output_layout_rejects_file_collision(tmp_path):
+    (tmp_path/'stereo').mkdir()
+    (tmp_path/'stereo/depth_maps').write_bytes(b'wrong layout')
+    with pytest.raises(FileExistsError):
+        ensure_stereo_output_dirs(tmp_path)
 from scene_recon.region.depth_contradictions import veto
 
 
