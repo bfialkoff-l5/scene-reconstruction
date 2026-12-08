@@ -28,7 +28,10 @@ class GuardLimits:
     k3_abs_max: float = 1.5
     p1_abs_max: float = 0.05
     p2_abs_max: float = 0.05
-    focal_runaway_ratio: float = 0.45
+    # The only input prior is a nominal FOV, which may be diagonal, rounded, or
+    # substantially inaccurate.  Permit focal to move by up to 100% when the
+    # held-out and covariance guards independently support that correction.
+    focal_runaway_ratio: float = 1.0
     distortion_runaway_abs: float = 0.5
     max_train_reproj_increase_px: float = 0.25
     max_condition_number: float = 1e8

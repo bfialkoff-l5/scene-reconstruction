@@ -53,8 +53,8 @@ TIER_RETRY_ORDER: tuple[str, ...] = ("compact", "medium", "baseline")
 
 
 def calibration_camera_id(*, width: int, height: int) -> str:
-    """Camera key that binds to EXIF-less PNGs (matches production Camera.camera_id)."""
-    return f"v2   {width} {height} brown 0.85"
+    """Camera key OpenSfM assigns to metadata-free calibration PNGs."""
+    return f"v2 unknown unknown {width} {height} brown 0.0"
 
 
 from scene_recon.calibration.frame_extract import frame_image_name

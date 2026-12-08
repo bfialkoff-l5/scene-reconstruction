@@ -252,10 +252,7 @@ def exported_fixed_values(
         status = parameter_status.get(name)
         if status == PARAMETER_STATUS_ACCEPTED:
             continue
-        if status == PARAMETER_STATUS_UNSUPPORTED:
-            values[name] = 0.0
-        else:
-            values[name] = fixed_parameter_value(name, seed_camera)
+        values[name] = fixed_parameter_value(name, seed_camera)
     return values
 
 
@@ -297,7 +294,7 @@ def reset_camera_for_candidate_mask(
     for name in BROWN_PARAM_NAMES:
         index = BROWN_PARAM_INDEX[name]
         if parameter_status.get(name) == PARAMETER_STATUS_UNSUPPORTED:
-            values[name] = 0.0
+            values[name] = fixed_parameter_value(name, seed_camera)
         elif index in mask_set:
             values[name] = float(brown_params(camera)[index])
         else:

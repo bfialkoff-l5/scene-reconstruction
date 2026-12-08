@@ -217,6 +217,7 @@ def _run_stage_python(project_dir: Path, stage: str, log_path: Path) -> None:
     try:
         if stage == "extract_metadata":
             _run_extract_metadata(data)
+            _assert_expected_camera_binding(data, project_dir)
         elif stage == "detect_features":
             _run_detect_features(data)
         elif stage == "match_features":
@@ -225,6 +226,7 @@ def _run_stage_python(project_dir: Path, stage: str, log_path: Path) -> None:
             _run_create_tracks(data)
         elif stage == "reconstruct":
             _run_reconstruct(data)
+            _assert_expected_camera_binding(data, project_dir, check_reconstruction=True)
         elif stage == "compute_statistics":
             _run_compute_statistics(data)
         else:
@@ -238,6 +240,77 @@ def _run_extract_metadata(data) -> None:
     from opensfm.actions import extract_metadata
 
     extract_metadata.run_dataset(data)
+
+
+def _assert_expected_camera_binding(
+    data,
+    project_dir: Path,
+    *,
+    check_reconstruction: bool = False,
+) -> None:
+    manifest = json.loads(
+        (project_dir / "project_manifest.json").read_text(encoding="utf-8")
+    )
+    expected_camera_id = str(manifest["camera_id"])
+    image_names = [str(name) for name in manifest["image_names"]]
+
+    mismatched_images = {
+        image_name: data.load_exif(image_name).get("camera")
+        for image_name in image_names
+        if data.load_exif(image_name).get("camera") != expected_camera_id
+    }
+    if mismatched_images:
+        raise RuntimeError(
+            f"calibration camera override did not bind to images: {mismatched_images}"
+        )
+
+    overrides = json.loads(
+        (project_dir / "camera_models_overrides.json").read_text(encoding="utf-8")
+    )
+    models = json.loads(
+        (project_dir / "camera_models.json").read_text(encoding="utf-8")
+    )
+    if expected_camera_id not in models:
+        raise RuntimeError(
+            f"expected calibration camera {expected_camera_id!r} missing from camera_models.json"
+        )
+    expected_model = overrides[expected_camera_id]
+    actual_model = models[expected_camera_id]
+    parameter_names = (
+        "focal_x",
+        "focal_y",
+        "c_x",
+        "c_y",
+        "k1",
+        "k2",
+        "k3",
+        "p1",
+        "p2",
+    )
+    mismatched_parameters = {
+        name: (actual_model.get(name), expected_model.get(name))
+        for name in parameter_names
+        if abs(float(actual_model.get(name, 0.0)) - float(expected_model.get(name, 0.0)))
+        > 1e-12
+    }
+    if mismatched_parameters:
+        raise RuntimeError(
+            "calibration camera model differs from requested override: "
+            f"{mismatched_parameters}"
+        )
+
+    if check_reconstruction:
+        unexpected_shot_cameras = {
+            shot.id: shot.camera.id
+            for reconstruction in data.load_reconstruction()
+            for shot in reconstruction.shots.values()
+            if shot.camera.id != expected_camera_id
+        }
+        if unexpected_shot_cameras:
+            raise RuntimeError(
+                "reconstruction shots use unexpected cameras: "
+                f"{unexpected_shot_cameras}"
+            )
 
 
 def _run_detect_features(data) -> None:

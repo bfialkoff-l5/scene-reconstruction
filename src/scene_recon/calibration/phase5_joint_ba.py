@@ -937,11 +937,51 @@ def finalize_validated_polish(
             )
             return polished
 
-    polished.covariance_validated = False
-    polished.validated_mask = None
-    polished.pruned_from_mask = pruned_from_mask
-    polished.prune_attempts = prune_attempts
-    return polished
+    # Every accepted non-bootstrap stage already required valid covariance and
+    # optimized the complete cumulative mask.  If a redundant final polish
+    # becomes numerically singular, retain that exact covariance-backed state
+    # instead of turning a valid partial calibration into a total failure.
+    fallback = deepcopy(state)
+    export_status = export_parameter_status(
+        validated_mask=list(fallback.accepted_mask),
+        pruned_from_mask=pruned_from_mask,
+        supported_parameters=supported_parameters,
+    )
+    fallback.camera = camera_for_export(
+        fallback.camera,
+        seed_camera=fallback.seed_camera,
+        validated_mask=list(fallback.accepted_mask),
+        parameter_status=export_status,
+    )
+    fallback.stage_history = list(polished.stage_history)
+    fallback.covariance_validated = True
+    fallback.validated_mask = list(fallback.accepted_mask)
+    fallback.pruned_from_mask = pruned_from_mask
+    fallback.prune_attempts = prune_attempts
+    fallback.parameter_status = export_status
+    fallback.exported_fixed_values = exported_fixed_values(
+        seed_camera=fallback.seed_camera,
+        parameter_status=export_status,
+    )
+    finalize_path = checkpoint_dir / "polish" / "finalize.json"
+    finalize_path.parent.mkdir(parents=True, exist_ok=True)
+    write_checkpoint(
+        finalize_path,
+        {
+            "schema": "phase5_prune_finalize",
+            "fallback_to_last_accepted_stage": True,
+            "pruned_from_mask": pruned_from_mask,
+            "validated_mask": list(fallback.accepted_mask),
+            "prune_attempts": prune_attempts,
+            "exported_fixed_values": fallback.exported_fixed_values,
+            "parameter_status": export_status,
+            "camera": {
+                name: float(brown_params(fallback.camera)[index])
+                for index, name in enumerate(BROWN_PARAM_NAMES)
+            },
+        },
+    )
+    return fallback
 
 
 def run_staged_solver(

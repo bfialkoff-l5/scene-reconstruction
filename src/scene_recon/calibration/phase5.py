@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from scene_recon.calibration.intrinsics_io import OpenSfMBrownParams
 from scene_recon.calibration.manifest import Phase5Manifest
 from scene_recon.calibration.opensfm_dataset import BRANCH_BLIND
@@ -143,13 +145,18 @@ def build_initial_state_from_phase4(
         project_dir = Path(branch["project_dir"])
         bank_state = load_bank_from_project(project_dir, bank_id=bank_result["bank_id"])
         banks.append(bank_state)
+        bank_seed_camera = _load_verified_blind_seed(project_dir)
         if seed_camera is None:
-            from opensfm.dataset import DataSet
-
-            data = DataSet(str(project_dir))
-            recs = data.load_reconstruction()
-            if recs:
-                seed_camera = next(iter(recs[0].cameras.values()))
+            seed_camera = bank_seed_camera
+        elif not np.allclose(
+            brown_params(seed_camera),
+            brown_params(bank_seed_camera),
+            rtol=0.0,
+            atol=1e-12,
+        ):
+            raise RuntimeError(
+                f"Phase 4 blind camera seed differs across banks: {project_dir}"
+            )
         if params.max_banks is not None and len(banks) >= params.max_banks:
             break
     if not banks:
@@ -174,6 +181,59 @@ def build_initial_state_from_phase4(
     )
 
 
+def _load_verified_blind_seed(project_dir: Path):
+    from opensfm.dataset import DataSet
+
+    data = DataSet(str(project_dir))
+    reconstructions = data.load_reconstruction()
+    used_cameras = {
+        shot.camera.id: shot.camera
+        for reconstruction in reconstructions
+        for shot in reconstruction.shots.values()
+    }
+    if len(used_cameras) != 1:
+        raise RuntimeError(
+            f"expected exactly one camera used by Phase 4 blind shots in {project_dir}, "
+            f"got {sorted(used_cameras)}"
+        )
+
+    manifest = json.loads(
+        (project_dir / "project_manifest.json").read_text(encoding="utf-8")
+    )
+    expected_camera_id = str(manifest["camera_id"])
+    if set(used_cameras) != {expected_camera_id}:
+        raise RuntimeError(
+            f"Phase 4 blind shots use {sorted(used_cameras)}, expected {expected_camera_id!r}"
+        )
+
+    expected = manifest["parameters"]["brown_mapping"]["opensfm"]
+    expected_params = np.asarray(
+        [
+            expected["k1"],
+            expected["k2"],
+            expected["k3"],
+            expected["p1"],
+            expected["p2"],
+            expected["focal"],
+            expected["aspect_ratio"],
+            expected["c_x"],
+            expected["c_y"],
+        ],
+        dtype=float,
+    )
+    camera = used_cameras[expected_camera_id]
+    if not np.allclose(
+        brown_params(camera),
+        expected_params,
+        rtol=0.0,
+        atol=1e-12,
+    ):
+        raise RuntimeError(
+            f"Phase 4 blind camera differs from declared FOV seed in {project_dir}"
+        )
+    return deepcopy(camera)
+
+
 def run_phase5(
     *,
     run_dir: Path,
@@ -192,6 +252,7 @@ def run_phase5(
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     report_dir.mkdir(parents=True, exist_ok=True)
     public_report_dir.mkdir(parents=True, exist_ok=True)
+    archived_candidate = _archive_existing_candidate(run_dir, internal_dir)
 
     state = initial_state or build_initial_state_from_phase4(phase4_summary, params=params)
     fingerprint = build_resume_fingerprint(
@@ -256,6 +317,9 @@ def run_phase5(
             for index, name in enumerate(BROWN_PARAM_NAMES)
         },
         "candidate_intrinsics_path": str(candidate_path) if candidate_path is not None else None,
+        "archived_previous_candidate": (
+            str(archived_candidate) if archived_candidate is not None else None
+        ),
         "report_artifacts": report_artifacts,
         "opensfm_identity": opensfm_identity(),
         "elapsed_s": elapsed_s,
@@ -303,3 +367,15 @@ def run_phase5(
         elapsed_s=elapsed_s,
         succeeded=succeeded,
     )
+
+
+def _archive_existing_candidate(run_dir: Path, internal_dir: Path) -> Path | None:
+    candidate = intrinsic_k_candidate(run_dir)
+    if not candidate.is_file():
+        return None
+    archive_dir = internal_dir / "archived_candidates"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    archived = archive_dir / f"intrinsicK.candidate.{timestamp}.csv"
+    candidate.replace(archived)
+    return archived

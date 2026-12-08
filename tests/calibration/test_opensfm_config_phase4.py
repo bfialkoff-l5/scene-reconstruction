@@ -17,8 +17,11 @@ from scene_recon.calibration.opensfm_config import (
 )
 
 
-def test_calibration_camera_id_matches_production_key() -> None:
-    assert calibration_camera_id(width=1920, height=1080) == "v2   1920 1080 brown 0.85"
+def test_calibration_camera_id_matches_metadata_free_png_key() -> None:
+    assert (
+        calibration_camera_id(width=1920, height=1080)
+        == "v2 unknown unknown 1920 1080 brown 0.0"
+    )
 
 
 def test_pose_free_config_disables_gps_and_fixes_intrinsics() -> None:
