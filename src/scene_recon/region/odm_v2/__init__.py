@@ -4,7 +4,18 @@ Canonical implementation lives here. ``tools/odm_v2/`` provides thin CLI wrapper
 that mount this package into the container as ``/runner``.
 """
 
-STAGES = ["prep", "sparse", "selfcal", "gate", "undistort", "dense", "mesh_ortho", "provenance"]
+STAGES = [
+    "prep",
+    "sparse",
+    "selfcal",
+    "gate",
+    "geolock",
+    "undistort",
+    "dense",
+    "mesh_ortho",
+    "calibrate_outputs",
+    "provenance",
+]
 
 # Stock image that supersedes the never-published 3.6.0-gpu tag.
 DEFAULT_DOCKER_IMAGE = "opendronemap/odm:3.6.1-gpu"

@@ -5,6 +5,15 @@ from pathlib import Path
 
 
 def main():
+    import sys
+
+    # Forward `odm-v2` directly to region-odm-v2 runner before legacy argparse sees `--stop-after` etc.
+    if len(sys.argv) >= 2 and sys.argv[1] == 'odm-v2':
+        from .odm_v2.runner import main as odm_v2_main
+        sys.argv = [sys.argv[0], *sys.argv[2:]]
+        odm_v2_main()
+        return
+
     parser = argparse.ArgumentParser(description='Cold multi-flight region reconstruction')
     parser.add_argument('command', choices=['run', '_worker', 'status', 'odm-v2'])
     parser.add_argument('--mission', type=Path)

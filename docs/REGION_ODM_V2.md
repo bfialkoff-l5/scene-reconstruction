@@ -68,7 +68,64 @@ accuracy (`reproj_med 0.4559 vs 0.4550 px`, `gps_dZ_std 0.629 vs 0.627 m`). End-
 inside stock `opendronemap/odm:3.6.1-gpu` verified (`36/36` shots, `66,121` 3D points, `0.860 px`
 selfcal reproj median).
 
+## Unified 3-Pillar Architecture: Single-Pass Pre-Calibration, 4-DOF Geo-Lock & Per-Frame GT Refinement
+
+`scene-recon-odm-v2` now runs a unified 10-stage pipeline (`STAGES`):
+
+```
+prep -> sparse -> selfcal -> gate -> geolock -> undistort -> dense -> mesh_ortho -> calibrate_outputs -> provenance
+```
+
+### Pillar 1 — Internal Single-Pass Intrinsics Pre-Pass (`2b5_precal_intrinsics`, `precal_intrinsics.py`)
+- Eliminates close-target lab focus-breathing drift (~5–6% focal overstatement) inside a **single** CLI invocation without modifying raw input files (`cameras.lab_seed.json` and `cameras.seed_raw.json` remain untouched).
+- Runs inside Stage 2 (`sparse`) immediately after `2b_build_vlad_codebook` and before full `2c_match_features` whenever `n_images > --precal-min-images` (default `220`) or `--force-precal-pass` is passed (disable with `--no-precal-pass`).
+- Deterministically stratifies up to `--precal-max-images` (default `180`) frames across flights, **hardlinks** raw PNGs, already-extracted `.features.npz`, `.exif`, `sift_vlad_64.npz`, and prebuilt `.so` kernels into `<workspace>/.precal_tmp` (zero feature re-extraction), runs GPU/C++ `2c -> 2d -> 2e -> (2f) -> 3a -> 4_sparse_gate`, and promotes `K_precal` into `opensfm/camera_models.json` & `camera_models_overrides.json` only if all safety gates pass (`reg_frac >= 0.80`, `neg_depth == 0`, `reproj_med_px <= 1.0`, `|dfx/y| <= 12%`, `|dcx/y| <= 120 px`) and the shift is non-trivial (`|df| >= 1%` or `|dc| >= 5 px`).
+- Artifacts: `<workspace>/precal_intrinsics_report.json`, `<workspace>/cameras.precal.json`.
+
+### Pillar 2 — Rigid 4-DOF Global Geo-Lock (`geolock`, `geolock_4dof.py`)
+- Enabled via `--reference-ortho-gpkg <path.gpkg>` (plus optional `--reference-dtm-gpkg <dtm.gpkg>` for 1-DOF vertical ground snap). Runs between Stage 4 (`gate`) and Stage 6 (`undistort`) so dense clouds, meshes, orthophotos, and calibrated camera outputs all share the geo-locked frame.
+- Solves a strictly rigid **4-DOF** transform (`dE, dN, dZ, yaw`; `roll = 0, pitch = 0, scale = 1.0`) via multi-scale coarse+fine cross-correlation + RANSAC against the reference orthophoto, applying exact $SE(3)$ rigid transforms to `reconstruction.json`, `reconstruction.geocoords.json`, and `reconstruction.topocentric.json` with machine-precision reprojection invariance (`< 1e-9 px`). Fails loudly if any of its 7 safety gates fail.
+- Artifacts: `<workspace>/geolock_4dof_report.json`, `<workspace>/geolock_4dof_verification.png`.
+
+### Pillar 3 — Calibrated Camera Artifacts & Per-Frame Video GT Pose Refinement (`calibrate_outputs`, `pose_io.py`, `brown_pose_ba.py`, `refine_gt_poses.py`)
+- Runs after `mesh_ortho` (and can be run standalone via `--from-stage calibrate_outputs --stop-after provenance`).
+- Always exports unified calibrated camera & keyframe extrinsics artifacts into `<workspace>/calibrated_camera/`:
+  - `cameras.refined.json` (OpenSfM Brown camera + pixel `fx, fy, cx, cy`),
+  - `intrinsicK.refined.csv` (3×3 OpenCV/pixel `K` + Brown distortion),
+  - `refined_extrinsics.csv` (geo-locked global UTM + OpenSfM local camera poses per registered keyframe),
+  - `camera_calibration_report.json` (consolidated intrinsics delta, geo-lock summary, and per-flight GT refinement summaries).
+- When `--flight-records <dir ...>` or `--raw-flights-dir <parent_dir>` is supplied (and `--skip-gt-refinement` is not set), matches registered flight slugs to `<dir>/<stream>.mp4` + `gt_<stream>.csv` and runs GPU/C++ optical-flow + Brown LM BA (`brown_pose_ba`) + VI smoothing to produce per-frame:
+  - `gt_<stream>.refined.csv` (drop-in replacement matching input GT CSV schema),
+  - `gt_<stream>.refinement_audit.csv`,
+  - `gt_<stream>.refinement_report.json`.
+- Supports both plain-text OpenSfM `tracks.csv` (`v0`–`v2`) and ODM 3.6+ binary `OPENSFM_TRACKS_VERSION_v102` `tracks.csv`.
+- Stage 10 (`provenance`) embeds `precal_intrinsics`, `geolock_4dof`, and `calibrated_camera` summaries into `odm_input/provenance.json`.
+
+### New CLI Flags
+
+| Flag | Default | Description |
+|---|---|---|
+| `--no-precal-pass` | `False` | Disable Stage 2 `2b5_precal_intrinsics` |
+| `--force-precal-pass` | `False` | Run `2b5_precal_intrinsics` even when `n_images <= --precal-min-images` |
+| `--precal-max-images` | `180` | Max stratified subset size for `2b5_precal_intrinsics` |
+| `--precal-min-images` | `220` | Minimum dataset size to auto-enable `2b5_precal_intrinsics` |
+| `--reference-ortho-gpkg` | `""` | Enable Stage `geolock` rigid 4-DOF snap to reference orthophoto `.gpkg` |
+| `--reference-dtm-gpkg` | `""` | Optional reference DTM `.gpkg` for 1-DOF vertical `dZ` snap in `geolock` |
+| `--flight-records` | `[]` | Explicit raw flight directory paths (`<stream>.mp4` + `gt_<stream>.csv`) |
+| `--raw-flights-dir` | `""` | Parent directory containing `<flight_slug>/` subdirs auto-matched to registered flights |
+| `--skip-gt-refinement` | `False` | Export `cameras.refined.json`, `intrinsicK.refined.csv`, and `refined_extrinsics.csv` only |
+
+### Verified 5-Flight Eitan E2E Integration (Stock `opendronemap/odm:3.6.1-gpu`, 2026-12-13)
+
+Executed end-to-end on a 200-image 5-flight Eitan slice (`0088..0092`, `40` images/flight) with
+`--half-pixel-pp-fix --force-precal-pass --precal-max-images 90 --reference-ortho-gpkg Eitan.gpkg --reference-dtm-gpkg israelDTM.gpkg --flight-records .../0090_20260122_eitan_3`:
+
+| Pillar / Stage | Verified Metric |
+|---|---|
+| **Pillar 1 (`2b5_precal_intrinsics`)** | **`status = "promoted"`**, `90 / 90` (`100%`) single component, `153,286` 3D pts, `0` neg-depth, `reproj_med = 0.4727 px`, **`fx: 2274.32 → 2162.17 px (-4.93%)`**, `dcx = +9.52 px, dcy = +77.55 px`, zero feature re-extraction (`308.06 s`) |
+| **Pillar 2 (`4b_geolock_4dof`)** | **`gates.passed = true`** (`7/7`), `44` inliers, `49.1%` hull, **`RMSE 2.013 → 0.949 m`**, shift `dE = -0.348 m, dN = -1.023 m, dZ = -0.963 m, yaw = -0.261°`, DTM `abs_p50: 1.285 → 0.851 m`, **`max_reproj_delta = 7.93e-12 px`** (`17.37 s`) |
+| **Pillar 3 (`7c_calibrate_outputs`)** | Final `fx = 2160.41 px, fy = 2162.21 px`; Flight 3 (`AvatarS0095`, `13,346` rows, `0` NaNs): **`100.00%` airborne visual lock (`1,936 / 1,936`)**, **`med reproj = 0.8578 px`**, `117.08 s` |
+| **Total (`prep → undistort` + `calibrate_outputs → provenance`)** | **`1,086.32 s` (`18.11 min`)** on stock `opendronemap/odm:3.6.1-gpu`, `provenance.json` populated cleanly |
+
 ## Queued Future Improvements
-- Optional post-BA rigid 4-DOF (`dE, dN, dZ, yaw`) snap to reference `.gpkg` to remove the `1.8–4.5 m` GPS datum offset without introducing vertical tilt.
-- Internal single-pass camera calibration refinement (no manual edits to raw inputs or second CLI invocation).
 - Ashkelon single-flight (Camera C) regression test.

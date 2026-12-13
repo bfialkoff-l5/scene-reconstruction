@@ -3,41 +3,63 @@
 Reusable, site-agnostic From-Scratch Repaired ODM/OpenSfM v2 Pipeline Runner (`region-odm-v2`).
 
 Designed so Eitan, Bislah, and Ashkelon run the EXACT SAME mathematically verified recipe
-(proven on Dvira) with zero code duplication or site-specific hacks.
+(provenance-tracked, zero rotation priors, zero site-specific hacks).
 
 Stages (individually resumable via --from-stage / --stop-after):
-  1. prep        : Hardlink (or copy across filesystems) raw images, copy geo.txt, seed cameras.json
-                   in OpenSfM ``(w-1)/2`` principal-point convention (optional legacy
-                   ``+0.5/max(w,h)`` upgrade via ``--half-pixel-pp-fix``), strip any
-                   rotation_priors.json, run ODM `dataset` stage (dop=3.5m), and init
-                   OpenSfM metadata + config.yaml (`bundle_use_rotation_prior: false`).
-  2. sparse      : `detect_features` (1920px RootSIFT, 8000 min frames, sift_peak_threshold=0.066) ->
-                   deterministic 64-center float32 VLAD codebook -> `match_features` (FLANN + GPS64 +
-                   Order10 + VLAD64@350m) -> `create_tracks` -> incremental `reconstruct`
-                   (`optimize_camera_parameters: false`, `local_bundle_radius: 3`).
-  3. selfcal     : Two-stage full-graph Self-Calibrated Brown BA (Stage 1: 80k tracks ITERATIVE_SCHUR,
-                   gps_sd=1.5m; Stage 2: re-triangulate all tracks + full-graph SPARSE_SCHUR matched
-                   weight + final <3.0px & >=1.0deg filter) + `export_geocoords` + proper ODM
-                   topocentric <-> UTM swap.
-  4. gate        : Stage-1 Sparse Gate verification JSON (`stage1_sparse_gate.json`).
-  5. undistort   : `opensfm undistort` (1920px TIF) + `export_visualsfm --points` + `export_openmvs`.
-  6. dense       : OpenMVS GPU 960px depthmaps + `--sub-scene-area 120000` split + per-tile fusion &
-                   `-20` visibility filter + raw & filtered PLY merge.
-  7. mesh_ortho  : ODM `--rerun-from odm_filterpoints --end-with odm_meshing` (12 threads) followed by
-                   ODM `--rerun-from mvs_texturing` (6 threads, 54g RAM limit) for 3D + 2.5D textured
-                   meshes, georeferenced LAZ, and 5 cm GeoTIFF orthophoto.
-  8. provenance  : Write `odm_input/provenance.json` and consolidated `benchmark.txt`.
+  1. prep              : Hardlink (or copy across filesystems) raw images, copy geo.txt, seed
+                         cameras.json in OpenSfM ``(w-1)/2`` principal-point convention
+                         (optional legacy ``+0.5/max(w,h)`` upgrade via ``--half-pixel-pp-fix``),
+                         strip any rotation_priors.json, run ODM `dataset` stage (dop=3.5m), and
+                         init OpenSfM metadata + config.yaml (`bundle_use_rotation_prior: false`).
+  2. sparse            : `detect_features` (1920px RootSIFT, 8000 min frames,
+                         sift_peak_threshold=0.066) -> deterministic 64-center float32 VLAD
+                         codebook -> optional internal intrinsics pre-pass (`2b5_precal_intrinsics`,
+                         zero feature re-extraction) -> `match_features` (FLANN/GPU + GPS64 +
+                         Order10 + VLAD64@350m) -> `create_tracks` -> incremental `reconstruct`
+                         (`optimize_camera_parameters: false`, `local_bundle_radius: 3`) ->
+                         SO(3) roll-flip & continuity guard.
+  3. selfcal           : Two-stage full-graph Self-Calibrated Brown BA (Stage 1: 80k tracks
+                         ITERATIVE_SCHUR, gps_sd=1.5m; Stage 2: re-triangulate all tracks +
+                         full-graph SPARSE_SCHUR matched weight + final <3.0px & >=1.0deg filter)
+                         + `export_geocoords` + proper ODM topocentric <-> UTM swap.
+  4. gate              : Stage-1 Sparse Gate verification JSON (`stage1_sparse_gate.json`).
+  5. geolock           : Optional Tier 1 strict rigid 4-DOF (`dE, dN, dZ, yaw`) snap to
+                         `--reference-ortho-gpkg` (+ optional `--reference-dtm-gpkg`) preserving
+                         reprojection error to machine precision (< 1e-9 px).
+  6. undistort         : `opensfm undistort` (1920px TIF) + `export_visualsfm --points` +
+                         `export_openmvs`.
+  7. dense             : OpenMVS GPU 960px depthmaps + `--sub-scene-area 120000` split + per-tile
+                         fusion & `-20` visibility filter + raw & filtered PLY merge.
+  8. mesh_ortho        : ODM `--rerun-from odm_filterpoints --end-with odm_meshing` (12 threads)
+                         followed by ODM `--rerun-from mvs_texturing` (6 threads, 54g RAM limit)
+                         for 3D + 2.5D textured meshes, georeferenced LAZ, and 5 cm GeoTIFF ortho.
+  9. calibrate_outputs : Export refined Brown intrinsics (`cameras.refined.json`,
+                         `intrinsicK.refined.csv`), keyframe poses (`refined_extrinsics.csv`),
+                         and optional zero-shortcut per-frame `gt_<stream>.refined.csv` visual
+                         localization + VI polish for matched flight records.
+ 10. provenance        : Write `odm_input/provenance.json` and consolidated `benchmark.txt`.
 """
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
+from typing import Any, Mapping, Sequence
 
 from . import DEFAULT_DOCKER_IMAGE, STAGES
+from .pose_io import load_geo_txt, parse_shot_filename
+from .precal_intrinsics import (
+    evaluate_precal_promotion,
+    prepare_precal_workspace,
+    promote_precal_camera,
+    select_precal_subset,
+)
 
 RUNNER_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -121,16 +143,17 @@ def prebuild_cpp_kernels(tmp_dir: str) -> dict:
 
     Stock `opendronemap/odm:3.6.1-gpu` omits `g++` while shipping forward-compatible
     GLIBC 2.39, `libstdc++.so.6`, and `libgomp.so.1`. Prebuilding into `<workspace>/.tmp`
-    (mounted as `/datasets/.tmp` = `TMPDIR` inside the container) lets the container load
-    both native kernels directly without modifying the stock Docker image.
+    (mounted as `/datasets/.tmp` = `TMPDIR` inside the container) lets the container and
+    host stages load native kernels directly without modifying the stock Docker image.
     """
-    from . import fast_create_tracks, fast_triangulate
+    from . import brown_pose_ba, fast_create_tracks, fast_triangulate
 
     os.makedirs(tmp_dir, exist_ok=True)
     built = {}
     for name, mod in (
         ("fast_triangulate", fast_triangulate),
         ("fast_create_tracks", fast_create_tracks),
+        ("brown_pose_ba", brown_pose_ba),
     ):
         try:
             so = mod.prebuild_so(tmp_dir)
@@ -151,12 +174,12 @@ def docker_run(
     image: str,
     workspace: str,
     inner_cmd: list,
-    entrypoint: str = None,
+    entrypoint: str | None = None,
     gpus: bool = False,
     memory: str = "54g",
-    extra_mounts: list = None,
-    extra_env: dict = None,
-    log_path: str = None,
+    extra_mounts: list | None = None,
+    extra_env: dict | None = None,
+    log_path: str | None = None,
 ):
     uid, gid = os.getuid(), os.getgid()
     tmp_dir = os.path.join(workspace, ".tmp")
@@ -254,7 +277,326 @@ def write_consolidated_benchmark(workspace: str, odm_input: str, timings: dict, 
     print(f"[{ts()}] Wrote consolidated benchmark to {out_path}", flush=True)
 
 
-def main():
+def discover_flight_records(
+    reconstruction: Mapping[str, Any],
+    flight_records: Sequence[str] = (),
+    raw_flights_dir: str = "",
+) -> list[dict[str, Any]]:
+    """Auto-discover raw flight `(video_path, gt_csv)` records matched to registered shots.
+
+    Matches `<flight_slug>__<stream>__<frame>.<ext>` shot prefixes from `reconstruction`
+    against explicit `--flight-records` directories and `<raw_flights_dir>/<flight_slug>/`
+    subdirectories. Looks for `<dir>/<stream>.mp4` plus `<dir>/_derived_v2/gt_<stream>.csv`
+    (falling back to `<dir>/gt_<stream>.csv`).
+    """
+    pair_counts: dict[tuple[str, str], int] = {}
+    for shot_name in reconstruction.get("shots", {}).keys():
+        fl, st, _fn = parse_shot_filename(shot_name)
+        if not st:
+            continue
+        pair_counts[(fl, st)] = pair_counts.get((fl, st), 0) + 1
+
+    valid_pairs = {k: v for k, v in pair_counts.items() if v >= 2}
+    if not valid_pairs:
+        return []
+
+    candidate_dirs: list[Path] = []
+    seen_dirs: set[Path] = set()
+
+    def _add_dir(p: Path) -> None:
+        rp = p.resolve()
+        if rp.is_dir() and rp not in seen_dirs:
+            seen_dirs.add(rp)
+            candidate_dirs.append(rp)
+
+    for rec_dir in flight_records:
+        if rec_dir:
+            _add_dir(Path(rec_dir))
+
+    if raw_flights_dir:
+        raw_root = Path(raw_flights_dir)
+        if raw_root.is_dir():
+            slugs = sorted({fl for fl, _st in valid_pairs.keys() if fl})
+            for fl in slugs:
+                _add_dir(raw_root / fl)
+            if any(fl == "" for fl, _st in valid_pairs.keys()):
+                _add_dir(raw_root)
+
+    discovered: list[dict[str, Any]] = []
+    matched_pairs: set[tuple[str, str]] = set()
+
+    for d in candidate_dirs:
+        # Prefer exact flight_slug == dir.name matches first; otherwise match any stream mp4 inside `d`
+        exact = [pair for pair in sorted(valid_pairs.keys()) if pair[0] and pair[0] == d.name]
+        candidates = exact if exact else sorted(valid_pairs.keys())
+
+        for fl, st in candidates:
+            if (fl, st) in matched_pairs:
+                continue
+            vid = d / f"{st}.mp4"
+            if not vid.is_file():
+                continue
+            gt_candidates = [
+                d / "_derived_v2" / f"gt_{st}.csv",
+                d / f"gt_{st}.csv",
+            ]
+            gt_path = next((p for p in gt_candidates if p.is_file()), None)
+            if gt_path is None:
+                continue
+
+            matched_pairs.add((fl, st))
+            discovered.append(
+                {
+                    "flight_slug": fl,
+                    "stream": st,
+                    "flight_dir": str(d),
+                    "video_path": str(vid),
+                    "gt_csv": str(gt_path),
+                    "keyframe_count": int(valid_pairs[(fl, st)]),
+                }
+            )
+
+    return discovered
+
+
+def run_precal_intrinsics_pass(
+    *,
+    workspace: str,
+    odm_input: str,
+    args: argparse.Namespace,
+    fast_mode: bool,
+    use_gpu_match: bool,
+    match_cmd: str,
+    tracks_cmd: str,
+    recon_cmd: str,
+    blas_guard_env: dict[str, str],
+) -> dict[str, Any]:
+    """Execute Pillar 1 internal intrinsics pre-pass (`2b5_precal_intrinsics`) inside `.precal_tmp`."""
+    t0 = time.time()
+    report_path = os.path.join(workspace, "precal_intrinsics_report.json")
+    images_dir = os.path.join(odm_input, "images")
+    all_images = sorted(
+        f for f in os.listdir(images_dir) if os.path.isfile(os.path.join(images_dir, f))
+    )
+    n_images = len(all_images)
+
+    if args.no_precal_pass:
+        report: dict[str, Any] = {
+            "status": "skipped",
+            "promoted": False,
+            "reason": "Disabled via --no-precal-pass.",
+            "total_images": n_images,
+            "precal_min_images": int(args.precal_min_images),
+            "precal_max_images": int(args.precal_max_images),
+            "elapsed_sec": round(time.time() - t0, 2),
+        }
+        with open(report_path, "w", encoding="utf-8") as fh:
+            json.dump(report, fh, indent=2)
+        print(f"[{ts()}] 2b5_precal_intrinsics skipped ({report['reason']})", flush=True)
+        return report
+
+    if (not args.force_precal_pass) and (n_images <= int(args.precal_min_images)):
+        report = {
+            "status": "skipped",
+            "promoted": False,
+            "reason": (
+                f"Dataset size ({n_images}) <= --precal-min-images ({args.precal_min_images}); "
+                f"pass --force-precal-pass to run pre-pass on small datasets."
+            ),
+            "total_images": n_images,
+            "precal_min_images": int(args.precal_min_images),
+            "precal_max_images": int(args.precal_max_images),
+            "elapsed_sec": round(time.time() - t0, 2),
+        }
+        with open(report_path, "w", encoding="utf-8") as fh:
+            json.dump(report, fh, indent=2)
+        print(f"[{ts()}] 2b5_precal_intrinsics skipped ({report['reason']})", flush=True)
+        return report
+
+    geo_coords = load_geo_txt(os.path.join(odm_input, "geo.txt"))
+    subset, subset_diag = select_precal_subset(
+        all_images,
+        geo_coords,
+        max_images=int(args.precal_max_images),
+        return_diagnostics=True,
+    )
+    precal_ws = os.path.join(workspace, ".precal_tmp")
+    precal_log = os.path.join(workspace, "precal_intrinsics.log")
+    print(
+        f"\n[{ts()}] --- Sparse sub-stage: 2b5_precal_intrinsics "
+        f"(subset={len(subset)}/{n_images}, flights={subset_diag['num_flights']}, "
+        f"per_flight={subset_diag['per_flight_counts']}) ---",
+        flush=True,
+    )
+
+    prep_info = prepare_precal_workspace(odm_input, precal_ws, subset)
+    osfm_bin = "/code/SuperBuild/install/bin/opensfm/bin/opensfm"
+    no_fast_cpp_flag = " --no-fast-cpp" if not fast_mode else ""
+    min_s1_obs = 4 if len(subset) < 120 else 6
+
+    try:
+        precal_steps = [
+            ("precal_2c_match_features", match_cmd, use_gpu_match),
+            ("precal_2d_create_tracks", tracks_cmd, False),
+            ("precal_2e_reconstruct", recon_cmd, False),
+        ]
+        if not args.skip_roll_repair:
+            precal_steps.append(
+                (
+                    "precal_2f_repair_rolled_shots",
+                    f"python3 /runner/repair_rolled_shots.py "
+                    f"--opensfm-dir /datasets/odm_input/opensfm "
+                    f"--input-recon /datasets/odm_input/opensfm/reconstruction.json "
+                    f"--gps-sd {args.gps_sd_stage1} "
+                    f"--threads {args.threads}",
+                    False,
+                )
+            )
+        precal_steps.append(
+            (
+                "precal_3a_selfcal_full_ba",
+                f"python3 /runner/run_selfcal_full_ba.py "
+                f"--opensfm-dir /datasets/odm_input/opensfm "
+                f"--gps-sd {args.gps_sd_stage1} "
+                f"--threads {args.threads} "
+                f"--min-stage1-obs {min_s1_obs} "
+                f"--cameras-selfcal-out /datasets/odm_input/cameras.selfcal.json "
+                f"--cameras-main-out /datasets/odm_input/cameras.json{no_fast_cpp_flag}",
+                False,
+            )
+        )
+
+        # Run sub-stages inside stock container mounted at precal_ws:/datasets
+        for step_name, step_cmd, step_gpu in precal_steps:
+            print(f"[{ts()}]   [precal] {step_name}...", flush=True)
+            docker_run(
+                args.docker_image,
+                precal_ws,
+                ["-c", step_cmd],
+                entrypoint="bash",
+                gpus=step_gpu,
+                memory=args.docker_memory,
+                extra_env=blas_guard_env if fast_mode else None,
+                log_path=precal_log,
+            )
+
+        # Optional export_geocoords so check_sparse_gate GPS residuals are UTM-consistent
+        precal_odm = os.path.join(precal_ws, "odm_input")
+        precal_osfm = os.path.join(precal_odm, "opensfm")
+        coords_p = os.path.join(precal_odm, "odm_georeferencing", "coords.txt")
+        proj_p = os.path.join(precal_odm, "odm_georeferencing", "proj.txt")
+        if os.path.isfile(coords_p) and os.path.isfile(proj_p):
+            e0, n0, proj4 = load_coords_and_proj(precal_odm)
+            docker_run(
+                args.docker_image,
+                precal_ws,
+                [
+                    "-c",
+                    f'{osfm_bin} export_geocoords --reconstruction --proj "{proj4}" '
+                    f"--offset-x {e0} --offset-y {n0} /datasets/odm_input/opensfm",
+                ],
+                entrypoint="bash",
+                memory=args.docker_memory,
+                log_path=precal_log,
+            )
+            geocoords_p = os.path.join(precal_osfm, "reconstruction.geocoords.json")
+            if os.path.isfile(geocoords_p):
+                shutil.copy2(geocoords_p, os.path.join(precal_osfm, "reconstruction.json"))
+
+        # Stage-4 sparse gate on pre-cal subset
+        print(f"[{ts()}]   [precal] precal_4_sparse_gate...", flush=True)
+        docker_run(
+            args.docker_image,
+            precal_ws,
+            [
+                "-c",
+                "python3 /runner/check_sparse_gate.py "
+                "--odm-input /datasets/odm_input "
+                "--lab-cameras /datasets/cameras.lab_seed.json "
+                "--out-json /datasets/stage1_sparse_gate.json",
+            ],
+            entrypoint="bash",
+            memory=args.docker_memory,
+            log_path=precal_log,
+        )
+
+        # Evaluate safety gates & promotion decision
+        seed_path = os.path.join(workspace, "cameras.lab_seed.json")
+        if not os.path.isfile(seed_path):
+            seed_path = os.path.join(odm_input, "cameras.json")
+        with open(seed_path, "r", encoding="utf-8") as fh:
+            seed_cam = json.load(fh)
+        with open(os.path.join(precal_odm, "cameras.selfcal.json"), "r", encoding="utf-8") as fh:
+            precal_cam = json.load(fh)
+        with open(os.path.join(precal_ws, "stage1_sparse_gate.json"), "r", encoding="utf-8") as fh:
+            gate_json = json.load(fh)
+
+        report = evaluate_precal_promotion(
+            seed_cam_dict=seed_cam,
+            precal_cam_dict=precal_cam,
+            gate_json=gate_json,
+            total_subset_images=len(subset),
+        )
+        report["subset_diagnostics"] = subset_diag
+        report["workspace_prep"] = {
+            "images_linked": prep_info["images_linked"],
+            "features_linked": prep_info["features_linked"],
+            "exif_linked": prep_info["exif_linked"],
+            "kernels_linked": prep_info["kernels_linked"],
+            "vlad_linked": prep_info["vlad_linked"],
+        }
+        report["precal_gate_summary"] = {
+            "registered_shots": gate_json.get("registered_shots"),
+            "total_images": gate_json.get("total_images"),
+            "registration_pct": gate_json.get("registration_pct"),
+            "num_3d_points": gate_json.get("num_3d_points"),
+            "reprojection_px": gate_json.get("reprojection_px"),
+            "cross_flight_pct": gate_json.get("cross_flight_tracks", {}).get("cross_flight_pct"),
+        }
+
+        if report["promoted"]:
+            promoted_files = promote_precal_camera(odm_input, precal_cam)
+            report["promoted_files"] = promoted_files
+            d = report["deltas"]
+            s_px = report["seed_camera"]["px"]
+            p_px = report["precal_camera"]["px"]
+            print(
+                f"[{ts()}] 2b5_precal_intrinsics PROMOTED K_precal -> camera_models*.json: "
+                f"fx {s_px['fx']:.2f} -> {p_px['fx']:.2f} px ({d['dfx_pct']:+.2f}%), "
+                f"cx {s_px['cx']:.2f} -> {p_px['cx']:.2f} px ({d['dcx_px']:+.2f}px), "
+                f"cy {s_px['cy']:.2f} -> {p_px['cy']:.2f} px ({d['dcy_px']:+.2f}px)",
+                flush=True,
+            )
+        else:
+            print(
+                f"[{ts()}] 2b5_precal_intrinsics status={report['status']}: {report['reason']}",
+                flush=True,
+            )
+    except Exception as exc:
+        print(
+            f"[{ts()}] WARNING: 2b5_precal_intrinsics sub-pipeline failed ({exc}); "
+            f"keeping lab seed K safely.",
+            flush=True,
+        )
+        report = {
+            "status": "rejected_gates",
+            "promoted": False,
+            "reason": f"Pre-cal sub-pipeline error: {exc}; keeping lab seed K.",
+            "error": str(exc),
+            "subset_diagnostics": subset_diag,
+        }
+    finally:
+        if os.path.exists(precal_ws):
+            shutil.rmtree(precal_ws, ignore_errors=True)
+
+    report["elapsed_sec"] = round(time.time() - t0, 2)
+    with open(report_path, "w", encoding="utf-8") as fh:
+        json.dump(report, fh, indent=2)
+    print(f"[{ts()}] Wrote pre-cal report -> {report_path} ({report['elapsed_sec']:.1f}s)", flush=True)
+    return report
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Site-agnostic Region ODM v2 from-scratch pipeline runner")
     ap.add_argument("--site", required=True, help="Site name (e.g. eitan, bislah, ashkelon)")
     ap.add_argument("--workspace", required=True, help="Output workspace directory on NVMe")
@@ -276,9 +618,63 @@ def main():
         action="store_true",
         help="Disable strictly lossless GPU/C++ accelerators and run stock OpenSfM stages",
     )
+    # Pillar 1: Internal single-pass camera intrinsics pre-pass
+    ap.add_argument(
+        "--no-precal-pass",
+        action="store_true",
+        help="Disable internal 2b5_precal_intrinsics camera pre-calibration pass",
+    )
+    ap.add_argument(
+        "--force-precal-pass",
+        action="store_true",
+        help="Force 2b5_precal_intrinsics even when total images <= --precal-min-images",
+    )
+    ap.add_argument(
+        "--precal-max-images",
+        type=int,
+        default=180,
+        help="Maximum stratified subset size for 2b5_precal_intrinsics (default: 180)",
+    )
+    ap.add_argument(
+        "--precal-min-images",
+        type=int,
+        default=220,
+        help="Minimum dataset size to auto-run 2b5_precal_intrinsics unless --force-precal-pass (default: 220)",
+    )
+    # Pillar 2: Tier 1 Rigid 4-DOF Reference-Map Geo-Lock
+    ap.add_argument(
+        "--reference-ortho-gpkg",
+        default="",
+        help="Optional reference orthophoto .gpkg (or GeoTIFF) enabling Stage geolock rigid 4-DOF snap",
+    )
+    ap.add_argument(
+        "--reference-dtm-gpkg",
+        default="",
+        help="Optional reference DTM .gpkg (or GeoTIFF) for 1-DOF vertical dZ snap in Stage geolock",
+    )
+    # Pillar 3: Calibrated camera artifacts & per-frame GT visual localization
+    ap.add_argument(
+        "--flight-records",
+        nargs="+",
+        default=[],
+        help="Explicit raw flight directories containing <stream>.mp4 and _derived_v2/gt_<stream>.csv",
+    )
+    ap.add_argument(
+        "--raw-flights-dir",
+        default="",
+        help="Parent directory containing <flight_slug>/ subdirectories auto-matched against reconstruction shots",
+    )
+    ap.add_argument(
+        "--skip-gt-refinement",
+        action="store_true",
+        help="In Stage calibrate_outputs, export cameras.refined.json / intrinsicK.refined.csv / refined_extrinsics.csv only",
+    )
     ap.add_argument("--baseline-recon", default="", help="Optional baseline opensfm/reconstruction.json for gate comparison")
-    ap.add_argument("--docker-image", default=DEFAULT_DOCKER_IMAGE,
-                    help=f"Docker image (default stock {DEFAULT_DOCKER_IMAGE}; 3.6.0-gpu never published)")
+    ap.add_argument(
+        "--docker-image",
+        default=DEFAULT_DOCKER_IMAGE,
+        help=f"Docker image (default stock {DEFAULT_DOCKER_IMAGE}; 3.6.0-gpu never published)",
+    )
     ap.add_argument("--docker-memory", default="54g")
     ap.add_argument("--gps-accuracy-init", type=float, default=3.5)
     ap.add_argument("--gps-sd-stage1", type=float, default=1.5)
@@ -293,7 +689,12 @@ def main():
     ap.add_argument("--orthophoto-resolution", type=float, default=5.0)
     ap.add_argument("--from-stage", choices=STAGES, default="prep")
     ap.add_argument("--stop-after", choices=STAGES, default="provenance")
-    args = ap.parse_args()
+    return ap
+
+
+def main(argv: Sequence[str] | None = None):
+    ap = build_arg_parser()
+    args = ap.parse_args(argv)
 
     workspace = os.path.abspath(args.workspace)
     odm_input = os.path.join(workspace, "odm_input")
@@ -366,7 +767,7 @@ def main():
         save_timings(workspace, timings)
 
     # =========================================================================
-    # STAGE 2: SPARSE (RootSIFT 1920 -> VLAD64 -> Match -> Tracks -> Reconstruct)
+    # STAGE 2: SPARSE (RootSIFT 1920 -> VLAD64 -> PreCal -> Match -> Tracks -> Reconstruct)
     # =========================================================================
     blas_guard_env = {
         "OMP_NUM_THREADS": "1",
@@ -375,7 +776,7 @@ def main():
         "NUMEXPR_NUM_THREADS": "1",
     }
     fast_mode = not args.no_fast_mode
-    if fast_mode and (should_run("sparse") or should_run("selfcal")):
+    if fast_mode and (should_run("sparse") or should_run("selfcal") or should_run("calibrate_outputs")):
         prebuild_cpp_kernels(os.path.join(workspace, ".tmp"))
 
     if should_run("sparse"):
@@ -402,15 +803,54 @@ def main():
             tracks_cmd = f"{osfm_bin} create_tracks /datasets/odm_input/opensfm"
             recon_cmd = f"{osfm_bin} reconstruct /datasets/odm_input/opensfm"
 
-        sparse_steps = [
+        # 2a & 2b: Feature detection + VLAD codebook
+        for sub_name, sub_cmd, sub_gpu in (
             ("2a_detect_features", f"{osfm_bin} detect_features /datasets/odm_input/opensfm", False),
-            ("2b_build_vlad_codebook", "python3 /runner/build_vlad_codebook.py --features-dir /datasets/odm_input/opensfm/features --output /datasets/sift_vlad_64.npz --clusters 64 --seed 42", False),
+            (
+                "2b_build_vlad_codebook",
+                "python3 /runner/build_vlad_codebook.py --features-dir /datasets/odm_input/opensfm/features --output /datasets/sift_vlad_64.npz --clusters 64 --seed 42",
+                False,
+            ),
+        ):
+            t0 = time.time()
+            print(f"\n[{ts()}] --- Sparse sub-stage: {sub_name} ---", flush=True)
+            docker_run(
+                args.docker_image,
+                workspace,
+                ["-c", sub_cmd],
+                entrypoint="bash",
+                gpus=sub_gpu,
+                memory=args.docker_memory,
+                extra_env=blas_guard_env if fast_mode else None,
+                log_path=sparse_log,
+            )
+            timings[sub_name] = round(time.time() - t0, 2)
+            save_timings(workspace, timings)
+
+        # 2b5: Internal zero-re-extraction camera intrinsics pre-pass
+        t_precal = time.time()
+        run_precal_intrinsics_pass(
+            workspace=workspace,
+            odm_input=odm_input,
+            args=args,
+            fast_mode=fast_mode,
+            use_gpu_match=use_gpu_match,
+            match_cmd=match_cmd,
+            tracks_cmd=tracks_cmd,
+            recon_cmd=recon_cmd,
+            blas_guard_env=blas_guard_env,
+        )
+        timings["2b5_precal_intrinsics"] = round(time.time() - t_precal, 2)
+        save_timings(workspace, timings)
+
+        # 2c -> 2d -> 2e -> (2f) full dataset sparse solve (now with promoted K_precal if accepted)
+        post_precal_steps = [
             ("2c_match_features", match_cmd, use_gpu_match),
             ("2d_create_tracks", tracks_cmd, False),
             ("2e_reconstruct", recon_cmd, False),
         ]
         if not args.skip_roll_repair:
-            sparse_steps.append((
+            post_precal_steps.append((
                 "2f_repair_rolled_shots",
                 f"python3 /runner/repair_rolled_shots.py "
                 f"--opensfm-dir /datasets/odm_input/opensfm "
@@ -419,7 +859,7 @@ def main():
                 f"--threads {args.threads}",
                 False,
             ))
-        for sub_name, sub_cmd, sub_gpu in sparse_steps:
+        for sub_name, sub_cmd, sub_gpu in post_precal_steps:
             t0 = time.time()
             print(f"\n[{ts()}] --- Sparse sub-stage: {sub_name} ---", flush=True)
             docker_run(
@@ -523,11 +963,49 @@ def main():
         save_timings(workspace, timings)
 
     # =========================================================================
-    # STAGE 5: UNDISTORT + EXPORT VISUALSFM + EXPORT OPENMVS
+    # STAGE 5: TIER 1 RIGID 4-DOF REFERENCE-MAP GEO-LOCK (OPTIONAL)
+    # =========================================================================
+    if should_run("geolock"):
+        t0 = time.time()
+        print(f"\n[{ts()}] ==================== STAGE 5: GEOLOCK (4-DOF) ====================", flush=True)
+        if args.reference_ortho_gpkg:
+            from .geolock_4dof import run_geolock_4dof
+
+            ref_ortho = os.path.abspath(args.reference_ortho_gpkg)
+            ref_dtm = os.path.abspath(args.reference_dtm_gpkg) if args.reference_dtm_gpkg else None
+            out_json = os.path.join(workspace, "geolock_4dof_report.json")
+            out_png = os.path.join(workspace, "geolock_4dof_verification.png")
+            res = run_geolock_4dof(
+                odm_input=odm_input,
+                reference_ortho_gpkg=ref_ortho,
+                images_dir=os.path.join(odm_input, "images"),
+                reference_dtm_gpkg=ref_dtm,
+                out_json=out_json,
+                out_png=out_png,
+                threads=min(args.threads, 8),
+            )
+            tf = res.transform
+            h = res.report["horizontal"]
+            ri = res.report["reprojection_invariance"]
+            print(
+                f"[{ts()}] Geo-lock PASS: dE={tf.de_m:+.3f}m dN={tf.dn_m:+.3f}m "
+                f"dZ={tf.dz_m:+.3f}m yaw={tf.yaw_deg:+.4f}deg | "
+                f"inliers={h['num_inliers']}/{h['num_matches']} hull={h['hull_coverage_pct']:.1f}% "
+                f"RMSE={h['rmse_before_m']}->{h['rmse_after_m']}m | "
+                f"max_reproj_delta={ri['max_reproj_delta_px']:.2e}px",
+                flush=True,
+            )
+            timings["4b_geolock_4dof"] = round(time.time() - t0, 2)
+            save_timings(workspace, timings)
+        else:
+            print(f"[{ts()}] Stage geolock skipped (no --reference-ortho-gpkg supplied).", flush=True)
+
+    # =========================================================================
+    # STAGE 6: UNDISTORT + EXPORT VISUALSFM + EXPORT OPENMVS
     # =========================================================================
     if should_run("undistort"):
         t0 = time.time()
-        print(f"\n[{ts()}] ==================== STAGE 5: UNDISTORT & EXPORTS ====================", flush=True)
+        print(f"\n[{ts()}] ==================== STAGE 6: UNDISTORT & EXPORTS ====================", flush=True)
         osfm_bin = "/code/SuperBuild/install/bin/opensfm/bin/opensfm"
         # Clean stale undistorted dir if re-running
         undist_dir = os.path.join(odm_input, "opensfm", "undistorted")
@@ -551,11 +1029,11 @@ def main():
         save_timings(workspace, timings)
 
     # =========================================================================
-    # STAGE 6: OPENMVS DENSE (960px GPU depthmaps + sub-scene fusion + -20 filter)
+    # STAGE 7: OPENMVS DENSE (960px GPU depthmaps + sub-scene fusion + -20 filter)
     # =========================================================================
     if should_run("dense"):
         t0 = time.time()
-        print(f"\n[{ts()}] ==================== STAGE 6: OPENMVS DENSE ====================", flush=True)
+        print(f"\n[{ts()}] ==================== STAGE 7: OPENMVS DENSE ====================", flush=True)
         with open(os.path.join(odm_input, "cameras.json"), "r") as f:
             cam0 = next(iter(json.load(f).values()))
         max_dim = max(int(cam0["width"]), int(cam0["height"]))
@@ -584,10 +1062,10 @@ def main():
         save_timings(workspace, timings)
 
     # =========================================================================
-    # STAGE 7: ODM FILTERPOINTS -> MESHING (12T) -> TEXTURING/GEOREF/ORTHO (6T)
+    # STAGE 8: ODM FILTERPOINTS -> MESHING (12T) -> TEXTURING/GEOREF/ORTHO (6T)
     # =========================================================================
     if should_run("mesh_ortho"):
-        print(f"\n[{ts()}] ==================== STAGE 7: MESHING, TEXTURING & ORTHO ====================", flush=True)
+        print(f"\n[{ts()}] ==================== STAGE 8: MESHING, TEXTURING & ORTHO ====================", flush=True)
         common_odm_flags = [
             "--project-path", "/datasets",
             "odm_input",
@@ -638,11 +1116,112 @@ def main():
         save_timings(workspace, timings)
 
     # =========================================================================
-    # STAGE 8: PROVENANCE & BENCHMARK SUMMARY
+    # STAGE 9: CALIBRATED CAMERA ARTIFACTS & PER-FRAME GT VISUAL LOCALIZATION
+    # =========================================================================
+    if should_run("calibrate_outputs"):
+        t0 = time.time()
+        print(f"\n[{ts()}] ==================== STAGE 9: CALIBRATE OUTPUTS ====================", flush=True)
+        from . import pose_io, refine_gt_poses
+
+        cal_dir = os.path.join(workspace, "calibrated_camera")
+        os.makedirs(cal_dir, exist_ok=True)
+
+        recon_path = os.path.join(odm_input, "opensfm", "reconstruction.json")
+        with open(recon_path, "r", encoding="utf-8") as fh:
+            recons = json.load(fh)
+        rec0 = recons[0]
+
+        lab_seed_path = os.path.join(workspace, "cameras.lab_seed.json")
+        geolock_rep_path = os.path.join(workspace, "geolock_4dof_report.json")
+        precal_rep_path = os.path.join(workspace, "precal_intrinsics_report.json")
+
+        per_flight_loc: dict[str, Any] = {}
+        boresight_summary: dict[str, Any] = {}
+
+        if not args.skip_gt_refinement:
+            matched_flights = discover_flight_records(
+                rec0,
+                flight_records=args.flight_records,
+                raw_flights_dir=args.raw_flights_dir,
+            )
+            if matched_flights:
+                use_gpu_loc = host_gpu_available()
+                print(
+                    f"[{ts()}] Discovered {len(matched_flights)} flight record(s) for per-frame GT localization "
+                    f"(use_gpu={use_gpu_loc}): "
+                    + ", ".join(f"{r['flight_slug'] or r['stream']}:{r['stream']}" for r in matched_flights),
+                    flush=True,
+                )
+                for rec_info in matched_flights:
+                    key = rec_info["flight_slug"] or rec_info["stream"]
+                    print(
+                        f"[{ts()}]   Localizing {key} ({rec_info['stream']}, "
+                        f"{rec_info['keyframe_count']} keyframes)...",
+                        flush=True,
+                    )
+                    f_rep = refine_gt_poses.refine_flight_gt_csv(
+                        odm_input=odm_input,
+                        gt_csv=rec_info["gt_csv"],
+                        video_path=rec_info["video_path"],
+                        out_dir=cal_dir,
+                        stream_name=rec_info["stream"],
+                        flight_slug=rec_info["flight_slug"] or None,
+                        workers=min(args.threads, 12),
+                        use_gpu=use_gpu_loc,
+                        reconstruction=rec0,
+                    )
+                    per_flight_loc[key] = f_rep
+                    boresight_summary[key] = f_rep.get("boresight", {})
+                    print(
+                        f"[{ts()}]   Localized {key}: {f_rep['total_rows']} rows, "
+                        f"airborne visual lock {f_rep['airborne_visual_localization_pct']:.2f}% "
+                        f"({f_rep['airborne_visual_localized_frames']}/{f_rep['airborne_span_frames']}), "
+                        f"med reproj={f_rep['reprojection_px']['median_of_frame_medians']} px, "
+                        f"wall={f_rep['timings_s']['total_s']:.2f}s",
+                        flush=True,
+                    )
+            else:
+                print(
+                    f"[{ts()}] No matching raw flight records provided/found; exporting refined camera artifacts only.",
+                    flush=True,
+                )
+        else:
+            print(f"[{ts()}] Skipping per-frame GT video localization (--skip-gt-refinement).", flush=True)
+
+        cal_report = pose_io.export_calibrated_camera_artifacts(
+            odm_input=odm_input,
+            out_dir=cal_dir,
+            lab_seed_cameras=lab_seed_path if os.path.isfile(lab_seed_path) else None,
+            geolock_report=geolock_rep_path if os.path.isfile(geolock_rep_path) else None,
+            reconstruction=rec0,
+            boresight_summary=boresight_summary or None,
+            per_flight_localization=per_flight_loc or None,
+        )
+
+        # Merge precal_intrinsics_report.json into camera_calibration_report.json when present
+        if os.path.isfile(precal_rep_path):
+            with open(precal_rep_path, "r", encoding="utf-8") as fh:
+                cal_report["precal_intrinsics"] = json.load(fh)
+            cal_rep_out = cal_report["artifacts"]["camera_calibration_report_json"]
+            with open(cal_rep_out, "w", encoding="utf-8") as fh:
+                json.dump(cal_report, fh, indent=2)
+                fh.write("\n")
+
+        print(
+            f"[{ts()}] Exported calibrated camera artifacts ({cal_report['keyframe_count']} keyframes, "
+            f"fx={cal_report['intrinsics_refined_px']['fx']:.2f}px, "
+            f"fy={cal_report['intrinsics_refined_px']['fy']:.2f}px) -> {cal_dir}",
+            flush=True,
+        )
+        timings["7c_calibrate_outputs"] = round(time.time() - t0, 2)
+        save_timings(workspace, timings)
+
+    # =========================================================================
+    # STAGE 10: PROVENANCE & BENCHMARK SUMMARY
     # =========================================================================
     if should_run("provenance"):
         t0 = time.time()
-        print(f"\n[{ts()}] ==================== STAGE 8: PROVENANCE ====================", flush=True)
+        print(f"\n[{ts()}] ==================== STAGE 10: PROVENANCE ====================", flush=True)
         e0, n0, proj4 = load_coords_and_proj(odm_input)
         mesh_path = os.path.join(odm_input, "odm_texturing", "odm_textured_model_geo.obj")
         ortho_path = os.path.join(odm_input, "odm_orthophoto", "odm_orthophoto.tif")
@@ -657,6 +1236,66 @@ def main():
         sc_path = os.path.join(odm_input, "opensfm", "selfcal_ba_summary.json")
         if os.path.exists(sc_path):
             selfcal_summary = json.load(open(sc_path))
+
+        # Pillar 1 summary
+        precal_prov: dict[str, Any] = {"status": "not_run"}
+        precal_rep_path = os.path.join(workspace, "precal_intrinsics_report.json")
+        if os.path.isfile(precal_rep_path):
+            pr = json.load(open(precal_rep_path))
+            precal_prov = {
+                "status": pr.get("status"),
+                "promoted": bool(pr.get("promoted", False)),
+                "deltas": pr.get("deltas"),
+                "subset_diagnostics": pr.get("subset_diagnostics"),
+                "report_json": precal_rep_path,
+            }
+
+        # Pillar 2 summary
+        geolock_prov: dict[str, Any] = {"status": "skipped"}
+        aligned_to = "gps_utm_wgs84_36n"
+        geolock_rep_path = os.path.join(workspace, "geolock_4dof_report.json")
+        if os.path.isfile(geolock_rep_path):
+            gr = json.load(open(geolock_rep_path))
+            passed = bool(gr.get("gates", {}).get("passed", False))
+            if passed:
+                aligned_to = "reference_ortho_4dof_geolock"
+            geolock_prov = {
+                "status": "passed" if passed else "failed",
+                "passed": passed,
+                "transform": gr.get("transform"),
+                "horizontal": {
+                    "num_inliers": gr.get("horizontal", {}).get("num_inliers"),
+                    "hull_coverage_pct": gr.get("horizontal", {}).get("hull_coverage_pct"),
+                    "rmse_before_m": gr.get("horizontal", {}).get("rmse_before_m"),
+                    "rmse_after_m": gr.get("horizontal", {}).get("rmse_after_m"),
+                },
+                "vertical_dtm_dz_m": gr.get("vertical_dtm", {}).get("dz_m") if gr.get("vertical_dtm") else 0.0,
+                "max_reproj_delta_px": gr.get("reprojection_invariance", {}).get("max_reproj_delta_px"),
+                "report_json": geolock_rep_path,
+                "verification_png": os.path.join(workspace, "geolock_4dof_verification.png"),
+            }
+
+        # Pillar 3 summary
+        cal_prov: dict[str, Any] = {"status": "not_run"}
+        cal_rep_path = os.path.join(workspace, "calibrated_camera", "camera_calibration_report.json")
+        if os.path.isfile(cal_rep_path):
+            cr = json.load(open(cal_rep_path))
+            pf_summary = {}
+            for fl_k, fl_v in (cr.get("per_flight_localization") or {}).items():
+                pf_summary[fl_k] = {
+                    "stream": fl_v.get("stream"),
+                    "total_rows": fl_v.get("total_rows"),
+                    "airborne_visual_localization_pct": fl_v.get("airborne_visual_localization_pct"),
+                    "reproj_med_px": (fl_v.get("reprojection_px") or {}).get("median_of_frame_medians"),
+                    "refined_csv": (fl_v.get("artifacts") or {}).get("refined_csv"),
+                }
+            cal_prov = {
+                "status": "completed",
+                "keyframe_count": cr.get("keyframe_count"),
+                "intrinsics_refined_px": cr.get("intrinsics_refined_px"),
+                "per_flight_localization": pf_summary,
+                "artifacts": cr.get("artifacts"),
+            }
 
         cam_conv = selfcal_summary.get("converged_camera", {})
         w = int(cam_conv.get("width", 1920))
@@ -679,7 +1318,7 @@ def main():
             "site": args.site,
             "source_run": workspace,
             "primary_pass": "repaired_odm_selfcal_brown_sift_vlad",
-            "aligned_to": "gps_utm_wgs84_36n",
+            "aligned_to": aligned_to,
             "dense_input_points": int(dense_summary.get("filtered_vertices", 0)),
             "mesh_sha256": sha256_file(mesh_path) if os.path.exists(mesh_path) else "",
             "ortho_sha256": sha256_file(ortho_path) if os.path.exists(ortho_path) else "",
@@ -694,6 +1333,9 @@ def main():
                 "gps_sd_stage2_m": selfcal_summary.get("gps_sd_stage2_m", None),
                 "depth_cap_px": args.depthmap_resolution,
             },
+            "precal_intrinsics": precal_prov,
+            "geolock_4dof": geolock_prov,
+            "calibrated_camera": cal_prov,
         }
         prov_path = os.path.join(odm_input, "provenance.json")
         with open(prov_path, "w") as f:

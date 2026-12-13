@@ -501,7 +501,11 @@ def verify_reprojection_invariance(
             continue
 
         Xcb = X_b_pool @ Rb.T + tb
-        pos = Xcb[:, 2] > 1.0
+        # Filter to physical camera FOV (r^2 < 1.5) so extreme off-axis points (r >> 1)
+        # cannot fold back inside [0, w) x [0, h) under non-monotonic Brown k3*r^6 distortion.
+        z_safe = np.where(Xcb[:, 2] > 1.0, Xcb[:, 2], 1.0)
+        r2_norm = (Xcb[:, 0] / z_safe) ** 2 + (Xcb[:, 1] / z_safe) ** 2
+        pos = (Xcb[:, 2] > 1.0) & (r2_norm < 1.5)
         if not np.any(pos):
             continue
         pos_idx = np.flatnonzero(pos)

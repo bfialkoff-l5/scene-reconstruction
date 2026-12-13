@@ -292,32 +292,71 @@ def load_keyframe_tracks_csv(
     points_dict: Mapping[str, Any],
     cam: Mapping[str, Any],
 ) -> dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """Load exact `(X_world (M,3), uv_px (M,2), pt_ids (M,))` per keyframe from `tracks.csv`."""
+    """Load exact `(X_world (M,3), uv_px (M,2), pt_ids (M,))` per keyframe from `tracks.csv`.
+
+    Supports both plain-text OpenSfM `tracks.csv` (`v0`..`v2`, tab-separated) and
+    ODM 3.6+ binary `OPENSFM_TRACKS_VERSION_v102` `tracks.csv` files.
+    """
+    import struct
+
     w, h = int(cam["width"]), int(cam["height"])
     per_shot_xyz: dict[str, list[list[float]]] = {s: [] for s in shot_names_set}
     per_shot_uv: dict[str, list[tuple[float, float]]] = {s: [] for s in shot_names_set}
     per_shot_id: dict[str, list[int]] = {s: [] for s in shot_names_set}
 
     pid_to_int: dict[str, int] = {}
-    with tracks_path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            parts = line.rstrip("\n").split("\t")
-            if len(parts) < 5:
-                continue
-            shot = parts[0]
-            if shot not in shot_names_set:
-                continue
-            tid = parts[1]
-            pt = points_dict.get(tid)
-            if pt is None:
-                continue
-            pid = pid_to_int.get(tid)
-            if pid is None:
-                pid = len(pid_to_int)
-                pid_to_int[tid] = pid
-            per_shot_xyz[shot].append(pt["coordinates"])
-            per_shot_uv[shot].append((float(parts[3]), float(parts[4])))
-            per_shot_id[shot].append(pid)
+    with tracks_path.open("rb") as fh_probe:
+        first_line = fh_probe.readline()
+
+    if first_line.strip() == b"OPENSFM_TRACKS_VERSION_v102":
+        raw = tracks_path.read_bytes()
+        pos = len(first_line)
+        nbytes = len(raw)
+        shot_bytes_to_str = {s.encode("utf-8"): s for s in shot_names_set}
+        unpack_lens = struct.Struct("<HH").unpack_from
+        unpack_xy = struct.Struct("<ff").unpack_from
+        while pos + 4 <= nbytes:
+            shot_len, track_len = unpack_lens(raw, pos)
+            pos += 4
+            rec_end = pos + shot_len + track_len + 20
+            if rec_end > nbytes:
+                break
+            shot_b = raw[pos : pos + shot_len]
+            shot = shot_bytes_to_str.get(shot_b)
+            if shot is not None:
+                tid = raw[pos + shot_len : pos + shot_len + track_len].decode("utf-8")
+                pt = points_dict.get(tid)
+                if pt is not None:
+                    pid = pid_to_int.get(tid)
+                    if pid is None:
+                        pid = len(pid_to_int)
+                        pid_to_int[tid] = pid
+                    # TrackRecord layout: int32 feature_id, float32 x, float32 y, float32 scale, uint8 r,g,b,pad
+                    x, y = unpack_xy(raw, pos + shot_len + track_len + 4)
+                    per_shot_xyz[shot].append(pt["coordinates"])
+                    per_shot_uv[shot].append((float(x), float(y)))
+                    per_shot_id[shot].append(pid)
+            pos = rec_end
+    else:
+        with tracks_path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) < 5:
+                    continue
+                shot = parts[0]
+                if shot not in shot_names_set:
+                    continue
+                tid = parts[1]
+                pt = points_dict.get(tid)
+                if pt is None:
+                    continue
+                pid = pid_to_int.get(tid)
+                if pid is None:
+                    pid = len(pid_to_int)
+                    pid_to_int[tid] = pid
+                per_shot_xyz[shot].append(pt["coordinates"])
+                per_shot_uv[shot].append((float(parts[3]), float(parts[4])))
+                per_shot_id[shot].append(pid)
 
     out: dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     for s in shot_names_set:

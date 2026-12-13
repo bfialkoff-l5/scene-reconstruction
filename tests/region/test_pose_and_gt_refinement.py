@@ -451,3 +451,26 @@ def test_spatial_index_and_tracks_csv_loader(tmp_path: Path) -> None:
     assert X.shape == (2, 3) and uv.shape == (2, 2) and len(pids) == 2
     assert abs(uv[0, 0] - (cam["width"] - 1) * 0.5) < 1e-9
     assert abs(uv[0, 1] - (cam["height"] - 1) * 0.5) < 1e-9
+
+    # Also verify ODM 3.6+ binary OPENSFM_TRACKS_VERSION_v102 format produces identical results.
+    import struct
+
+    bin_tracks_p = tmp_path / "tracks_v102.csv"
+    buf = bytearray(b"OPENSFM_TRACKS_VERSION_v102\n")
+    for s_name, tid, fid, x, y in [
+        ("shotA.png", "10", 0, 0.0, 0.0),
+        ("shotA.png", "11", 1, 0.1, -0.05),
+        ("other.png", "10", 0, 0.0, 0.0),
+    ]:
+        sb = s_name.encode("utf-8")
+        tb = tid.encode("utf-8")
+        buf += struct.pack("<HH", len(sb), len(tb))
+        buf += sb + tb
+        buf += struct.pack("<ifffBBBB", fid, x, y, 1.0, 255, 0, 0, 0)
+    bin_tracks_p.write_bytes(bytes(buf))
+    loaded_bin = load_keyframe_tracks_csv(bin_tracks_p, {"shotA.png"}, points_dict, cam)
+    assert "shotA.png" in loaded_bin
+    Xb, uvb, pidsb = loaded_bin["shotA.png"]
+    assert np.allclose(Xb, X)
+    assert np.allclose(uvb, uv, atol=1e-4)
+    assert np.array_equal(pidsb, pids)

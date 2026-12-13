@@ -22,7 +22,16 @@ def test_default_image_is_stock_36_1_gpu_not_rotprior():
     assert DEFAULT_DOCKER_DIGEST.startswith("sha256:b53124846c008")
     assert "rotprior" not in DEFAULT_DOCKER_IMAGE
     assert STAGES == [
-        "prep", "sparse", "selfcal", "gate", "undistort", "dense", "mesh_ortho", "provenance"
+        "prep",
+        "sparse",
+        "selfcal",
+        "gate",
+        "geolock",
+        "undistort",
+        "dense",
+        "mesh_ortho",
+        "calibrate_outputs",
+        "provenance",
     ]
 
 
@@ -121,6 +130,11 @@ def test_roll_flip_detector_relative_to_median():
 def test_stage_scripts_are_package_modules():
     for name in (
         "runner.py",
+        "precal_intrinsics.py",
+        "geolock_4dof.py",
+        "pose_io.py",
+        "brown_pose_ba.py",
+        "refine_gt_poses.py",
         "init_opensfm_metadata.py",
         "build_vlad_codebook.py",
         "repair_rolled_shots.py",

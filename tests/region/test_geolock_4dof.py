@@ -833,3 +833,35 @@ def test_dry_run_and_omitted_dtm_sets_zero_dz(tmp_path: Path):
     # Dry-run MUST leave reconstruction.json byte-for-byte untouched
     assert recon_path.read_text() == raw_before
 
+
+def test_reprojection_invariance_ignores_off_axis_brown_k3_wraparound():
+    """Verify extreme off-axis points (r^2 >= 1.5) that wrap back under Brown k3 are excluded."""
+    rec = _make_synthetic_recon(n_shots=4, n_pts=40, seed=73)
+    cid = next(iter(rec["cameras"]))
+    # Strong positive k3 (as in real lab/self-cal Brown lenses) can wrap far off-axis points
+    # back inside [0, w) x [0, h) when x/z ~ 10..100, amplifying 1e-13 m rounding to >0.1 px.
+    rec["cameras"][cid]["k1"] = -0.02
+    rec["cameras"][cid]["k2"] = 0.13
+    rec["cameras"][cid]["k3"] = 0.60
+
+    # Inject an extreme off-axis point at z_cam = 2.0 m, x_cam = 180 m (r^2 >> 1.5)
+    first_sid = next(iter(rec["shots"]))
+    R0 = rodrigues_to_matrix(rec["shots"][first_sid]["rotation"])
+    t0 = np.asarray(rec["shots"][first_sid]["translation"], dtype=np.float64)
+    X_cam_extreme = np.array([180.0, -50.0, 2.0], dtype=np.float64)
+    X_world_extreme = R0.T @ (X_cam_extreme - t0)
+    rec["points"]["extreme_offaxis"] = {
+        "coordinates": X_world_extreme.tolist(),
+        "color": [128.0, 128.0, 128.0],
+    }
+
+    e0, n0 = 664600.0, 3492700.0
+    tf = Rigid4DOF(3.2, -2.4, 1.5, math.radians(1.9), e0, n0)
+    rec_after = apply_rigid_4dof_to_reconstruction([rec], tf, e0=e0, n0=n0, in_place=False)[0]
+
+    inv = verify_reprojection_invariance(rec, rec_after, max_pts_per_shot=50)
+    assert inv["checked_pairs"] > 0
+    assert inv["max_cam_delta_m"] < 1e-11
+    assert inv["max_reproj_delta_px"] < 1e-11
+
+
