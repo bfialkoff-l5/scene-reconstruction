@@ -6,7 +6,6 @@ from scene_recon.region.schema import load_mission
 from scene_recon.region.odm import camera_seed, command, clone_dataset, FROZEN
 from scene_recon.region.odm_delivery import clean_obj
 from scene_recon.region.preflight import sha256
-from scene_recon.region.odm_native import capped_source
 
 PROFILE=Path(__file__).parents[2]/'docs/profiles/eitan-odm-v1.json'
 
@@ -25,7 +24,7 @@ def test_mission_is_same_recipe_for_one_or_many_flights(tmp_path):
 
 
 def test_recipe_refuses_per_flight_calibration_and_uncapped_dense(tmp_path):
-    for changed in ({'camera_sharing':'per_flight'},{'depth_max_dimension':1920},{'automatic_growth':True}):
+    for changed in ({'camera_sharing':'per_flight'},{'depth_max_dimension':1920},{'automatic_growth':True},{'depth_max_dimension':640}):
         raw=json.loads(PROFILE.read_text());raw['recipe']=changed
         p=tmp_path/'mission.json';p.write_text(json.dumps(raw))
         with pytest.raises(ValueError,match='accepted ODM recipe'):
@@ -39,8 +38,9 @@ def test_seed_uses_lab_intrinsics_in_opensfm_normalized_convention():
     assert list(seed)==['v2   1920 1080 brown 0.85']
     c=next(iter(seed.values()))
     assert c['focal_x']==pytest.approx(1.1845400416666665)
-    assert c['c_x']==pytest.approx(-.007362569791666651)
-    assert c['c_y']==pytest.approx(-.02418370989583334)
+    # OpenSfM principal point is relative to ((w-1)/2, (h-1)/2), not (w/2, h/2).
+    assert c['c_x']==pytest.approx((945.863866 - (1920 - 1) / 2) / 1920)
+    assert c['c_y']==pytest.approx((493.567277 - (1080 - 1) / 2) / 1920)
     assert c['p1']==-.01080202 and c['k3']==.59895634
 
 
@@ -53,13 +53,15 @@ def test_native_commands_keep_shared_self_calibration_and_separate_depth():
         assert cmd[cmd.index('--feature-quality')+1]=='high'
         assert ('--fast-orthophoto' in cmd)==(mode in ('sparse','fast'))
     assert command(Path('/scratch/input'),mission,'depth')[-4:]==['--rerun-from','openmvs','--end-with','openmvs']
-    with pytest.raises(RuntimeError,match='changed'):
-        capped_source('arbitrary engine source')
+    # Depth-cap monkey-patch retired with region-odm-v2 / stock ODM.
+    import scene_recon.region.odm_native as odm_native
+    assert not hasattr(odm_native, 'capped_source')
+    assert not hasattr(odm_native, 'OPENMVS_SHA256')
 
 
 def test_dataset_clone_never_shares_mutable_camera_files(tmp_path):
     source=tmp_path/'sparse/odm_input';source.mkdir(parents=True)
-    for name in ('cameras.json','geo.txt','rotation_priors.json','images.json','img_list.txt'):
+    for name in ('cameras.json','geo.txt','images.json','img_list.txt'):
         (source/name).write_text('{}')
     (source/'images').mkdir()
     for name in FROZEN:
@@ -112,3 +114,5 @@ def test_proven_launcher_caps_memory_omits_overlay_and_reuses_immutable_source(t
     assert not any(arg.startswith('HOME=') for arg in cmd)
     assert not any('/region-runtime/site' in arg for arg in cmd)
     assert any('source-snapshots/' in arg and arg.endswith(',readonly') for arg in cmd)
+    # Stock ODM image pin (3.6.1-gpu supersedes never-published 3.6.0-gpu).
+    assert any('opendronemap/odm@sha256:b53124846c00846fb05cc484fb61a314e55b19ae498e596446f4b82e02abb6d1' in arg for arg in cmd)

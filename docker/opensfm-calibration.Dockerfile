@@ -1,3 +1,6 @@
+# RETIRED: custom OpenSfM fork / odm-osfm:rotprior is no longer used.
+# Stock image: opendronemap/odm:3.6.1-gpu
+# Original calibration Dockerfile kept for historical reference only.
 # Calibration workflow OpenSfM image.
 #
 # Same patched OpenSfM build as docker/opensfm-build.Dockerfile, tagged separately for

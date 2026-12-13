@@ -192,7 +192,7 @@
     "learned_matcher": false
   },
   "runtime_reference": {
-    "image_digest_verified_available": "sha256:6540018edf6468ba9f2cedc6ef73876e179123f803d603b1de3dada413ccc121",
+    "image_digest_verified_available": "opendronemap/odm@sha256:b53124846c00846fb05cc484fb61a314e55b19ae498e596446f4b82e02abb6d1",
     "cpu_threads_total": 16,
     "bulk_output_root": "/opt/dlami/nvme/eitan_recon/region-runs",
     "require_free_space_preflight": true,

@@ -1,9 +1,15 @@
 # Region ODM v2 (`region-odm-v2`) — Cross-Site Verification & Tooling
 
-`tools/odm_v2/` implements the site-agnostic, strictly from-scratch **Repaired ODM v2**
-pipeline verified across three distinct five-flight Israeli aerial sites (**Dvira**,
-**Eitan**, and **Bislah**) with zero rotation priors, zero SCAN constraints, and zero
-site-specific parameter tuning.
+`src/scene_recon/region/odm_v2/` (with thin wrappers in `tools/odm_v2/` and the
+`scene-recon-odm-v2` console script) implements the site-agnostic, strictly from-scratch
+**Repaired ODM v2** pipeline verified across three distinct five-flight Israeli aerial
+sites (**Dvira**, **Eitan**, and **Bislah**) with zero rotation priors, zero SCAN
+constraints, and zero site-specific parameter tuning.
+
+**Runtime image:** stock `opendronemap/odm:3.6.1-gpu`
+(`@sha256:b53124846c00846fb05cc484fb61a314e55b19ae498e596446f4b82e02abb6d1`).
+`opendronemap/odm:3.6.0-gpu` was never published; the custom `odm-osfm:rotprior` /
+`third_party/opensfm` fork is retired from the repository.
 
 ## Verified Cross-Site Scoreboard (From Scratch)
 
@@ -22,15 +28,21 @@ site-specific parameter tuning.
 
 ## Key Technical Findings
 1. **Focus breathing in lab `intrinsicK.csv`**: close-target lab calibration overstated infinity focal length by ~5–6% (`-4.9%` on Camera B, `-5.95%` on Camera A). Independent two-stage self-calibration on Eitan and Bislah converged to virtually identical Camera B intrinsics (`fx = 2162.44` vs `2162.83 px`, `0.018%` delta) while eliminating Baseline's `+113 / +125 px` `c_y` drift.
-2. **Full-SO(3) roll-flip & continuity guard (`tools/odm_v2/repair_rolled_shots.py`)**: on repetitive desert terrain (Bislah), incremental OpenSfM occasionally admitted rolled (`R[1,2] > 0`) or sequentially discontinuous frames, which generated `72,705` floating 3D mesh faces. Pruning those frames + sky points and re-resecting with explicit `R[2,2] < 0`, `R[1,2] < -0.3`, GPS, and close-frame continuity checks dropped floating faces from `72,705 -> 0` and open-ground `>3 m` spread to `0.000%`.
+2. **Full-SO(3) roll-flip & continuity guard (`repair_rolled_shots.py`)**: on repetitive desert terrain (Bislah), incremental OpenSfM occasionally admitted orientation outliers or sequentially discontinuous frames, which generated `72,705` floating 3D mesh faces. Relative-to-median orientation gates + sky prune + P3P re-resection dropped floating faces from `72,705 -> 0` and open-ground `>3 m` spread to `0.000%` (works for nadir and oblique Avatar flights).
 3. **Included companion tools**:
-   - `tools/odm_v2/` — end-to-end `region-odm-v2` pipeline runner and stage scripts.
+   - `src/scene_recon/region/odm_v2/` — end-to-end `region-odm-v2` pipeline (tools/ wrappers + `scene-recon-odm-v2`).
    - `tools/synthetic_flights/` — reusable GPU ModernGL/EGL synthetic flight video generator (including frame-locked `--gt-video` Real vs. Synthetic side-by-side rendering).
    - `tools/webodm_review/` — private WebODM 4.0.1 static review wrapper (Ortho, Point cloud, Mesh, and `Flights` tab with synced 2D flight-path minimap).
+
+## Stock Parity (2026-12-13)
+
+Eitan 36-frame contiguous subset on NVMe (`/opt/dlami/nvme/stock-odm-parity-check/parity_receipt.json`):
+stock `3.6.1-gpu` and legacy `odm-osfm:rotprior` both registered **36/36** shots with
+comparable reprojection (~0.89–1.07 px med) and dense clouds (~1.2–1.4M filtered points).
+Stock completed full mesh + 5 cm ortho end-to-end.
 
 ## Queued Future Improvements
 - Optional post-BA rigid 4-DOF (`dE, dN, dZ, yaw`) snap to reference `.gpkg` to remove the `1.8–4.5 m` GPS datum offset without introducing vertical tilt.
 - Per-camera infinity-focus calibration seeds (`Cam A: fx=2151.7`, `Cam B: fx=2162.6`).
 - Stage-1 sparse/self-cal runtime optimization.
-- Parity check against stock `opendronemap/odm:3.6.0-gpu` to retire `third_party/opensfm` (`Line5-ai/OpenSfM`) and `odm-osfm:rotprior`.
 - Ashkelon single-flight (Camera C) regression test.

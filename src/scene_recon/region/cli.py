@@ -6,16 +6,28 @@ from pathlib import Path
 
 def main():
     parser = argparse.ArgumentParser(description='Cold multi-flight region reconstruction')
-    parser.add_argument('command', choices=['run', '_worker', 'status'])
+    parser.add_argument('command', choices=['run', '_worker', 'status', 'odm-v2'])
     parser.add_argument('--mission', type=Path)
-    parser.add_argument('--run', type=Path, required=True)
+    parser.add_argument('--run', type=Path, required=False)
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--smoke', action='store_true')
     parser.add_argument('--detach', action='store_true')
     parser.add_argument('--match-cache-run', type=Path,
                         help='Validate and reuse raw features/matches from a prior attempt; geometry is rebuilt')
     parser.add_argument('--stop-after', choices=['preflight', 'selection', 'sparse', 'fast-ortho', 'depth', 'probe', 'refinement'])
-    args = parser.parse_args()
+    # Forward remaining args to region-odm-v2 when command=odm-v2
+    args, forward = parser.parse_known_args()
+
+    if args.command == 'odm-v2':
+        from .odm_v2.runner import main as odm_v2_main
+        # Rebuild argv for the v2 argparse (site/workspace/images/...)
+        import sys
+        sys.argv = [sys.argv[0], *forward]
+        odm_v2_main()
+        return
+
+    if args.run is None:
+        parser.error('--run is required for run/status/_worker')
     if args.command == 'status':
         path = args.run / 'status.json'
         print(path.read_text() if path.exists() else 'No status manifest yet')

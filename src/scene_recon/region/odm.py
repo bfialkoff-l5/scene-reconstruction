@@ -25,14 +25,18 @@ FROZEN = ('reconstruction.json', 'reconstruction.topocentric.json',
 
 
 def camera_seed(camera):
-    """OpenSfM normalized Brown coordinates: centre is (width/2,height/2)."""
+    """OpenSfM normalized Brown coordinates: centre is ((width-1)/2, (height-1)/2).
+
+    This matches OpenSfM's pixel-centre convention. Do not also apply the legacy
+    ``+0.5/max(w,h)`` half-pixel shift used to upgrade older ``w/2`` seeds.
+    """
     w, h = camera['width'], camera['height']
     k, d = camera['K'], camera['D']
     scale = max(w, h)
     return {f'v2   {w} {h} brown 0.85': dict(
         projection_type='brown', width=w, height=h,
         focal_x=k[0][0]/scale, focal_y=k[1][1]/scale,
-        c_x=(k[0][2]-w/2)/scale, c_y=(k[1][2]-h/2)/scale,
+        c_x=(k[0][2]-(w-1)/2)/scale, c_y=(k[1][2]-(h-1)/2)/scale,
         **dict(zip(('k1', 'k2', 'p1', 'p2', 'k3'), d)))}
 
 
@@ -51,8 +55,6 @@ def assert_frozen(dataset, expected):
 
 
 def prepare(run, rows, mission):
-    import cv2
-    import numpy as np
     if not rows or len({r['name'] for r in rows}) != len(rows):
         raise ValueError('Empty selection or duplicate frame identities')
     camera = rows[0]['camera']
@@ -63,7 +65,7 @@ def prepare(run, rows, mission):
         raise ValueError('Incomplete preparation contains a solve; inspect before retrying')
     images = dataset/'images'
     images.mkdir(parents=True, exist_ok=True)
-    geo, priors, manifest = [utm_header(mission['projected_crs'])], {}, []
+    geo, manifest = [utm_header(mission['projected_crs'])], []
     for row in sorted(rows, key=lambda r:r['name']):
         name, source = row['name'], Path(row['image_path'])
         if Path(name).name != name or sha256(source) != row['image_sha256']:
@@ -76,13 +78,12 @@ def prepare(run, rows, mission):
             # Same-volume immutable selected PNG; ODM reads but never rewrites it.
             os.link(source, target)
         geo.append(name+' '+' '.join(map(str, row['center_utm'])))
-        c2w = cv2.Rodrigues(np.asarray(row['rotation_prior']))[0].T
-        r = c2w @ np.diag([1., -1., -1.])
-        angles = (math.atan2(-r[1,2], r[2,2]), math.asin(float(np.clip(r[0,2], -1, 1))), math.atan2(-r[0,1], r[0,0]))
-        priors[name] = dict(zip(('omega','phi','kappa'), map(math.degrees, angles)))
         manifest.append({k:row[k] for k in ('name','flight','stream','frame','image_sha256','source_video_sha256')})
     (dataset/'geo.txt').write_text('\n'.join(geo)+'\n')
-    atomic_json(dataset/'rotation_priors.json', priors)
+    # region-odm-v2: no yaw pinning / rotation priors
+    rp = dataset/'rotation_priors.json'
+    if rp.exists():
+        rp.unlink()
     seed = camera_seed(camera)
     # Keep an immutable seed separate from ODM's mutable cameras.json output.
     atomic_json(run/'inputs/camera-seed.json', seed)
@@ -92,9 +93,10 @@ def prepare(run, rows, mission):
                   counts_by_flight=dict(sorted(Counter(r['flight'] for r in rows).items())),
                   camera_seed=seed, camera_seed_sha256=sha256(run/'inputs/camera-seed.json'),
                   historical_geometry_imported=False, recipe=mission['recipe'],
-                  pair_policy='Native 64 GPS neighbours; selection pairs are proposal diagnostics only')
+                  pair_policy='Native 64 GPS neighbours; selection pairs are proposal diagnostics only',
+                  rotation_priors=False)
     atomic_json(run/'inputs/manifest.json', result)
-    result['required_outputs'] = [str(run/'inputs'/p) for p in ('camera-seed.json','frames.json','manifest.json')]+[str(dataset/p) for p in ('geo.txt','rotation_priors.json')]
+    result['required_outputs'] = [str(run/'inputs'/p) for p in ('camera-seed.json','frames.json','manifest.json')]+[str(dataset/'geo.txt')]
     return result
 
 
@@ -118,20 +120,18 @@ def command(dataset, mission, mode):
 
 
 def native(dataset, mission, mode):
-    """Use stock native libraries, with no experimental mask/BLAS overlay."""
+    """Use stock native libraries, with no experimental mask/BLAS/depth-cap overlays."""
     check_resources(dataset, mission)
     env = dict(os.environ)
-    for key in ('LD_PRELOAD','REGION_NATIVE_MANIFEST','REGION_BLAS_MANIFEST'):
+    for key in ('LD_PRELOAD','REGION_NATIVE_MANIFEST','REGION_BLAS_MANIFEST',
+                'REGION_ODM_DEPTH_CAP','SCENE_RECON_ROTATION_PRIORS'):
         env.pop(key, None)
     src = str(Path(__file__).resolve().parents[2])
     env.update(PYTHONPATH=src+':/code/SuperBuild/install/bin/opensfm:/code:/code/SuperBuild/install/local/lib/python3.12/dist-packages:/code/SuperBuild/install/lib/python3.12/dist-packages',
-               SCENE_RECON_GPS_DOP='0.5', SCENE_RECON_ROTATION_PRIORS=str(dataset/'rotation_priors.json'),
+               SCENE_RECON_GPS_DOP='0.5',
                OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS=str(mission['execution']['dense_threads' if mode in ('depth','dense-products') else 'threads']))
-    env.pop('REGION_ODM_DEPTH_CAP', None)
-    if mode in ('depth','dense-products'):
-        env['REGION_ODM_DEPTH_CAP'] = '640'
     cmd = command(dataset, mission, mode)
-    atomic_json(dataset.parent/(mode+'-command.json'), dict(command=cmd, depth_cap=env.get('REGION_ODM_DEPTH_CAP'), native_overlays=False))
+    atomic_json(dataset.parent/(mode+'-command.json'), dict(command=cmd, depth_cap=None, rotation_priors=False, native_overlays=False))
     log = dataset.parent/(mode+'.log')
     with log.open('a') as stream:
         stream.write(f'\nAttempt {time.time()}\n'); stream.flush()
@@ -210,8 +210,9 @@ def clone_dataset(source, target, expected):
     if target.exists():
         shutil.rmtree(target)
     target.mkdir(parents=True)
-    for name in ('cameras.json','geo.txt','rotation_priors.json','images.json','img_list.txt'):
+    for name in ('cameras.json','geo.txt','images.json','img_list.txt'):
         shutil.copy2(source/name, target/name)
+    # Legacy rotation_priors.json is intentionally not required or propagated.
     (target/'images').symlink_to(source/'images', target_is_directory=True)
     def copy(src, dst):
         dst.mkdir()
@@ -251,9 +252,11 @@ def products(run, solved, mission, mode):
             if header[:2] != b'DR':
                 raise RuntimeError(f'Invalid depth header: {path}')
             shapes.add(struct.unpack_from('<II',header,12))
-        if any(min(s)<=0 or max(s)>640 for s in shapes):
-            raise RuntimeError(f'Actual depth dimensions exceed policy: {shapes}')
-        depth_report = dict(maps=len(maps),dimensions=sorted(shapes),max_dimension=640,texture_images_resized=False)
+        if any(min(s)<=0 for s in shapes):
+            raise RuntimeError(f'Invalid depth dimensions: {shapes}')
+        depth_report = dict(maps=len(maps),dimensions=sorted(shapes),
+                            max_dimension=max(max(s) for s in shapes),
+                            depth_cap_px=None,texture_images_resized=False)
         atomic_json(dataset.parent/'depth-dimensions.json',depth_report)
         required = [dataset/'opensfm/undistorted/openmvs/scene_dense.ply',dataset.parent/'depth-dimensions.json']
         # ODM renames its fused PLY to model.ply; choose its actual declared output.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 REGION_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-REGION_NATIVE_IMAGE=sha256:6540018edf6468ba9f2cedc6ef73876e179123f803d603b1de3dada413ccc121
+REGION_NATIVE_IMAGE=opendronemap/odm@sha256:b53124846c00846fb05cc484fb61a314e55b19ae498e596446f4b82e02abb6d1
 REGION_TEST_KEY="$(python3 - "$REGION_REPO_ROOT" <<'PY'
 import hashlib,sys
 from pathlib import Path

@@ -14,7 +14,7 @@ import time
 PROVIDER=Path('/code/venv/lib/python3.12/site-packages/scipy.libs/libscipy_openblas-68440149.so')
 PROVIDER_SHA256='3e739a2435af49d2d938749f316aa338c65f41c9ae6615406e7cf83feb662f46'
 SYMBOLS=['dgemm_','dsyrk_','dtrsm_']
-IMAGE='sha256:6540018edf6468ba9f2cedc6ef73876e179123f803d603b1de3dada413ccc121'
+IMAGE='opendronemap/odm@sha256:b53124846c00846fb05cc484fb61a314e55b19ae498e596446f4b82e02abb6d1'
 
 def sha(path):
     h=hashlib.sha256()

@@ -126,7 +126,7 @@ def prove(output):
     pose=instance.pose;pose.set_origin(2*C0-C1);instance.pose=pose
     bad=_seed_gate(seed_rec,gauge_rows,seed_data,seed_mission);assert not bad['valid'],bad
     tests['native_seed_ambiguity_screen']={'good_motion':good,'reversed_translation':bad}
-    output=Path(output);build=json.loads((output/'native-mask-build.json').read_text());build.update({'schema':'region-native-runtime-v1','proof_passed':True,'proof':tests,'image_digest':'sha256:6540018edf6468ba9f2cedc6ef73876e179123f803d603b1de3dada413ccc121'})
+    output=Path(output);build=json.loads((output/'native-mask-build.json').read_text());build.update({'schema':'region-native-runtime-v1','proof_passed':True,'proof':tests,'image_digest':'opendronemap/odm@sha256:b53124846c00846fb05cc484fb61a314e55b19ae498e596446f4b82e02abb6d1'})
     (output/'region-native-manifest.json').write_text(json.dumps(build,indent=2));print(json.dumps({'passed':True,'parity_max_px':parity,'outside_camera_error_m':error,'manifest':str(output/'region-native-manifest.json')}))
 
 if __name__=='__main__':

@@ -8,7 +8,8 @@ import subprocess
 import shutil
 import tempfile
 
-IMAGE = 'sha256:6540018edf6468ba9f2cedc6ef73876e179123f803d603b1de3dada413ccc121'
+# Stock ODM GPU image (3.6.0-gpu never published; 3.6.1-gpu is the superseding release).
+IMAGE = 'opendronemap/odm@sha256:b53124846c00846fb05cc484fb61a314e55b19ae498e596446f4b82e02abb6d1'
 NATIVE_BASE = '/code/SuperBuild/install/bin/opensfm'
 
 

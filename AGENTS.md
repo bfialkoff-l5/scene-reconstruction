@@ -5,23 +5,22 @@ this first, then `README.md` and `docs/PLAN.md` for depth.
 
 ## Current supported workflow (2026-12-13)
 
-The **Repaired ODM v2 (`tools/odm_v2/`)** workflow is verified 3-for-3 from scratch across
-Dvira, Eitan, and Bislah without rotation priors or SCAN constraints. See
-`docs/REGION_ODM_V2.md`, `tools/odm_v2/README.md`, `tools/synthetic_flights/README.md`,
+The **Repaired ODM v2 (`region-odm-v2`)** workflow is verified 3-for-3 from scratch across
+Dvira, Eitan, and Bislah without rotation priors or SCAN constraints. Canonical code lives
+in `src/scene_recon/region/odm_v2/` (entrypoints: `scene-recon-odm-v2`,
+`python -m scene_recon.region.cli odm-v2`, thin `tools/odm_v2/` wrappers). Default image is
+stock `opendronemap/odm:3.6.1-gpu` (3.6.0-gpu never published; custom OpenSfM fork retired).
+See `docs/REGION_ODM_V2.md`, `tools/odm_v2/README.md`, `tools/synthetic_flights/README.md`,
 and `tools/webodm_review/README.md`.
 
 ### Earlier regional workflow (2026-10-18)
 
-The one/N-flight `region-odm-v1` workflow supersedes the historical two-step
-instructions below for Eitan reconstruction. Read `docs/MAIN_WORKFLOW.md`, then
-`docs/PROVEN_REGION_PIPELINE.md`. Use `scripts/run-region.sh` for reconstruction
-and `scripts/render-region.sh` for optional frame/video comparison. One shared
-lab-seeded camera is refined throughout SfM. No SCAN constraints are applied.
-Use the pinned native image; no experimental mask/BLAS/runtime-site overlay.
-The bounded-depth adapter is tracked and source-hash-guarded. Historical branches,
-June recipes and experiment launchers below are reference material, not the
-current production entrypoint or baseline. Preserve the accepted and E2E results
-independently; do not discard either while evaluating improvements.
+The one/N-flight `region-odm-v1` workflow remains available for historical comparison.
+Read `docs/MAIN_WORKFLOW.md`, then `docs/PROVEN_REGION_PIPELINE.md`. Prefer `region-odm-v2`
+for new work. No SCAN constraints / rotation priors / 640 px depth-cap monkey-patches.
+Historical branches, June recipes and experiment launchers below are reference material.
+Preserve the accepted and E2E results independently; do not discard either while evaluating
+improvements.
 
 ## What this is
 

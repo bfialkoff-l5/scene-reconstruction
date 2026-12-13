@@ -14,7 +14,7 @@ RECIPE = dict(feature_type='dspsift', feature_quality='high', matcher_type='flan
               matcher_neighbors=64, gps_accuracy=.5, sfm_algorithm='incremental',
               camera_model='brown', camera_sharing='one_physical_camera',
               calibration='lab_seeded_self_calibration', automatic_growth=False,
-              depth_max_dimension=640, depth_min_dimension=320,
+              depth_max_dimension=960, depth_min_dimension=320,
               mesh_octree_depth=11, mesh_size=1000000, ortho_resolution_cm=5)
 SELECTION = dict(initial_backbone_spacing_m=4., coverage_grid_m=5., candidate_time_step_s=.1,
                  initial_nominal_ground_height_bracket_m=[-20., 0., 20.],

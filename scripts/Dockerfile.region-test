@@ -1,4 +1,4 @@
-ARG BASE_IMAGE=odm-osfm@sha256:6540018edf6468ba9f2cedc6ef73876e179123f803d603b1de3dada413ccc121
+ARG BASE_IMAGE=opendronemap/odm@sha256:b53124846c00846fb05cc484fb61a314e55b19ae498e596446f4b82e02abb6d1
 FROM ${BASE_IMAGE}
 USER root
 COPY requirements-test.txt /opt/scene-recon-test-requirements.txt
