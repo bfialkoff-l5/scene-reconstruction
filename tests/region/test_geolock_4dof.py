@@ -865,3 +865,73 @@ def test_reprojection_invariance_ignores_off_axis_brown_k3_wraparound():
     assert inv["max_reproj_delta_px"] < 1e-11
 
 
+def test_cross_season_polarity_inverted_edge_ncc_fallback():
+    """Verify Sobel-edge NCC fallback recovers rigid SE(2) under full contrast polarity inversion."""
+    ref_h, ref_w = 560, 560
+    gsd = 0.5
+    ref_rgb = _make_textured_map(ref_h, ref_w, seed=91)
+    ref_valid = np.ones((ref_h, ref_w), dtype=bool)
+    ref_e0, ref_n1 = 672000.0, 3478500.0
+    ref_tf = Affine.translation(ref_e0, ref_n1) * Affine.scale(gsd, -gsd)
+    piv_e = ref_e0 + 0.5 * ref_w * gsd
+    piv_n = ref_n1 - 0.5 * ref_h * gsd
+
+    # Ground-truth shift + yaw AND complete contrast polarity inversion (255 - I) so standard SIFT fails
+    true_de, true_dn, true_yaw_deg = -3.2, -2.5, 0.9
+    # Warp ref into src coords via exact inverse of Rigid4DOF(true_de, true_dn, 0, true_yaw)
+    c = math.cos(math.radians(true_yaw_deg))
+    s = math.sin(math.radians(true_yaw_deg))
+    R = np.array([[c, -s], [s, c]], dtype=np.float64)
+    # ref_xy = R @ (src_xy - piv) + piv + [dE, dN]  =>  src_xy = R.T @ (ref_xy - piv - [dE, dN]) + piv
+    A_ref_to_utm = np.array(
+        [[ref_tf.a, 0.0, ref_tf.c + 0.5 * ref_tf.a], [0.0, ref_tf.e, ref_tf.f + 0.5 * ref_tf.e], [0.0, 0.0, 1.0]]
+    )
+    A_utm_to_ref = np.linalg.inv(A_ref_to_utm)
+    M_src_to_ref_utm = np.eye(3, dtype=np.float64)
+    M_src_to_ref_utm[:2, :2] = R
+    t = np.array([piv_e + true_de, piv_n + true_dn]) - R @ np.array([piv_e, piv_n])
+    M_src_to_ref_utm[:2, 2] = t
+    M_px = (A_utm_to_ref @ M_src_to_ref_utm @ A_ref_to_utm)[:2, :]
+
+    warped = cv2.warpAffine(
+        ref_rgb,
+        M_px,
+        (ref_w, ref_h),
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0, 0, 0),
+    )
+    # Invert contrast polarity to simulate winter-green vs summer-brown seasonal flip
+    src_rgb = (255 - warped).astype(np.uint8)
+    src_valid = cv2.warpAffine(
+        np.full((ref_h, ref_w), 255, dtype=np.uint8),
+        M_px,
+        (ref_w, ref_h),
+        flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    ) > 127
+    src_rgb[~src_valid] = 0
+
+    se2 = estimate_rigid_se2_from_orthos(
+        src_rgb,
+        src_valid,
+        ref_tf,
+        ref_rgb,
+        ref_valid,
+        ref_tf,
+        pivot_utm_2d=(piv_e, piv_n),
+        inlier_thresh_m=1.5,
+        seed=42,
+    )
+    assert se2["scale_match_counts"].get("edge_ncc_0.5", 0) > 0
+    assert se2["num_inliers"] >= 40
+    assert se2["hull_coverage_pct"] >= 30.0
+    assert abs(se2["dE_m"] - true_de) < 0.35
+    assert abs(se2["dN_m"] - true_dn) < 0.35
+    assert abs(math.degrees(se2["yaw_rad"]) - true_yaw_deg) < 0.15
+    assert se2["rmse_after_m"] < 0.50
+    assert se2["edge_ncc_after"] > se2["edge_ncc_before"]
+
+
+

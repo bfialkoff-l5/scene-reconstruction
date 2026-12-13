@@ -1527,6 +1527,171 @@ def _compute_ncc_metrics(
     return ncc_gray, ncc_edge
 
 
+def _extract_tiled_edge_ncc_correspondences(
+    src_gray: np.ndarray,
+    src_mask: np.ndarray,
+    src_transform: Affine,
+    ref_gray: np.ndarray,
+    ref_mask: np.ndarray,
+    ref_transform: Affine,
+    scale_factor: float = 0.5,
+    patch_px: int = 64,
+    stride_px: int = 24,
+    max_shift_m: float = 25.0,
+    min_peak: float = 0.18,
+    min_peak_margin: float = 0.03,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Contrast-polarity-invariant tiled Sobel-edge NCC matching (`TM_CCOEFF_NORMED`).
+
+    Cross-season aerial imagery (e.g. winter green vegetation vs summer dry soil) flips
+    intensity contrast so standard SIFT drops matches. Matching strictly-interior (100%
+    valid, zero mask border) Sobel gradient-magnitude patches `log1p(|∇I|)` against
+    larger reference search windows has zero mask-edge bias, handles polarity flips, and
+    returns sub-pixel correspondences filtered by peak sharpness (peak - sidelobe margin).
+    """
+    ref_h, ref_w = ref_gray.shape[:2]
+
+    # Warp src into ref's pixel grid under identity UTM transform.
+    A_ref_to_utm = np.array(
+        [
+            [ref_transform.a, 0.0, ref_transform.c + 0.5 * ref_transform.a],
+            [0.0, ref_transform.e, ref_transform.f + 0.5 * ref_transform.e],
+            [0.0, 0.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+    A_utm_to_src = np.array(
+        [
+            [1.0 / src_transform.a, 0.0, -(src_transform.c + 0.5 * src_transform.a) / src_transform.a],
+            [0.0, 1.0 / src_transform.e, -(src_transform.f + 0.5 * src_transform.e) / src_transform.e],
+            [0.0, 0.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+    M_ref_to_src = (A_utm_to_src @ A_ref_to_utm)[:2, :]
+
+    src_on_ref = cv2.warpAffine(
+        src_gray,
+        M_ref_to_src,
+        (ref_w, ref_h),
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    )
+    src_mask_on_ref = cv2.warpAffine(
+        src_mask,
+        M_ref_to_src,
+        (ref_w, ref_h),
+        flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    )
+
+    if scale_factor < 0.999:
+        nw = max(patch_px + 4, int(round(ref_w * scale_factor)))
+        nh = max(patch_px + 4, int(round(ref_h * scale_factor)))
+        sg = cv2.resize(src_on_ref, (nw, nh), interpolation=cv2.INTER_AREA)
+        rg = cv2.resize(ref_gray, (nw, nh), interpolation=cv2.INTER_AREA)
+        sm = cv2.resize(src_mask_on_ref, (nw, nh), interpolation=cv2.INTER_NEAREST) > 127
+        rm = cv2.resize(ref_mask, (nw, nh), interpolation=cv2.INTER_NEAREST) > 127
+        eff_sx = ref_w / float(nw)
+        eff_sy = ref_h / float(nh)
+    else:
+        sg = src_on_ref
+        rg = ref_gray
+        sm = src_mask_on_ref > 127
+        rm = ref_mask > 127
+        eff_sx = 1.0
+        eff_sy = 1.0
+
+    # Erode each validity mask independently so Sobel never sees any border step.
+    k_erode = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    sm_inner = cv2.erode(sm.astype(np.uint8) * 255, k_erode) > 127
+    rm_inner = cv2.erode(rm.astype(np.uint8) * 255, k_erode) > 127
+
+    def _edge_mag(img_u8: np.ndarray) -> np.ndarray:
+        f = cv2.GaussianBlur(img_u8.astype(np.float32), (3, 3), 0.8)
+        gx = cv2.Sobel(f, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(f, cv2.CV_32F, 0, 1, ksize=3)
+        # Light post-smoothing makes cross-season edges resilient to <=2 deg yaw & 1-2 px tree lean
+        return cv2.GaussianBlur(np.log1p(np.hypot(gx, gy)), (5, 5), 1.2)
+
+    es = _edge_mag(sg)
+    er = _edge_mag(rg)
+
+    h, w = es.shape[:2]
+    gsd_e = abs(float(ref_transform.a)) * eff_sx
+    gsd_n = abs(float(ref_transform.e)) * eff_sy
+    rad = max(4, int(math.ceil(max_shift_m / max(min(gsd_e, gsd_n), 1e-6))))
+    if h < patch_px + 2 * rad + 2 or w < patch_px + 2 * rad + 2:
+        return np.empty((0, 2), dtype=np.float64), np.empty((0, 2), dtype=np.float64)
+
+    # Integral images for O(1) 100%-interior validity checks (zero masked pixels allowed!)
+    sm_int = cv2.integral(sm_inner.astype(np.uint8))
+    rm_int = cv2.integral(rm_inner.astype(np.uint8))
+
+    def _all_valid(ii: np.ndarray, x0: int, y0: int, x1: int, y1: int) -> bool:
+        total = int(ii[y1, x1] - ii[y0, x1] - ii[y1, x0] + ii[y0, x0])
+        return total == (x1 - x0) * (y1 - y0)
+
+    src_list = []
+    ref_list = []
+    excl = max(4, int(round(4.0 / max(min(gsd_e, gsd_n), 1e-6))))
+    for y0 in range(rad, h - patch_px - rad + 1, stride_px):
+        for x0 in range(rad, w - patch_px - rad + 1, stride_px):
+            if not _all_valid(sm_int, x0, y0, x0 + patch_px, y0 + patch_px):
+                continue
+            if not _all_valid(rm_int, x0 - rad, y0 - rad, x0 + patch_px + rad, y0 + patch_px + rad):
+                continue
+            tpl = es[y0 : y0 + patch_px, x0 : x0 + patch_px]
+            if float(np.std(tpl)) < 0.08:
+                continue
+            search = er[y0 - rad : y0 + patch_px + rad, x0 - rad : x0 + patch_px + rad]
+            res = cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED)
+            _, peak, _, max_loc = cv2.minMaxLoc(res)
+            if not math.isfinite(peak) or peak < min_peak:
+                continue
+            mx, my = max_loc
+            rh, rw = res.shape
+            # Reject hits pinned on the search boundary (truncated true shift or noise)
+            if mx <= 1 or my <= 1 or mx >= rw - 2 or my >= rh - 2:
+                continue
+            # Check peak uniqueness against best sidelobe outside exclusion radius
+            mask_side = np.ones_like(res, dtype=bool)
+            mask_side[max(0, my - excl) : min(rh, my + excl + 1), max(0, mx - excl) : min(rw, mx + excl + 1)] = False
+            if np.any(mask_side):
+                side_peak = float(np.max(res[mask_side]))
+                if (peak - side_peak) < min_peak_margin:
+                    continue
+
+            # 2D quadratic sub-pixel refinement around (mx, my)
+            def _parab(v_m: float, v_0: float, v_p: float) -> float:
+                denom = (v_m - 2.0 * v_0 + v_p)
+                if abs(denom) < 1e-9:
+                    return 0.0
+                return float(np.clip(0.5 * (v_m - v_p) / denom, -0.5, 0.5))
+
+            sub_x = _parab(float(res[my, mx - 1]), float(res[my, mx]), float(res[my, mx + 1]))
+            sub_y = _parab(float(res[my - 1, mx]), float(res[my, mx]), float(res[my + 1, mx]))
+            dx = (mx + sub_x) - float(rad)
+            dy = (my + sub_y) - float(rad)
+
+            cx_s = (x0 + 0.5 * patch_px) * eff_sx
+            cy_s = (y0 + 0.5 * patch_px) * eff_sy
+            cx_r = (x0 + 0.5 * patch_px + dx) * eff_sx
+            cy_r = (y0 + 0.5 * patch_px + dy) * eff_sy
+            src_e = ref_transform.c + (cx_s + 0.5) * ref_transform.a
+            src_n = ref_transform.f + (cy_s + 0.5) * ref_transform.e
+            ref_e = ref_transform.c + (cx_r + 0.5) * ref_transform.a
+            ref_n = ref_transform.f + (cy_r + 0.5) * ref_transform.e
+            src_list.append((src_e, src_n))
+            ref_list.append((ref_e, ref_n))
+
+    if not src_list:
+        return np.empty((0, 2), dtype=np.float64), np.empty((0, 2), dtype=np.float64)
+    return np.asarray(src_list, dtype=np.float64), np.asarray(ref_list, dtype=np.float64)
+
+
 def estimate_rigid_se2_from_orthos(
     src_rgb: np.ndarray,
     src_valid: np.ndarray,
@@ -1540,7 +1705,7 @@ def estimate_rigid_se2_from_orthos(
     max_pair_dist_m: float = 75.0,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Multi-scale SIFT + strict SE(2) RANSAC/IRLS + before/after NCC sanity evaluation."""
+    """Multi-scale SIFT + cross-season edge phase-correlation fallback + strict SE(2) RANSAC/IRLS."""
     t0 = time.time()
     src_gray, src_mask = _prepare_gray_and_mask(src_rgb, src_valid, use_clahe=False, erode_px=4)
     ref_gray, ref_mask = _prepare_gray_and_mask(ref_rgb, ref_valid, use_clahe=False, erode_px=4)
@@ -1594,6 +1759,46 @@ def estimate_rigid_se2_from_orthos(
         inlier_thresh_m=inlier_thresh_m,
         seed=seed,
     )
+
+    # Cross-season fallback (winter-green vs summer-brown vegetation): if SIFT yields < 60
+    # inliers, augment with contrast-polarity-invariant strictly-interior tiled Sobel-edge NCC.
+    if int(fit["num_inliers"]) < 60:
+        edge_src_chunks = []
+        edge_ref_chunks = []
+        for elabel, sf, ppx, spx in (
+            ("edge_ncc_0.5", 0.5, 64, 24),
+            ("edge_ncc_1.0", 1.0, 96, 40),
+        ):
+            esp, erp = _extract_tiled_edge_ncc_correspondences(
+                src_gray,
+                src_mask,
+                src_transform,
+                ref_gray,
+                ref_mask,
+                ref_transform,
+                scale_factor=sf,
+                patch_px=ppx,
+                stride_px=spx,
+                max_shift_m=min(max_pair_dist_m, 25.0),
+            )
+            scale_counts[elabel] = int(len(esp))
+            if len(esp) > 0:
+                edge_src_chunks.append(esp)
+                edge_ref_chunks.append(erp)
+        if edge_src_chunks:
+            comb_src = np.vstack(([src_pts] if len(src_pts) else []) + edge_src_chunks)
+            comb_ref = np.vstack(([ref_pts] if len(ref_pts) else []) + edge_ref_chunks)
+            comb_fit = solve_rigid_se2_ransac_irls(
+                comb_src,
+                comb_ref,
+                pivot_utm_2d=pivot_utm_2d,
+                inlier_thresh_m=inlier_thresh_m,
+                seed=seed,
+            )
+            if int(comb_fit["num_inliers"]) > int(fit["num_inliers"]):
+                src_pts = comb_src
+                ref_pts = comb_ref
+                fit = comb_fit
 
     inlier_mask = fit["inlier_mask"]
     inlier_src = src_pts[inlier_mask] if len(src_pts) else np.empty((0, 2), dtype=np.float64)
