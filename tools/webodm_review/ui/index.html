@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reconstruction review</title>
+  <link rel="stylesheet" href="review.css">
+  <script src="native-material.js" defer></script>
+  <script src="flights.js" defer></script>
+  <script src="review.js" defer></script>
+</head>
+<body>
+  <header>
+    <strong>Reconstruction review</strong>
+    <nav class="site-nav" aria-label="Site navigation">
+      <button id="previous-site" title="Previous site (←)" aria-label="Previous site">←</button>
+      <select id="site" aria-label="Site"></select>
+      <button id="next-site" title="Next site (→)" aria-label="Next site">→</button>
+    </nav>
+    <select id="variant" aria-label="Reconstruction">
+      <option value="scan">SCAN</option>
+      <option value="baseline">Baseline</option>
+    </select>
+    <nav id="views" aria-label="View">
+      <button data-view="ortho" aria-pressed="true">Ortho</button>
+      <button data-view="pointcloud" aria-pressed="false">Point cloud</button>
+      <button data-view="mesh" aria-pressed="false">Mesh</button>
+      <button data-view="flights" id="flights-tab" aria-pressed="false" hidden>Flights</button>
+    </nav>
+    <label id="reference-option"><input id="reference" type="checkbox" checked> Reference ortho</label>
+    <label id="native-material" hidden>Mesh texture <select id="material-picker" aria-label="Native texture material"><option value="">Standard</option></select></label>
+    <a id="native" target="_blank" rel="noopener">Open in WebODM ↗</a>
+  </header>
+  <main>
+    <label id="ortho-opacity-control" hidden>Reconstruction opacity <input id="ortho-opacity" aria-label="Reconstruction opacity" type="range" min="0" max="100" step="1" value="100"><output id="ortho-opacity-value">100%</output></label>
+    <section id="flights-view" aria-label="Synthetic flight videos" hidden>
+      <div class="flights-stage">
+        <div class="flights-video-wrap">
+          <video id="flights-video" controls playsinline preload="metadata"></video>
+        </div>
+        <div class="flights-meta-bar">
+          <div class="flights-meta-text">
+            <div id="flights-meta-title"></div>
+            <div id="flights-meta-sub"></div>
+            <div id="flights-meta-stats"></div>
+          </div>
+          <div id="flights-speeds" class="flights-speeds" role="group" aria-label="Playback speed">
+            <span>Speed</span>
+            <button type="button" data-rate="0.5" aria-pressed="false">0.5×</button>
+            <button type="button" data-rate="1" aria-pressed="true">1×</button>
+            <button type="button" data-rate="1.5" aria-pressed="false">1.5×</button>
+            <button type="button" data-rate="2" aria-pressed="false">2×</button>
+          </div>
+        </div>
+      </div>
+      <aside class="flights-sidebar">
+        <div class="flights-map-panel">
+          <div class="flights-panel-head">
+            <span>Flight path minimap</span>
+            <span id="flights-map-agl"></span>
+          </div>
+          <canvas id="flights-minimap" title="Click on active path to seek"></canvas>
+          <div class="flights-map-foot">
+            <span id="flights-map-time">00:00.0</span>
+            <span>Click path to seek</span>
+          </div>
+        </div>
+        <div id="flights-clips" class="flights-clips"></div>
+      </aside>
+    </section>
+    <div id="loading" role="status"><span class="spinner"></span><span id="message">Opening review…</span><button id="retry" hidden>Retry</button></div>
+  </main>
+  <footer><span id="position"></span><span>← → sites &nbsp; · &nbsp; ↓ next view &nbsp; · &nbsp; ↑ previous view</span><span id="status" aria-live="polite"></span></footer>
+</body>
+</html>

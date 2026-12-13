@@ -3,7 +3,14 @@
 Orientation for an agent waking up in this repo — especially on a fresh EC2 box. Read
 this first, then `README.md` and `docs/PLAN.md` for depth.
 
-## Current supported workflow (2026-10-18)
+## Current supported workflow (2026-12-13)
+
+The **Repaired ODM v2 (`tools/odm_v2/`)** workflow is verified 3-for-3 from scratch across
+Dvira, Eitan, and Bislah without rotation priors or SCAN constraints. See
+`docs/REGION_ODM_V2.md`, `tools/odm_v2/README.md`, `tools/synthetic_flights/README.md`,
+and `tools/webodm_review/README.md`.
+
+### Earlier regional workflow (2026-10-18)
 
 The one/N-flight `region-odm-v1` workflow supersedes the historical two-step
 instructions below for Eitan reconstruction. Read `docs/MAIN_WORKFLOW.md`, then
