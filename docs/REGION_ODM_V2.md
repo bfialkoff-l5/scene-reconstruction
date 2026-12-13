@@ -41,8 +41,34 @@ stock `3.6.1-gpu` and legacy `odm-osfm:rotprior` both registered **36/36** shots
 comparable reprojection (~0.89–1.07 px med) and dense clouds (~1.2–1.4M filtered points).
 Stock completed full mesh + 5 cm ortho end-to-end.
 
+## Lossless GPU & C++ OpenMP Accelerators (2026-12-13)
+
+`scene-recon-odm-v2` enables strictly lossless accelerators by default (disable with
+`--no-fast-mode`), compatible directly with stock `opendronemap/odm:3.6.1-gpu`:
+
+- **`fast_match_features.py`** — Exact exhaustive IEEE-754 FP32 squared-L2 GPU matcher
+  (`libcublas.so.12` with `CUBLAS_DEFAULT_MATH`, TF32 disabled + NVRTC Top-2 kernel via `ctypes`)
+  pipelined with OpenSfM's exact parallel geometric verification (`_match_robust_impl`); auto CPU
+  fallback if no GPU is present.
+- **`fast_create_tracks.py`** — Bit-exact C++17 Union-Find track builder (`311,101 / 311,101` exact).
+- **`fast_reconstruct.py` & `fast_triangulate.py`** — Parallel C++17 OpenMP midpoint triangulation
+  + LM refinement + 11-try RANSAC, exact Brown projection & `BrownFastOutlierEngine` (`24,585/24,585`
+  outliers, `symdiff=0`), and O(1) swap-pop `IncrementalErrorTable`.
+- **`run_selfcal_full_ba.py`** — C++17 OpenMP Brown projection/retriangulation/final filter
+  (`max diff 5.17e-13 px`).
+- **Stock container compatibility:** `runner.py` prebuilds the two C++ `.so` kernels on the host
+  into `<workspace>/.tmp` (mounted as `/datasets/.tmp` = `TMPDIR`), so compiler-less stock
+  `opendronemap/odm:3.6.1-gpu` loads them directly via forward-compatible GLIBC/libstdc++/libgomp.
+
+On a 5-flight, 160-image Eitan slice (16 vCPU, 1× NVIDIA L4), `prep -> undistort` dropped from
+**1,109.2 s → 591.4 s (`1.88×` faster, -47%)**, including `2c_match_features` **259.1 s → 60.0 s
+(`4.31×`)**, `2d_create_tracks` **17.6 s → 9.0 s (`1.96×`)**, `2e_reconstruct` **590.3 s → 336.7 s
+(`1.75×`)**, and `3a_selfcal_full_ba` **88.4 s → 37.6 s (`2.35×`)** with matched Stage 4 gate
+accuracy (`reproj_med 0.4559 vs 0.4550 px`, `gps_dZ_std 0.629 vs 0.627 m`). End-to-end execution
+inside stock `opendronemap/odm:3.6.1-gpu` verified (`36/36` shots, `66,121` 3D points, `0.860 px`
+selfcal reproj median).
+
 ## Queued Future Improvements
 - Optional post-BA rigid 4-DOF (`dE, dN, dZ, yaw`) snap to reference `.gpkg` to remove the `1.8–4.5 m` GPS datum offset without introducing vertical tilt.
-- Per-camera infinity-focus calibration seeds (`Cam A: fx=2151.7`, `Cam B: fx=2162.6`).
-- Stage-1 sparse/self-cal runtime optimization.
+- Internal single-pass camera calibration refinement (no manual edits to raw inputs or second CLI invocation).
 - Ashkelon single-flight (Camera C) regression test.

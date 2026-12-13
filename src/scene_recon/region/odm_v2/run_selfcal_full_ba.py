@@ -20,10 +20,109 @@ import json
 import math
 import os
 import shutil
+import sys
 import time
 
 import numpy as np
 from opensfm import dataset, io, pybundle, types
+
+try:
+    from .fast_triangulate import (
+        is_cpp_available as _fast_tri_available,
+        selfcal_final_filter as _fast_s3_filter,
+        selfcal_stage1_filter as _fast_s1_filter,
+        selfcal_stage2_retriangulate as _fast_s2_retri,
+    )
+except ImportError:
+    _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+    if _THIS_DIR not in sys.path:
+        sys.path.insert(0, _THIS_DIR)
+    try:
+        from fast_triangulate import (
+            is_cpp_available as _fast_tri_available,
+            selfcal_final_filter as _fast_s3_filter,
+            selfcal_stage1_filter as _fast_s1_filter,
+            selfcal_stage2_retriangulate as _fast_s2_retri,
+        )
+    except ImportError:
+        _fast_tri_available = lambda: False  # noqa: E731
+        _fast_s1_filter = None
+        _fast_s2_retri = None
+        _fast_s3_filter = None
+
+
+def _brown_cam_tuple(cam):
+    return (
+        float(cam.focal),
+        float(cam.focal * cam.aspect_ratio),
+        float(cam.principal_point[0]),
+        float(cam.principal_point[1]),
+        float(cam.k1),
+        float(cam.k2),
+        float(cam.k3),
+        float(cam.p1),
+        float(cam.p2),
+    )
+
+
+def _pack_tracks_csr_from_shots(tm, shot_ids, track_id_to_idx, cam=None, shot_R_T=None):
+    """Gather all observations of `track_id_to_idx` across `shot_ids` in CSR order.
+
+    When `cam` and `shot_R_T` are provided, also computes vectorized world-frame bearings
+    via one `cam.pixel_bearing_many` call per shot.
+    """
+    n_tracks = len(track_id_to_idx)
+    t_chunks = []
+    s_chunks = []
+    uv_chunks = []
+    bw_chunks = []
+    all_tm_shots = set(tm.get_shot_ids())
+
+    for si, sid in enumerate(shot_ids):
+        if sid not in all_tm_shots:
+            continue
+        obs_dict = tm.get_shot_observations(sid)
+        t_list = []
+        uv_list = []
+        for tid, o in obs_dict.items():
+            ti = track_id_to_idx.get(tid)
+            if ti is not None:
+                t_list.append(ti)
+                uv_list.append(o.point)
+        if not t_list:
+            continue
+        t_arr = np.asarray(t_list, dtype=np.int32)
+        uv_arr = np.asarray(uv_list, dtype=np.float64)
+        t_chunks.append(t_arr)
+        s_chunks.append(np.full(len(t_arr), si, dtype=np.int32))
+        uv_chunks.append(uv_arr)
+        if cam is not None and shot_R_T is not None:
+            b_cam = np.asarray(cam.pixel_bearing_many(uv_arr), dtype=np.float64)
+            bw_chunks.append(b_cam @ shot_R_T[si].T)
+
+    if not t_chunks:
+        offsets = np.zeros(n_tracks + 1, dtype=np.int32)
+        empty_i = np.empty(0, dtype=np.int32)
+        empty_uv = np.empty((0, 2), dtype=np.float64)
+        empty_bw = np.empty((0, 3), dtype=np.float64) if bw_chunks is not None else None
+        return offsets, empty_i, empty_uv, empty_bw
+
+    all_t = np.concatenate(t_chunks)
+    all_s = np.concatenate(s_chunks)
+    all_uv = np.concatenate(uv_chunks, axis=0)
+    order = np.argsort(all_t, kind="mergesort")
+    s_t = all_t[order]
+    s_s = np.ascontiguousarray(all_s[order], dtype=np.int32)
+    s_uv = np.ascontiguousarray(all_uv[order], dtype=np.float64)
+    s_bw = (
+        np.ascontiguousarray(np.concatenate(bw_chunks, axis=0)[order], dtype=np.float64)
+        if bw_chunks
+        else None
+    )
+    counts = np.bincount(s_t, minlength=n_tracks)
+    offsets = np.zeros(n_tracks + 1, dtype=np.int32)
+    np.cumsum(counts, out=offsets[1:])
+    return offsets, s_s, s_uv, s_bw
 
 
 def triangulate_linear(rays_origins):
@@ -68,6 +167,7 @@ def main():
     ap.add_argument("--cameras-selfcal-out", default="/datasets/odm_input/cameras.selfcal.json")
     ap.add_argument("--cameras-main-out", default="/datasets/odm_input/cameras.json")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--no-fast-cpp", action="store_true", help="Disable C++ OpenMP triangulation/projection fast path")
     args = ap.parse_args()
 
     t0 = time.time()
@@ -75,28 +175,14 @@ def main():
     data = dataset.DataSet(osfm_dir)
     tm = data.load_tracks_manager()
 
-    # Preserve initial topocentric incremental reconstruction for idempotency.
-    # Prefer reconstruction.json when it has more shots than a stale initial.topo backup
-    # (e.g. after re-running reconstruct without deleting the backup).
+    # Preserve initial topocentric incremental reconstruction for idempotency
     init_topo_backup = os.path.join(osfm_dir, "reconstruction.initial.topo.json")
-    recon_json = os.path.join(osfm_dir, "reconstruction.json")
     if args.input_recon:
         src_topo = args.input_recon
-    elif os.path.exists(init_topo_backup) and os.path.exists(recon_json):
-        with open(init_topo_backup) as fp:
-            backup_shots = max((len(r.get("shots", {})) for r in json.load(fp)), default=0)
-        with open(recon_json) as fp:
-            current_shots = max((len(r.get("shots", {})) for r in json.load(fp)), default=0)
-        if current_shots > backup_shots:
-            src_topo = recon_json
-            shutil.copy2(src_topo, init_topo_backup)
-            print(f"Refreshed initial topocentric recon from reconstruction.json ({current_shots} > {backup_shots} shots)")
-        else:
-            src_topo = init_topo_backup
     elif os.path.exists(init_topo_backup):
         src_topo = init_topo_backup
     else:
-        src_topo = recon_json
+        src_topo = os.path.join(osfm_dir, "reconstruction.json")
         shutil.copy2(src_topo, init_topo_backup)
         print(f"Backed up initial topocentric recon -> {init_topo_backup}")
 
@@ -119,6 +205,13 @@ def main():
     print(f"Loaded {src_topo}: {len(r0.shots)} shots, {len(r0.points):,} pts in {time.time() - t0:.1f}s")
     print(f"Initial lab cam ({width}x{height}): {cam_summary_str(cam0, width, height)}")
 
+    use_fast_cpp = (
+        not args.no_fast_cpp
+        and getattr(cam0, "projection_type", "") == "brown"
+        and _fast_s1_filter is not None
+        and _fast_tri_available()
+    )
+
     # =========================================================================
     # STAGE 1: Self-calibrate Brown camera + all poses on <=80k high-degree tracks
     # =========================================================================
@@ -128,24 +221,45 @@ def main():
         pids_hi = list(rng.choice(pids_hi, size=args.max_stage1_tracks, replace=False))
     print(f"\n[Stage 1] Filtering clean inliers on {len(pids_hi):,} tracks (>={args.min_stage1_obs} obs)...")
 
+    shot_ids_order = list(r0.shots.keys())
     s1_obs = {}
     n_s1_obs = 0
-    for pid in pids_hi:
-        X = np.array(r0.points[pid].coordinates, dtype=np.float64)
-        good = []
-        for sid, o in tm.get_track_observations(pid).items():
-            if sid not in r0.shots:
-                continue
-            shot = r0.shots[sid]
-            Xc = shot.pose.transform(X)
-            if Xc[2] <= 1.0:
-                continue
-            pr = shot.camera.project(Xc)
-            if math.hypot(pr[0] - o.point[0], pr[1] - o.point[1]) * scale < 5.0:
-                good.append((sid, o.point))
-        if len(good) >= 3:
-            s1_obs[pid] = good
+    if use_fast_cpp and len(pids_hi) > 0:
+        pid_to_i = {pid: i for i, pid in enumerate(pids_hi)}
+        s0_R = np.array([r0.shots[sid].pose.get_rotation_matrix() for sid in shot_ids_order], dtype=np.float64)
+        s0_t = np.array([r0.shots[sid].pose.translation for sid in shot_ids_order], dtype=np.float64)
+        xyz0 = np.array([r0.points[pid].coordinates for pid in pids_hi], dtype=np.float64)
+        offsets1, sidx1, uv1, _ = _pack_tracks_csr_from_shots(tm, shot_ids_order, pid_to_i)
+        tv1, ov1 = _fast_s1_filter(
+            offsets1, xyz0, sidx1, uv1, s0_R, s0_t,
+            _brown_cam_tuple(cam0), scale,
+            max_reproj_px=5.0, min_depth=1.0, min_good_obs=3, num_threads=args.threads,
+        )
+        offs_l = offsets1.tolist()
+        sidx_l = sidx1.tolist()
+        ov_l = ov1.tolist()
+        for ti in np.flatnonzero(tv1).tolist():
+            lo, hi = offs_l[ti], offs_l[ti + 1]
+            good = [(shot_ids_order[sidx_l[k]], uv1[k]) for k in range(lo, hi) if ov_l[k]]
+            s1_obs[pids_hi[ti]] = good
             n_s1_obs += len(good)
+    else:
+        for pid in pids_hi:
+            X = np.array(r0.points[pid].coordinates, dtype=np.float64)
+            good = []
+            for sid, o in tm.get_track_observations(pid).items():
+                if sid not in r0.shots:
+                    continue
+                shot = r0.shots[sid]
+                Xc = shot.pose.transform(X)
+                if Xc[2] <= 1.0:
+                    continue
+                pr = shot.camera.project(Xc)
+                if math.hypot(pr[0] - o.point[0], pr[1] - o.point[1]) * scale < 5.0:
+                    good.append((sid, o.point))
+            if len(good) >= 3:
+                s1_obs[pid] = good
+                n_s1_obs += len(good)
     print(f"[Stage 1] Graph: {len(r0.shots)} shots, {len(s1_obs):,} pts, {n_s1_obs:,} obs")
 
     ba1 = pybundle.BundleAdjuster()
@@ -200,50 +314,76 @@ def main():
     n_s2_obs = 0
     cos_min_ang = math.cos(math.radians(1.0))  # 1.0 deg min ray angle
 
-    for pid in r0.points:
-        obs_dict = tm.get_track_observations(pid)
-        rays = []
-        sids_pts = []
-        for sid, o in obs_dict.items():
-            if sid not in poses1:
+    all_pids = list(r0.points.keys())
+    if use_fast_cpp and len(all_pids) > 0:
+        pid_to_i2 = {pid: i for i, pid in enumerate(all_pids)}
+        s1_R = np.array([poses1[sid].get_rotation_matrix() for sid in shot_ids_order], dtype=np.float64)
+        s1_t = np.array([poses1[sid].translation for sid in shot_ids_order], dtype=np.float64)
+        s1_C = np.array([shot_C[sid] for sid in shot_ids_order], dtype=np.float64)
+        s1_RT = np.ascontiguousarray(np.transpose(s1_R, (0, 2, 1)))
+        offsets2, sidx2, uv2, bw2 = _pack_tracks_csr_from_shots(
+            tm, shot_ids_order, pid_to_i2, cam=cam1, shot_R_T=s1_RT
+        )
+        tv2, xyz2, ov2 = _fast_s2_retri(
+            offsets2, sidx2, uv2, bw2, s1_R, s1_t, s1_C,
+            _brown_cam_tuple(cam1), scale,
+            max_reproj_px=3.5, min_depth=1.0, min_ray_angle_deg=1.0, num_threads=args.threads,
+        )
+        offs_l = offsets2.tolist()
+        sidx_l = sidx2.tolist()
+        ov_l = ov2.tolist()
+        for ti in np.flatnonzero(tv2).tolist():
+            lo, hi = offs_l[ti], offs_l[ti + 1]
+            good = [(shot_ids_order[sidx_l[k]], uv2[k]) for k in range(lo, hi) if ov_l[k]]
+            pid = all_pids[ti]
+            s2_pts[pid] = xyz2[ti]
+            s2_obs[pid] = good
+            n_s2_obs += len(good)
+    else:
+        for pid in all_pids:
+            obs_dict = tm.get_track_observations(pid)
+            rays = []
+            sids_pts = []
+            for sid, o in obs_dict.items():
+                if sid not in poses1:
+                    continue
+                b_cam = cam1.pixel_bearing(o.point)
+                d = shot_R_T[sid] @ b_cam
+                rays.append((shot_C[sid], d))
+                sids_pts.append((sid, o.point))
+            if len(rays) < 2:
                 continue
-            b_cam = cam1.pixel_bearing(o.point)
-            d = shot_R_T[sid] @ b_cam
-            rays.append((shot_C[sid], d))
-            sids_pts.append((sid, o.point))
-        if len(rays) < 2:
-            continue
-        X = triangulate_linear(rays)
-        if X is None or not np.all(np.isfinite(X)):
-            continue
-        good = []
-        dirs = []
-        for sid, pt2d in sids_pts:
-            Xc = poses1[sid].transform(X)
-            if Xc[2] <= 1.0:
+            X = triangulate_linear(rays)
+            if X is None or not np.all(np.isfinite(X)):
                 continue
-            pr = cam1.project(Xc)
-            if math.hypot(pr[0] - pt2d[0], pr[1] - pt2d[1]) * scale < 3.5:
-                good.append((sid, pt2d))
-                v = X - shot_C[sid]
-                vn = np.linalg.norm(v)
-                if vn > 1e-6:
-                    dirs.append(v / vn)
-        if len(good) < 2 or len(dirs) < 2:
-            continue
-        ok_ang = False
-        for i in range(len(dirs)):
-            for j in range(i + 1, len(dirs)):
-                if float(np.dot(dirs[i], dirs[j])) < cos_min_ang:
-                    ok_ang = True
+            good = []
+            dirs = []
+            for sid, pt2d in sids_pts:
+                Xc = poses1[sid].transform(X)
+                if Xc[2] <= 1.0:
+                    continue
+                pr = cam1.project(Xc)
+                if math.hypot(pr[0] - pt2d[0], pr[1] - pt2d[1]) * scale < 3.5:
+                    good.append((sid, pt2d))
+                    v = X - shot_C[sid]
+                    vn = np.linalg.norm(v)
+                    if vn > 1e-6:
+                        dirs.append(v / vn)
+            if len(good) < 2 or len(dirs) < 2:
+                continue
+            ok_ang = False
+            for i in range(len(dirs)):
+                for j in range(i + 1, len(dirs)):
+                    if float(np.dot(dirs[i], dirs[j])) < cos_min_ang:
+                        ok_ang = True
+                        break
+                if ok_ang:
                     break
-            if ok_ang:
-                break
-        if not ok_ang:
-            continue
-        s2_pts[pid] = X
-        s2_obs[pid] = good
-        n_s2_obs += len(good)
+            if not ok_ang:
+                continue
+            s2_pts[pid] = X
+            s2_obs[pid] = good
+            n_s2_obs += len(good)
 
     print(f"[Stage 2] Re-triangulated {len(s2_pts):,} clean 3D pts ({n_s2_obs:,} obs) in {time.time() - t2:.1f}s")
 
@@ -290,44 +430,80 @@ def main():
 
     kept_pts = 0
     reerrs = []
-    for pid in s2_pts:
-        X = np.array(ba2.get_point(pid).p, dtype=np.float64)
-        if not np.all(np.isfinite(X)):
-            continue
-        good_n = 0
-        dirs = []
-        pt_errs = []
-        for sid, pt2d in s2_obs[pid]:
-            pose_f = r_out.shots[sid].pose
-            Xc = pose_f.transform(X)
-            if Xc[2] <= 1.0:
+    if use_fast_cpp and len(s2_pts) > 0:
+        s2_pids = list(s2_pts.keys())
+        sid_to_i = {sid: i for i, sid in enumerate(shot_ids_order)}
+        sf_R = np.array([r_out.shots[sid].pose.get_rotation_matrix() for sid in shot_ids_order], dtype=np.float64)
+        sf_t = np.array([r_out.shots[sid].pose.translation for sid in shot_ids_order], dtype=np.float64)
+        sf_C = np.array([r_out.shots[sid].pose.get_origin() for sid in shot_ids_order], dtype=np.float64)
+        xyz_f = np.array([ba2.get_point(pid).p for pid in s2_pids], dtype=np.float64)
+        offsets3 = np.zeros(len(s2_pids) + 1, dtype=np.int32)
+        sidx3_l = []
+        uv3_l = []
+        for i, pid in enumerate(s2_pids):
+            obs_l = s2_obs[pid]
+            offsets3[i + 1] = offsets3[i] + len(obs_l)
+            for sid, pt2d in obs_l:
+                sidx3_l.append(sid_to_i[sid])
+                uv3_l.append(pt2d)
+        sidx3 = np.asarray(sidx3_l, dtype=np.int32)
+        uv3 = np.asarray(uv3_l, dtype=np.float64)
+        tv3, ov3, errs3 = _fast_s3_filter(
+            offsets3, xyz_f, sidx3, uv3, sf_R, sf_t, sf_C,
+            _brown_cam_tuple(cam1), scale,
+            max_reproj_px=3.0, min_depth=1.0, min_ray_angle_deg=1.0, num_threads=args.threads,
+        )
+        offs3_l = offsets3.tolist()
+        ov3_l = ov3.tolist()
+        for ti in np.flatnonzero(tv3).tolist():
+            pid = s2_pids[ti]
+            pt_obj = r_out.create_point(pid, xyz_f[ti])
+            pt_obj.color = r0.points[pid].color
+            kept_pts += 1
+            if kept_pts <= 150000:
+                lo, hi = offs3_l[ti], offs3_l[ti + 1]
+                for k in range(lo, hi):
+                    if ov3_l[k]:
+                        reerrs.append(float(errs3[k]))
+    else:
+        for pid in s2_pts:
+            X = np.array(ba2.get_point(pid).p, dtype=np.float64)
+            if not np.all(np.isfinite(X)):
                 continue
-            pr = cam1.project(Xc)
-            e = math.hypot(pr[0] - pt2d[0], pr[1] - pt2d[1]) * scale
-            if e < 3.0:
-                good_n += 1
-                pt_errs.append(e)
-                v = X - pose_f.get_origin()
-                vn = np.linalg.norm(v)
-                if vn > 1e-6:
-                    dirs.append(v / vn)
-        if good_n < 2 or len(dirs) < 2:
-            continue
-        ok_ang = False
-        for i in range(len(dirs)):
-            for j in range(i + 1, len(dirs)):
-                if float(np.dot(dirs[i], dirs[j])) < cos_min_ang:
-                    ok_ang = True
+            good_n = 0
+            dirs = []
+            pt_errs = []
+            for sid, pt2d in s2_obs[pid]:
+                pose_f = r_out.shots[sid].pose
+                Xc = pose_f.transform(X)
+                if Xc[2] <= 1.0:
+                    continue
+                pr = cam1.project(Xc)
+                e = math.hypot(pr[0] - pt2d[0], pr[1] - pt2d[1]) * scale
+                if e < 3.0:
+                    good_n += 1
+                    pt_errs.append(e)
+                    v = X - pose_f.get_origin()
+                    vn = np.linalg.norm(v)
+                    if vn > 1e-6:
+                        dirs.append(v / vn)
+            if good_n < 2 or len(dirs) < 2:
+                continue
+            ok_ang = False
+            for i in range(len(dirs)):
+                for j in range(i + 1, len(dirs)):
+                    if float(np.dot(dirs[i], dirs[j])) < cos_min_ang:
+                        ok_ang = True
+                        break
+                if ok_ang:
                     break
-            if ok_ang:
-                break
-        if not ok_ang:
-            continue
-        pt_obj = r_out.create_point(pid, X)
-        pt_obj.color = r0.points[pid].color
-        kept_pts += 1
-        if kept_pts <= 150000:
-            reerrs.extend(pt_errs)
+            if not ok_ang:
+                continue
+            pt_obj = r_out.create_point(pid, X)
+            pt_obj.color = r0.points[pid].color
+            kept_pts += 1
+            if kept_pts <= 150000:
+                reerrs.extend(pt_errs)
 
     reerrs = np.array(reerrs, dtype=np.float64)
     print(

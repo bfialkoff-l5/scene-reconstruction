@@ -101,6 +101,52 @@ def prepare_lab_cameras(src_cameras_json: str, workspace: str, odm_input: str, a
     return corrected
 
 
+def host_gpu_available() -> bool:
+    """Return True if an NVIDIA GPU appears available on the host for Docker `--gpus all`."""
+    try:
+        res = subprocess.run(
+            ["nvidia-smi", "-L"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+        return res.returncode == 0 and bool(res.stdout.strip())
+    except Exception:
+        return False
+
+
+def prebuild_cpp_kernels(tmp_dir: str) -> dict:
+    """Pre-compile C++17 OpenMP accelerator `.so` files on the host into `<workspace>/.tmp`.
+
+    Stock `opendronemap/odm:3.6.1-gpu` omits `g++` while shipping forward-compatible
+    GLIBC 2.39, `libstdc++.so.6`, and `libgomp.so.1`. Prebuilding into `<workspace>/.tmp`
+    (mounted as `/datasets/.tmp` = `TMPDIR` inside the container) lets the container load
+    both native kernels directly without modifying the stock Docker image.
+    """
+    from . import fast_create_tracks, fast_triangulate
+
+    os.makedirs(tmp_dir, exist_ok=True)
+    built = {}
+    for name, mod in (
+        ("fast_triangulate", fast_triangulate),
+        ("fast_create_tracks", fast_create_tracks),
+    ):
+        try:
+            so = mod.prebuild_so(tmp_dir)
+            if so:
+                built[name] = so
+        except Exception as exc:
+            print(f"[{ts()}] Warning: host prebuild of {name} skipped ({exc})", flush=True)
+    if built:
+        print(
+            f"[{ts()}] Prebuilt host C++ accelerator kernels in {tmp_dir}: "
+            + ", ".join(f"{k}={os.path.basename(v)}" for k, v in built.items()),
+            flush=True,
+        )
+    return built
+
+
 def docker_run(
     image: str,
     workspace: str,
@@ -109,6 +155,7 @@ def docker_run(
     gpus: bool = False,
     memory: str = "54g",
     extra_mounts: list = None,
+    extra_env: dict = None,
     log_path: str = None,
 ):
     uid, gid = os.getuid(), os.getgid()
@@ -125,6 +172,9 @@ def docker_run(
         "-e", "TMPDIR=/datasets/.tmp",
         "-e", "PYTHONPATH=/code:/code/SuperBuild/install/local/lib/python3.12/dist-packages:/code/SuperBuild/install/lib/python3.12/dist-packages:/code/SuperBuild/install/bin/opensfm",
     ]
+    if extra_env:
+        for k, v in extra_env.items():
+            cmd += ["-e", f"{k}={v}"]
     # Explicitly NEVER pass SCENE_RECON_ROTATION_PRIORS or REGION_ODM_DEPTH_CAP.
     if gpus:
         cmd += ["--gpus", "all"]
@@ -221,6 +271,11 @@ def main():
         ),
     )
     ap.add_argument("--skip-roll-repair", action="store_true", help="Skip post-reconstruct SO(3) roll-flip & continuity repair guard")
+    ap.add_argument(
+        "--no-fast-mode",
+        action="store_true",
+        help="Disable strictly lossless GPU/C++ accelerators and run stock OpenSfM stages",
+    )
     ap.add_argument("--baseline-recon", default="", help="Optional baseline opensfm/reconstruction.json for gate comparison")
     ap.add_argument("--docker-image", default=DEFAULT_DOCKER_IMAGE,
                     help=f"Docker image (default stock {DEFAULT_DOCKER_IMAGE}; 3.6.0-gpu never published)")
@@ -311,19 +366,48 @@ def main():
         save_timings(workspace, timings)
 
     # =========================================================================
-    # STAGE 2: SPARSE (RootSIFT 1920 -> VLAD64 -> FLANN Match -> Tracks -> Reconstruct)
+    # STAGE 2: SPARSE (RootSIFT 1920 -> VLAD64 -> Match -> Tracks -> Reconstruct)
     # =========================================================================
+    blas_guard_env = {
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "NUMEXPR_NUM_THREADS": "1",
+    }
+    fast_mode = not args.no_fast_mode
+    if fast_mode and (should_run("sparse") or should_run("selfcal")):
+        prebuild_cpp_kernels(os.path.join(workspace, ".tmp"))
+
     if should_run("sparse"):
-        print(f"\n[{ts()}] ==================== STAGE 2: SPARSE ====================", flush=True)
+        print(f"\n[{ts()}] ==================== STAGE 2: SPARSE (fast_mode={fast_mode}) ====================", flush=True)
         osfm_bin = "/code/SuperBuild/install/bin/opensfm/bin/opensfm"
         sparse_log = os.path.join(workspace, "opensfm_sparse.log")
 
+        use_gpu_match = fast_mode and host_gpu_available()
+        if fast_mode:
+            match_cmd = (
+                f"python3 /runner/fast_match_features.py "
+                f"--opensfm-dir /datasets/odm_input/opensfm "
+                f"--threads {args.threads}"
+                + ("" if use_gpu_match else " --cpu-fallback")
+            )
+            tracks_cmd = (
+                f"python3 /runner/fast_create_tracks.py "
+                f"--opensfm-dir /datasets/odm_input/opensfm "
+                f"--threads {args.threads}"
+            )
+            recon_cmd = "python3 /runner/fast_reconstruct.py --opensfm-dir /datasets/odm_input/opensfm"
+        else:
+            match_cmd = f"{osfm_bin} match_features /datasets/odm_input/opensfm"
+            tracks_cmd = f"{osfm_bin} create_tracks /datasets/odm_input/opensfm"
+            recon_cmd = f"{osfm_bin} reconstruct /datasets/odm_input/opensfm"
+
         sparse_steps = [
-            ("2a_detect_features", f"{osfm_bin} detect_features /datasets/odm_input/opensfm"),
-            ("2b_build_vlad_codebook", "python3 /runner/build_vlad_codebook.py --features-dir /datasets/odm_input/opensfm/features --output /datasets/sift_vlad_64.npz --clusters 64 --seed 42"),
-            ("2c_match_features", f"{osfm_bin} match_features /datasets/odm_input/opensfm"),
-            ("2d_create_tracks", f"{osfm_bin} create_tracks /datasets/odm_input/opensfm"),
-            ("2e_reconstruct", f"{osfm_bin} reconstruct /datasets/odm_input/opensfm"),
+            ("2a_detect_features", f"{osfm_bin} detect_features /datasets/odm_input/opensfm", False),
+            ("2b_build_vlad_codebook", "python3 /runner/build_vlad_codebook.py --features-dir /datasets/odm_input/opensfm/features --output /datasets/sift_vlad_64.npz --clusters 64 --seed 42", False),
+            ("2c_match_features", match_cmd, use_gpu_match),
+            ("2d_create_tracks", tracks_cmd, False),
+            ("2e_reconstruct", recon_cmd, False),
         ]
         if not args.skip_roll_repair:
             sparse_steps.append((
@@ -333,8 +417,9 @@ def main():
                 f"--input-recon /datasets/odm_input/opensfm/reconstruction.json "
                 f"--gps-sd {args.gps_sd_stage1} "
                 f"--threads {args.threads}",
+                False,
             ))
-        for sub_name, sub_cmd in sparse_steps:
+        for sub_name, sub_cmd, sub_gpu in sparse_steps:
             t0 = time.time()
             print(f"\n[{ts()}] --- Sparse sub-stage: {sub_name} ---", flush=True)
             docker_run(
@@ -342,7 +427,9 @@ def main():
                 workspace,
                 ["-c", sub_cmd],
                 entrypoint="bash",
+                gpus=sub_gpu,
                 memory=args.docker_memory,
+                extra_env=blas_guard_env if fast_mode else None,
                 log_path=sparse_log,
             )
             timings[sub_name] = round(time.time() - t0, 2)
@@ -354,6 +441,7 @@ def main():
     if should_run("selfcal"):
         t0 = time.time()
         print(f"\n[{ts()}] ==================== STAGE 3: SELFCAL FULL BA + GEOCOORDS ====================", flush=True)
+        no_fast_cpp_flag = " --no-fast-cpp" if not fast_mode else ""
         docker_run(
             args.docker_image,
             workspace,
@@ -364,10 +452,11 @@ def main():
                 f"--gps-sd {args.gps_sd_stage1} "
                 f"--threads {args.threads} "
                 f"--cameras-selfcal-out /datasets/odm_input/cameras.selfcal.json "
-                f"--cameras-main-out /datasets/odm_input/cameras.json",
+                f"--cameras-main-out /datasets/odm_input/cameras.json{no_fast_cpp_flag}",
             ],
             entrypoint="bash",
             memory=args.docker_memory,
+            extra_env=blas_guard_env if fast_mode else None,
             log_path=os.path.join(workspace, "selfcal_full_ba.log"),
         )
         # Also copy converged cameras.json to workspace root for quick inspection
@@ -596,6 +685,7 @@ def main():
             "ortho_sha256": sha256_file(ortho_path) if os.path.exists(ortho_path) else "",
             "laz_sha256": sha256_file(laz_path) if os.path.exists(laz_path) else "",
             "cloud_role": "odm-repaired-openmvs-960-m20-filtered",
+            "fast_mode": fast_mode,
             "mesh_to_global_utm_translation": [e0, n0, 0.0],
             "camera_calibration": {
                 "note": note,
