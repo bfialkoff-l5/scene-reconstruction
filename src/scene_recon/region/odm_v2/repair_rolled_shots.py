@@ -11,9 +11,11 @@ without false-flagging normal banked turns:
   3. Re-triangulates ALL physical ground 3D points (using C++ `fast_triangulate` when
      available, ~5-15s instead of ~480s) across the clean core AND after every
      `fast_global_ba` so 0% of saved 3D points are ever stale relative to updated poses.
-  4. Iteratively re-resects dropped/unregistered images via P3P RANSAC (`osfm_rec.resect`)
+  4. When `direct_outliers == 0`, returns immediately. Gap-turn discontinuities are
+     not dropped or re-resected.
+  5. Iteratively re-resects dropped/unregistered images via P3P RANSAC (`osfm_rec.resect`)
      with adaptive GPS tolerance (`max(25 m, 5 * core_gps_p90)`) and periodic global BA.
-  5. Enforces a hard monotonic non-destructive rollback guard: refuses to overwrite the
+  6. Enforces a hard monotonic non-destructive rollback guard: refuses to overwrite the
      input reconstruction if repaired shot count or point count regresses.
 """
 from __future__ import annotations
@@ -235,6 +237,16 @@ def should_accept_repaired_reconstruction(
             f"repaired 3D point count collapsed ({new_points:,} < {int(min_point_retention * orig_points):,})",
         )
     return True, "accepted"
+
+
+def should_skip_roll_reresect(direct_outliers: int) -> bool:
+    """Skip drop/re-resection when no shot is actually flipped or rolled.
+
+    Smooth gap-turn discontinuities can still land in `total_flagged`. Those
+    shots stay in the reconstruction; only genuine direct outliers justify the
+    re-resection pass.
+    """
+    return int(direct_outliers) == 0
 
 
 def violates_neighbor_continuity(
@@ -670,11 +682,18 @@ def main():
             ev["flight"], ev["prev"][-10:], ev["curr"][-10:], ev["dt"], ev["ang_so3_deg"], ev["dr22"],
         )
 
-    if not bad:
-        logger.info(
-            "No rolled/flipped shots detected across %d shots; no repair needed.",
-            len(r0.shots),
-        )
+    if should_skip_roll_reresect(det_info["direct_outliers"]):
+        if det_info["total_flagged"] == 0:
+            logger.info(
+                "No rolled/flipped shots detected across %d shots; no repair needed.",
+                len(r0.shots),
+            )
+        else:
+            logger.info(
+                "No flipped/rolled shots (direct_outliers=0); keeping %d gap-turn-flagged "
+                "shots instead of drop/re-resection.",
+                det_info["total_flagged"],
+            )
         if aligned:
             init_topo = os.path.join(osfm_dir, "reconstruction.initial.topo.json")
             with open(init_topo, "w") as fp:

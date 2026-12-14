@@ -168,6 +168,117 @@ def test_roll_flip_detector_relative_to_median():
     assert len(bad_flip) <= 10  # Modest dilation, never mass-dropping clean flight
 
 
+def test_roll_repair_skips_reresect_when_no_direct_outliers():
+    """Gap-turn jumps with zero flipped shots must not enter drop/re-resection."""
+    from scene_recon.region.odm_v2.repair_rolled_shots import (
+        detect_rolled_shots,
+        should_skip_roll_reresect,
+    )
+
+    R_base = _rot_x(35.0)
+    # Abrupt gap-turn: outside a smooth bank, inside the direct roll/flip band.
+    gap = _rot_z(35.0) @ _rot_y(-5.0) @ _rot_x(30.0) @ R_base
+    R_map = {}
+    for i in range(30):
+        R = gap if i == 14 else R_base
+        R_map[f"0088_20260122_eitan_1__AvatarS0093__{1000 + i * 20:06d}.png"] = R
+    bad, info = detect_rolled_shots(R_map)
+    assert info["direct_outliers"] == 0
+    assert info["total_flagged"] > 0
+    assert len(bad) > 0
+    assert should_skip_roll_reresect(info["direct_outliers"])
+    assert not should_skip_roll_reresect(2)
+
+
+class _Gps:
+    def __init__(self, value):
+        self.value = np.array(value, dtype=np.float64)
+        self.has_value = True
+
+
+class _Meta:
+    def __init__(self, xyz):
+        self.gps_position = _Gps(xyz)
+
+
+class _Pose:
+    def __init__(self, origin):
+        self.rotation = np.zeros(3, dtype=np.float64)
+        self.translation = np.array(origin, dtype=np.float64)
+
+    def get_origin(self):
+        return self.translation
+
+
+class _Shot:
+    def __init__(self, origin, gps):
+        self.pose = _Pose(origin)
+        self.metadata = _Meta(gps)
+
+
+class _Point:
+    def __init__(self, xyz):
+        self.coordinates = np.array(xyz, dtype=np.float64)
+
+
+def _unaligned_recon():
+    """Six shots ~100 m off their GPS priors, plus one point."""
+    shots = {}
+    for i in range(6):
+        origin = np.array([float(i), 0.0, 0.0], dtype=np.float64)
+        gps = origin + np.array([0.0, 0.0, 100.0], dtype=np.float64)
+        shots[f"s{i}"] = _Shot(origin, gps)
+    points = {"p0": _Point([1.0, 2.0, 3.0])}
+    return SimpleNamespace(shots=shots, points=points)
+
+
+def test_try_align_to_gps_keeps_improvement(monkeypatch):
+    from scene_recon.region.odm_v2 import repair_rolled_shots as rr
+
+    recon = _unaligned_recon()
+
+    def align_better(r0, _gcp, _config):
+        for shot in r0.shots.values():
+            shot.pose.rotation += 0.2
+            shot.pose.translation[:] = np.array(shot.metadata.gps_position.value, dtype=np.float64)
+        for pt in r0.points.values():
+            pt.coordinates += 1.0
+
+    monkeypatch.setattr(rr, "osfm_rec", SimpleNamespace(align_reconstruction=align_better))
+    kept = rr._try_align_to_gps_if_needed(recon, SimpleNamespace(config={}))
+    assert kept is True
+    for shot in recon.shots.values():
+        assert shot.pose.rotation == pytest.approx([0.2, 0.2, 0.2])
+        assert shot.pose.translation == pytest.approx(shot.metadata.gps_position.value)
+    assert recon.points["p0"].coordinates == pytest.approx([2.0, 3.0, 4.0])
+
+
+def test_try_align_to_gps_restores_when_alignment_degrades(monkeypatch):
+    from scene_recon.region.odm_v2 import repair_rolled_shots as rr
+
+    recon = _unaligned_recon()
+    saved_rot = {sid: s.pose.rotation.copy() for sid, s in recon.shots.items()}
+    saved_trans = {sid: s.pose.translation.copy() for sid, s in recon.shots.items()}
+    saved_pts = {pid: pt.coordinates.copy() for pid, pt in recon.points.items()}
+
+    def align_worse(r0, _gcp, _config):
+        # In-place mutation: the snapshot must be a copy, or restore is a no-op.
+        for shot in r0.shots.values():
+            shot.pose.rotation += 5.0
+            shot.pose.translation += 80.0
+        for pt in r0.points.values():
+            pt.coordinates += 40.0
+
+    monkeypatch.setattr(rr, "osfm_rec", SimpleNamespace(align_reconstruction=align_worse))
+    kept = rr._try_align_to_gps_if_needed(recon, SimpleNamespace(config={}))
+    assert kept is False
+    for sid, shot in recon.shots.items():
+        assert shot.pose.rotation == pytest.approx(saved_rot[sid])
+        assert shot.pose.translation == pytest.approx(saved_trans[sid])
+    for pid, pt in recon.points.items():
+        assert pt.coordinates == pytest.approx(saved_pts[pid])
+
+
 def test_roll_repair_monotonic_rollback_guard():
     """Rollback guard must block destructive shot/point regressions like 179->10 or 1578->1431."""
     from scene_recon.region.odm_v2.repair_rolled_shots import should_accept_repaired_reconstruction
@@ -253,6 +364,7 @@ def test_repair_and_selfcal_pose_point_consistency_contract():
     assert "retriangulate_after=True" in repair_src
     assert "_retriangulate_all_ground_tracks" in repair_src
     assert "_try_align_to_gps_if_needed" in repair_src
+    assert "should_skip_roll_reresect" in repair_src
     assert "should_accept_repaired_reconstruction" in repair_src
 
     selfcal_src = (PKG / "run_selfcal_full_ba.py").read_text()
