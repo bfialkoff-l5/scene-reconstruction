@@ -569,7 +569,13 @@ def _try_align_to_gps_if_needed(r0, data) -> bool:
     if med_before <= 10.0:
         return False
     # Snapshot poses & points so we never keep a worse alignment on a folded sub-reconstruction
-    saved_poses = {sid: s.pose.copy() if hasattr(s.pose, "copy") else types.Pose(s.pose.rotation.copy(), s.pose.translation.copy()) for sid, s in r0.shots.items()}
+    saved_poses = {
+        sid: (
+            np.array(s.pose.rotation, dtype=np.float64).copy(),
+            np.array(s.pose.translation, dtype=np.float64).copy(),
+        )
+        for sid, s in r0.shots.items()
+    }
     saved_pts = {pid: np.array(pt.coordinates, dtype=np.float64).copy() for pid, pt in r0.points.items()}
     try:
         osfm_rec.align_reconstruction(r0, [], data.config)
@@ -582,8 +588,9 @@ def _try_align_to_gps_if_needed(r0, data) -> bool:
                 med_after,
             )
             return True
-        for sid, p in saved_poses.items():
-            r0.shots[sid].pose = p
+        for sid, (rot, trans) in saved_poses.items():
+            r0.shots[sid].pose.rotation = rot
+            r0.shots[sid].pose.translation = trans
         for pid, xyz in saved_pts.items():
             r0.points[pid].coordinates = xyz
         logger.info(
@@ -593,8 +600,9 @@ def _try_align_to_gps_if_needed(r0, data) -> bool:
         )
         return False
     except Exception as exc:
-        for sid, p in saved_poses.items():
-            r0.shots[sid].pose = p
+        for sid, (rot, trans) in saved_poses.items():
+            r0.shots[sid].pose.rotation = rot
+            r0.shots[sid].pose.translation = trans
         for pid, xyz in saved_pts.items():
             r0.points[pid].coordinates = xyz
         logger.warning("Pre-alignment to GPS failed (%s); restored original poses.", exc)

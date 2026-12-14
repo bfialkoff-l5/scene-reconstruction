@@ -281,7 +281,10 @@ def _try_align_to_gps_if_needed(r0, data) -> float:
     if med_before <= 10.0:
         return med_before
     saved_poses = {
-        sid: types.Pose(np.array(s.pose.rotation, dtype=np.float64).copy(), np.array(s.pose.translation, dtype=np.float64).copy())
+        sid: (
+            np.array(s.pose.rotation, dtype=np.float64).copy(),
+            np.array(s.pose.translation, dtype=np.float64).copy(),
+        )
         for sid, s in r0.shots.items()
     }
     saved_pts = {pid: np.array(pt.coordinates, dtype=np.float64).copy() for pid, pt in r0.points.items()}
@@ -296,15 +299,17 @@ def _try_align_to_gps_if_needed(r0, data) -> float:
         if med_after < med_before:
             print(f"[Pre-Stage 1] Aligned r0 to GPS priors: med 3D GPS err {med_before:.2f}m -> {med_after:.2f}m")
             return med_after
-        for sid, p in saved_poses.items():
-            r0.shots[sid].pose = p
+        for sid, (rot, trans) in saved_poses.items():
+            r0.shots[sid].pose.rotation = rot
+            r0.shots[sid].pose.translation = trans
         for pid, xyz in saved_pts.items():
             r0.points[pid].coordinates = xyz
         print(f"[Pre-Stage 1] Skipped GPS alignment (did not improve: {med_before:.2f}m -> {med_after:.2f}m)")
         return med_before
     except Exception as exc:
-        for sid, p in saved_poses.items():
-            r0.shots[sid].pose = p
+        for sid, (rot, trans) in saved_poses.items():
+            r0.shots[sid].pose.rotation = rot
+            r0.shots[sid].pose.translation = trans
         for pid, xyz in saved_pts.items():
             r0.points[pid].coordinates = xyz
         print(f"[Pre-Stage 1] WARNING: align_reconstruction failed ({exc}); restored poses (med={med_before:.2f}m)")
