@@ -389,7 +389,33 @@ def test_stage_scripts_are_package_modules():
         "run_selfcal_full_ba.py",
         "check_sparse_gate.py",
         "run_openmvs_dense.py",
+        "mesh_quality.py",
+        "flythrough_quality.py",
     ):
         assert (PKG / name).is_file(), name
         # Scripts must parse as Python
         ast.parse((PKG / name).read_text())
+
+
+def test_runner_best_effort_dense_mesh_texturing_defaults():
+    from scene_recon.region.odm_v2.runner import build_arg_parser
+
+    ap = build_arg_parser()
+    args = ap.parse_args(
+        [
+            "--site", "eitan",
+            "--workspace", "/tmp/ws",
+            "--images-dir", "/tmp/im",
+            "--geo-txt", "/tmp/geo.txt",
+            "--cameras-json", "/tmp/cam.json",
+        ]
+    )
+    assert args.depthmap_resolution == 960
+    assert args.number_views_fuse == 3
+    assert args.openmvs_filter_th == 0
+    assert args.pc_filter == pytest.approx(3.0)
+    assert args.texturing_keep_unseen_faces is True
+
+    dense_src = (PKG / "run_openmvs_dense.py").read_text()
+    assert "--number-views-fuse" in dense_src
+    assert "int(args.filter_th) == 0" in dense_src

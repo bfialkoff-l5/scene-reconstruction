@@ -683,6 +683,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--mvs-threads", type=int, default=12)
     ap.add_argument("--tex-threads", type=int, default=6)
     ap.add_argument("--depthmap-resolution", type=int, default=960)
+    ap.add_argument("--number-views-fuse", type=int, default=3)
+    ap.add_argument("--openmvs-filter-th", type=int, default=0, help="OpenMVS --filter-point-cloud threshold (0 = skip -20 canopy-loss filter)")
+    ap.add_argument("--pc-filter", type=float, default=3.0, help="ODM FPCFilter --std threshold")
+    ap.add_argument(
+        "--texturing-keep-unseen-faces",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Keep unseen faces in texrecon (prevents interior hole punching in 3D flythroughs)",
+    )
     ap.add_argument("--sub-scene-area", type=int, default=120000)
     ap.add_argument("--mesh-octree-depth", type=int, default=12)
     ap.add_argument("--mesh-size", type=int, default=2000000)
@@ -1049,7 +1058,8 @@ def main(argv: Sequence[str] | None = None):
                 f"--min-resolution 640 "
                 f"--sub-scene-area {args.sub_scene_area} "
                 f"--threads {args.mvs_threads} "
-                f"--filter-th -20 "
+                f"--number-views-fuse {args.number_views_fuse} "
+                f"--filter-th {args.openmvs_filter_th} "
                 f"--cuda-device -1 "
                 f"--summary-json /datasets/openmvs_dense_summary.json",
             ],
@@ -1074,11 +1084,12 @@ def main(argv: Sequence[str] | None = None):
             "--gps-accuracy", str(args.gps_accuracy_init),
             "--ignore-gsd",
             "--crop", "0.0",
-            "--pc-filter", "5.0",
+            "--pc-filter", str(args.pc_filter),
             "--pc-quality", "high",
             "--mesh-octree-depth", str(args.mesh_octree_depth),
             "--mesh-size", str(args.mesh_size),
             "--orthophoto-resolution", str(args.orthophoto_resolution),
+            *(["--texturing-keep-unseen-faces"] if args.texturing_keep_unseen_faces else []),
             "--skip-report",
         ]
 
@@ -1323,9 +1334,22 @@ def main(argv: Sequence[str] | None = None):
             "mesh_sha256": sha256_file(mesh_path) if os.path.exists(mesh_path) else "",
             "ortho_sha256": sha256_file(ortho_path) if os.path.exists(ortho_path) else "",
             "laz_sha256": sha256_file(laz_path) if os.path.exists(laz_path) else "",
-            "cloud_role": "odm-repaired-openmvs-960-m20-filtered",
+            "cloud_role": (
+                f"odm-repaired-openmvs-{args.depthmap_resolution}-nvf{args.number_views_fuse}"
+                f"-f{args.openmvs_filter_th}-fpc{args.pc_filter:g}"
+                + ("-keepunseen" if args.texturing_keep_unseen_faces else "")
+            ),
             "fast_mode": fast_mode,
             "mesh_to_global_utm_translation": [e0, n0, 0.0],
+            "dense_mesh_recipe": {
+                "depthmap_resolution": args.depthmap_resolution,
+                "number_views_fuse": args.number_views_fuse,
+                "openmvs_filter_th": args.openmvs_filter_th,
+                "pc_filter": args.pc_filter,
+                "mesh_octree_depth": args.mesh_octree_depth,
+                "mesh_size": args.mesh_size,
+                "texturing_keep_unseen_faces": bool(args.texturing_keep_unseen_faces),
+            },
             "camera_calibration": {
                 "note": note,
                 "bundle_use_rotation_prior": False,

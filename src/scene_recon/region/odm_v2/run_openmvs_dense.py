@@ -14,6 +14,7 @@ import glob
 import json
 import math
 import os
+import shutil
 import subprocess
 import time
 
@@ -38,7 +39,8 @@ def main():
     ap.add_argument("--min-resolution", type=int, default=640)
     ap.add_argument("--sub-scene-area", type=int, default=120000)
     ap.add_argument("--threads", type=int, default=12)
-    ap.add_argument("--filter-th", type=int, default=-20)
+    ap.add_argument("--number-views-fuse", type=int, default=3)
+    ap.add_argument("--filter-th", type=int, default=0, help="OpenMVS --filter-point-cloud threshold (0 = skip per-tile visibility filter)")
     ap.add_argument("--cuda-device", type=int, default=-1, help="-1 = best GPU, -2 = CPU")
     ap.add_argument("--summary-json", default="/datasets/openmvs_dense_summary.json")
     args = ap.parse_args()
@@ -68,7 +70,7 @@ def main():
         "--max-resolution", str(args.max_resolution),
         "--min-resolution", str(args.min_resolution),
         "--max-threads", str(args.threads),
-        "--number-views-fuse", "2",
+        "--number-views-fuse", str(args.number_views_fuse),
         "--sub-resolution-levels", "2",
         "--archive-type", "3",
         "-w", depthmaps_dir,
@@ -134,7 +136,7 @@ def main():
                 "--max-resolution", str(args.max_resolution),
                 "--sub-resolution-levels", "2",
                 "--dense-config-file", subscene_ini,
-                "--number-views-fuse", "2",
+                "--number-views-fuse", str(args.number_views_fuse),
                 "--max-threads", str(args.threads),
                 "--archive-type", "3",
                 "--postprocess-dmaps", "0",
@@ -157,22 +159,26 @@ def main():
         os.rename(raw_ply, raw_ply_keep)
         raw_plys.append(raw_ply_keep)
 
-        print(f"[{ts()}] Filtering ({args.filter_th}) {os.path.basename(dense_mvs)}...", flush=True)
-        run_cmd([
-            densify_bin,
-            dense_mvs,
-            "--filter-point-cloud", str(args.filter_th),
-            "--max-threads", str(args.threads),
-            "--archive-type", "3",
-            "-w", depthmaps_dir,
-            "-v", "0",
-            "--cuda-device", str(args.cuda_device),
-        ])
-        if os.path.exists(filt_ply):
-            filt_plys.append(filt_ply)
-        else:
-            print(f"[{ts()}] WARNING: Filtered PLY missing for {sf}; falling back to raw tile.", flush=True)
+        if int(args.filter_th) == 0:
+            # Skip per-tile visibility filter (preserves 3-view canopy volume; ODM FPCFilter prunes floaters).
             filt_plys.append(raw_ply_keep)
+        else:
+            print(f"[{ts()}] Filtering ({args.filter_th}) {os.path.basename(dense_mvs)}...", flush=True)
+            run_cmd([
+                densify_bin,
+                dense_mvs,
+                "--filter-point-cloud", str(args.filter_th),
+                "--max-threads", str(args.threads),
+                "--archive-type", "3",
+                "-w", depthmaps_dir,
+                "-v", "0",
+                "--cuda-device", str(args.cuda_device),
+            ])
+            if os.path.exists(filt_ply):
+                filt_plys.append(filt_ply)
+            else:
+                print(f"[{ts()}] WARNING: Filtered PLY missing for {sf}; falling back to raw tile.", flush=True)
+                filt_plys.append(raw_ply_keep)
 
     t_fuse = time.time() - t_fuse0
 
@@ -198,7 +204,15 @@ def main():
         fast_merge_ply(inputs, output)
 
     _promote_or_merge(raw_plys, out_raw)
-    _promote_or_merge(filt_plys, out_filt)
+    if int(args.filter_th) == 0 and filt_plys == raw_plys:
+        if os.path.exists(out_filt):
+            os.remove(out_filt)
+        try:
+            os.link(out_raw, out_filt)
+        except OSError:
+            shutil.copy2(out_raw, out_filt)
+    else:
+        _promote_or_merge(filt_plys, out_filt)
     t_merge = time.time() - t_merge0
 
     n_raw = int(ply_info(out_raw)["vertex_count"])
