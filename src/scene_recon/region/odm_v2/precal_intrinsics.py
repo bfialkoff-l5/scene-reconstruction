@@ -294,7 +294,7 @@ def _build_flight_strided_windows(
     footprint_xy: Mapping[str, np.ndarray] | None = None,
     heading_xy: Mapping[str, np.ndarray] | None = None,
     max_step_m: float = 12.0,
-    window_step_m: float = 12.0,
+    window_step_m: float = 6.0,
     force_window: bool = False,
 ) -> list[tuple[int, int, np.ndarray, np.ndarray]] | None:
     """Build gap-minimal overlap-safe strided candidate windows for one flight.
@@ -388,8 +388,8 @@ def _select_aligned_flight_windows(
     *,
     max_flights: int | None = None,
     max_step_m: float = 12.0,
-    window_step_m: float = 12.0,
-    heading_weight_m: float = 180.0,
+    window_step_m: float = 6.0,
+    heading_weight_m: float = 0.0,
 ) -> dict[str, list[str]]:
     """Jointly pick one gap-minimal strided window per flight maximizing shared overlap.
 
@@ -489,7 +489,7 @@ def _sample_flight_evenly(
     global_center_xy: np.ndarray | None = None,
     global_heading_dir: np.ndarray | None = None,
     max_step_m: float = 12.0,
-    window_step_m: float = 12.0,
+    window_step_m: float = 6.0,
 ) -> list[str]:
     """Deterministically sample `quota` images from one flight with overlap-safe SfM spacing.
 

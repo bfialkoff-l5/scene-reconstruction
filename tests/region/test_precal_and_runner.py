@@ -98,6 +98,38 @@ def test_select_precal_subset_single_flight_fallback_and_small_passthrough():
     assert select_precal_subset(small, geo_coords=None, max_images=180) == small
 
 
+def test_select_precal_subset_preserves_crossing_headings_and_stride1_density():
+    """Multi-flight oblique pre-cal must NOT force all flights into one collinear heading
+    or drop to stride-2 spacing (~9-12 m), which creates a folded 1D-corridor degeneracy."""
+    images = []
+    geo = {}
+    # Flight A flies East through (0, 0); Flight B flies South through (0, 0) (90° crossing!)
+    # Flight C flies West through (0, 0) (180° opposing!). Each has 200 frames at 4.5 m step.
+    for i in range(200):
+        nm_a = f"flA__S1__{i:06d}.png"
+        nm_b = f"flB__S2__{i:06d}.png"
+        nm_c = f"flC__S3__{i:06d}.png"
+        images.extend([nm_a, nm_b, nm_c])
+        geo[nm_a] = np.array([664500.0 + (i - 100) * 4.5, 3492500.0, 225.0], dtype=np.float64)
+        geo[nm_b] = np.array([664500.0, 3492500.0 - (i - 100) * 4.5, 225.0], dtype=np.float64)
+        geo[nm_c] = np.array([664500.0 - (i - 100) * 4.5, 3492500.0 + 15.0, 225.0], dtype=np.float64)
+
+    sub = select_precal_subset(images, geo, max_images=90)
+    assert len(sub) == 90
+    hdgs = []
+    for fl in ("flA", "flB", "flC"):
+        fl_sel = sorted(nm for nm in sub if nm.startswith(fl + "__"))
+        assert len(fl_sel) == 30
+        coords = np.array([geo[nm][:2] for nm in fl_sel], dtype=np.float64)
+        steps = np.linalg.norm(np.diff(coords, axis=0), axis=1)
+        # Tight stride-1 spacing (~4.5 m), NOT stride-2 (~9 m)
+        assert float(np.median(steps)) <= 5.5
+        net = coords[-1] - coords[0]
+        hdgs.append(float(np.degrees(np.arctan2(net[1], net[0]))))
+    # Crossing / opposing headings preserved around the shared intersection
+    assert max(hdgs) - min(hdgs) >= 90.0
+
+
 # ---------------------------------------------------------------------------
 # 2. prepare_precal_workspace hardlink & filtering tests
 # ---------------------------------------------------------------------------

@@ -1,20 +1,28 @@
 #!/usr/bin/env python3
 """
 Reusable, site-agnostic Two-Stage Full-Graph Self-Calibrated Brown Camera BA:
-  Stage 1: Optimize Brown camera + all poses on up to 80k high-degree (>=6 obs) clean tracks
-           via ITERATIVE_SCHUR, SoftLOneLoss(1.0), gps_sd=1.5m, camera prior SD
-           (0.2, 0.2, 0.2, 0.5, 0.5, 0.5, 0.5, 0.5).
-  Stage 2: Re-triangulate ALL tracks with converged Brown camera & poses, filter
-           (depth > 1.0 m, reproj < 3.5 px, max_ray_angle >= 1.0 deg), and run full-graph
-           SPARSE_SCHUR BA on ALL clean points + poses (camera locked to Stage-1 converged Brown K,
-           gps_sd_s2 = gps_sd / sqrt(n_s2_obs / n_s1_obs)).
-  Final:   Filter (depth > 1.0 m, reproj < 3.0 px, max_ray_angle >= 1.0 deg, >= 2 obs),
-           save topocentric reconstruction to `reconstruction.selfcal.topo.json` and copy to
-           `reconstruction.json`, and update `camera_models.json`, `camera_models_overrides.json`,
-           `cameras.selfcal.json`, and `cameras.json`.
+  Pre-Stage 1: Rigid GPS alignment if initial median GPS error > 10 m, plus automatic
+               stale-point re-triangulation recovery if < 35% of candidate tracks pass
+               < 5 px, plus hard Stage 1 sufficiency gate.
+  Stage 1a:    Locked-camera pose + 3D point warmup BA (`ITERATIVE_SCHUR`, 25 iters,
+               `gps_sd=1.5m`) to absorb any residual rigid/scale/GPS mismatch cleanly
+               before freeing Brown intrinsics.
+  Stage 1b:    Optimize Brown camera + all poses on up to 80k high-degree (>=6 obs) clean
+               tracks via `ITERATIVE_SCHUR`, `SoftLOneLoss(1.0)`, camera prior SD
+               (0.2, 0.2, 0.2, 0.5, 0.5, 0.5, 0.5, 0.5), with hard camera sanity check.
+  Stage 2:     Re-triangulate ALL tracks with converged Brown camera & poses, filter
+               (depth > 1.0 m, reproj < 3.5 px, max_ray_angle >= 1.0 deg), and run
+               full-graph `SPARSE_SCHUR` BA on ALL clean points + poses (camera locked,
+               `gps_sd_s2 = max(0.25, gps_sd / sqrt(n_s2_obs / n_s1_obs))`).
+  Final:       Filter (depth > 1.0 m, reproj < 3.0 px, max_ray_angle >= 1.0 deg, >= 2 obs),
+               save topocentric reconstruction to `reconstruction.selfcal.topo.json` and
+               copy to `reconstruction.json`, and update camera JSON files.
 
-Runs inside `opendronemap/odm:3.6.1-gpu`.
+Runs inside `opendronemap/odm:3.6.1-gpu`; pure-Python gate/math helpers are importable
+outside Docker for unit testing.
 """
+from __future__ import annotations
+
 import argparse
 import json
 import math
@@ -22,9 +30,18 @@ import os
 import shutil
 import sys
 import time
+from typing import Any, Mapping
 
 import numpy as np
-from opensfm import dataset, io, pybundle, types
+
+try:
+    from opensfm import dataset, io, pybundle, reconstruction as osfm_rec, types
+except ImportError:  # Allows importing pure-Python helpers outside the ODM container
+    dataset = None  # type: ignore[assignment]
+    io = None  # type: ignore[assignment]
+    pybundle = None  # type: ignore[assignment]
+    osfm_rec = None  # type: ignore[assignment]
+    types = None  # type: ignore[assignment]
 
 try:
     from .fast_triangulate import (
@@ -49,6 +66,111 @@ except ImportError:
         _fast_s1_filter = None
         _fast_s2_retri = None
         _fast_s3_filter = None
+
+
+def compute_stage2_gps_sd(
+    gps_sd_stage1: float,
+    n_s1_obs: int,
+    n_s2_obs: int,
+    *,
+    min_gps_sd: float = 0.25,
+) -> float:
+    """Scale Stage 2 GPS prior SD to match Stage 1 visual/GPS balance, with a safe floor.
+
+    Without a floor, an underconstrained Stage 1 collapses `gps_sd_s2` toward ~0.05 m,
+    over-pinning camera poses to raw noisy GPS and shredding triangulation/dense MVS.
+    """
+    scaled = float(gps_sd_stage1) / math.sqrt(max(1.0, float(n_s2_obs) / float(max(1, n_s1_obs))))
+    return max(float(min_gps_sd), scaled)
+
+
+def check_stage1_sufficiency(
+    *,
+    n_shots: int,
+    n_s1_pts: int,
+    n_s1_obs: int,
+    n_candidate_tracks: int,
+    min_pts_per_shot: float = 3.0,
+    min_obs_per_shot: float = 10.0,
+    recovery_retention_frac: float = 0.35,
+) -> dict[str, Any]:
+    """Evaluate whether Stage 1 track inliers are sufficient or need stale-point recovery."""
+    min_pts = max(50, int(math.ceil(min_pts_per_shot * max(1, n_shots))))
+    min_obs = max(150, int(math.ceil(min_obs_per_shot * max(1, n_shots))))
+    retention = (float(n_s1_pts) / float(n_candidate_tracks)) if n_candidate_tracks > 0 else 0.0
+    needs_recovery = (
+        n_s1_pts < max(min_pts, int(5 * max(1, n_shots)))
+        or (n_candidate_tracks >= 200 and retention < recovery_retention_frac)
+    )
+    sufficient = (n_s1_pts >= min_pts) and (n_s1_obs >= min_obs)
+    return {
+        "sufficient": sufficient,
+        "needs_recovery": needs_recovery,
+        "retention_frac": round(retention, 4),
+        "n_s1_pts": int(n_s1_pts),
+        "n_s1_obs": int(n_s1_obs),
+        "min_pts_required": min_pts,
+        "min_obs_required": min_obs,
+    }
+
+
+def check_camera_selfcal_sanity(
+    seed_px: Mapping[str, float],
+    converged_px: Mapping[str, float],
+    *,
+    max_focal_delta_pct: float = 35.0,
+    max_pp_delta_px: float = 250.0,
+) -> tuple[bool, str, dict[str, float]]:
+    """Reject physically impossible focal/principal-point blowups before writing outputs."""
+    fx0 = float(seed_px["fx"])
+    fy0 = float(seed_px["fy"])
+    cx0 = float(seed_px["cx"])
+    cy0 = float(seed_px["cy"])
+    fx1 = float(converged_px["fx"])
+    fy1 = float(converged_px["fy"])
+    cx1 = float(converged_px["cx"])
+    cy1 = float(converged_px["cy"])
+
+    if not all(math.isfinite(v) for v in (fx0, fy0, cx0, cy0, fx1, fy1, cx1, cy1)):
+        return False, "non-finite camera parameters", {}
+    if fx1 <= 0.0 or fy1 <= 0.0:
+        return False, f"non-positive focal length (fx={fx1:.2f}, fy={fy1:.2f})", {}
+
+    dfx_pct = abs(fx1 - fx0) / max(abs(fx0), 1e-6) * 100.0
+    dfy_pct = abs(fy1 - fy0) / max(abs(fy0), 1e-6) * 100.0
+    dcx = abs(cx1 - cx0)
+    dcy = abs(cy1 - cy0)
+    metrics = {
+        "dfx_pct": round(dfx_pct, 3),
+        "dfy_pct": round(dfy_pct, 3),
+        "dcx_px": round(dcx, 3),
+        "dcy_px": round(dcy, 3),
+    }
+    failures = []
+    if max(dfx_pct, dfy_pct) > max_focal_delta_pct:
+        failures.append(f"|dfocal|={max(dfx_pct, dfy_pct):.1f}% > {max_focal_delta_pct:.1f}%")
+    if max(dcx, dcy) > max_pp_delta_px:
+        failures.append(f"|dpp|={max(dcx, dcy):.1f}px > {max_pp_delta_px:.1f}px")
+    if failures:
+        return False, "; ".join(failures), metrics
+    return True, "ok", metrics
+
+
+def cam_to_px_dict(cam, width: int, height: int) -> dict[str, float]:
+    scale = float(max(width, height))
+    cx0 = (width - 1.0) * 0.5
+    cy0 = (height - 1.0) * 0.5
+    return {
+        "fx": float(cam.focal * scale),
+        "fy": float(cam.focal * cam.aspect_ratio * scale),
+        "cx": float(cam.principal_point[0] * scale + cx0),
+        "cy": float(cam.principal_point[1] * scale + cy0),
+        "k1": float(cam.k1),
+        "k2": float(cam.k2),
+        "k3": float(cam.k3),
+        "p1": float(cam.p1),
+        "p2": float(cam.p2),
+    }
 
 
 def _brown_cam_tuple(cam):
@@ -128,7 +250,7 @@ def _pack_tracks_csr_from_shots(tm, shot_ids, track_id_to_idx, cam=None, shot_R_
 def triangulate_linear(rays_origins):
     """Linear least-squares midpoint triangulation of (C_i, d_i) rays."""
     A = np.zeros((3, 3), dtype=np.float64)
-    b = np.zeros(3, dtype=np.float64)
+    b = np.zeros((3,), dtype=np.float64)
     for C, d in rays_origins:
         P = np.eye(3) - np.outer(d, d)
         A += P
@@ -139,17 +261,143 @@ def triangulate_linear(rays_origins):
 
 
 def cam_summary_str(cam, width: int, height: int) -> str:
-    scale = float(max(width, height))
-    cx0 = (width - 1.0) * 0.5
-    cy0 = (height - 1.0) * 0.5
-    fx = cam.focal * scale
-    fy = cam.focal * cam.aspect_ratio * scale
-    cx = cam.principal_point[0] * scale + cx0
-    cy = cam.principal_point[1] * scale + cy0
+    p = cam_to_px_dict(cam, width, height)
     return (
-        f"fx={fx:.2f} fy={fy:.2f} cx={cx:.2f} cy={cy:.2f} "
-        f"k1={cam.k1:.6f} k2={cam.k2:.6f} k3={cam.k3:.6f} p1={cam.p1:.6f} p2={cam.p2:.6f}"
+        f"fx={p['fx']:.2f} fy={p['fy']:.2f} cx={p['cx']:.2f} cy={p['cy']:.2f} "
+        f"k1={p['k1']:.6f} k2={p['k2']:.6f} k3={p['k3']:.6f} p1={p['p1']:.6f} p2={p['p2']:.6f}"
     )
+
+
+def _try_align_to_gps_if_needed(r0, data) -> float:
+    """Rigidly align `r0` to GPS priors if median 3D GPS residual exceeds 10 m and alignment improves it."""
+    errs_before = [
+        float(np.linalg.norm(s.pose.get_origin() - np.array(s.metadata.gps_position.value, dtype=np.float64)))
+        for s in r0.shots.values()
+        if s.metadata.gps_position.has_value
+    ]
+    if len(errs_before) < 4:
+        return 0.0
+    med_before = float(np.median(errs_before))
+    if med_before <= 10.0:
+        return med_before
+    saved_poses = {
+        sid: types.Pose(np.array(s.pose.rotation, dtype=np.float64).copy(), np.array(s.pose.translation, dtype=np.float64).copy())
+        for sid, s in r0.shots.items()
+    }
+    saved_pts = {pid: np.array(pt.coordinates, dtype=np.float64).copy() for pid, pt in r0.points.items()}
+    try:
+        osfm_rec.align_reconstruction(r0, [], data.config)
+        errs_after = [
+            float(np.linalg.norm(s.pose.get_origin() - np.array(s.metadata.gps_position.value, dtype=np.float64)))
+            for s in r0.shots.values()
+            if s.metadata.gps_position.has_value
+        ]
+        med_after = float(np.median(errs_after)) if errs_after else med_before
+        if med_after < med_before:
+            print(f"[Pre-Stage 1] Aligned r0 to GPS priors: med 3D GPS err {med_before:.2f}m -> {med_after:.2f}m")
+            return med_after
+        for sid, p in saved_poses.items():
+            r0.shots[sid].pose = p
+        for pid, xyz in saved_pts.items():
+            r0.points[pid].coordinates = xyz
+        print(f"[Pre-Stage 1] Skipped GPS alignment (did not improve: {med_before:.2f}m -> {med_after:.2f}m)")
+        return med_before
+    except Exception as exc:
+        for sid, p in saved_poses.items():
+            r0.shots[sid].pose = p
+        for pid, xyz in saved_pts.items():
+            r0.points[pid].coordinates = xyz
+        print(f"[Pre-Stage 1] WARNING: align_reconstruction failed ({exc}); restored poses (med={med_before:.2f}m)")
+        return med_before
+
+
+def _retriangulate_stage1_tracks(
+    r0,
+    tm,
+    pids_hi,
+    shot_ids_order,
+    cam0,
+    scale: float,
+    *,
+    use_fast_cpp: bool,
+    threads: int,
+):
+    """Freshly re-triangulate `pids_hi` from `r0` poses + `cam0` to recover from stale 3D points."""
+    s1_pts: dict[str, np.ndarray] = {}
+    s1_obs: dict[str, list[tuple[str, Any]]] = {}
+    n_s1_obs = 0
+    if not pids_hi:
+        return s1_pts, s1_obs, 0
+
+    if use_fast_cpp and _fast_s2_retri is not None:
+        pid_to_i = {pid: i for i, pid in enumerate(pids_hi)}
+        s0_R = np.array([r0.shots[sid].pose.get_rotation_matrix() for sid in shot_ids_order], dtype=np.float64)
+        s0_t = np.array([r0.shots[sid].pose.translation for sid in shot_ids_order], dtype=np.float64)
+        s0_C = np.array([r0.shots[sid].pose.get_origin() for sid in shot_ids_order], dtype=np.float64)
+        s0_RT = np.ascontiguousarray(np.transpose(s0_R, (0, 2, 1)))
+        offsets, sidx, uv, bw = _pack_tracks_csr_from_shots(tm, shot_ids_order, pid_to_i, cam=cam0, shot_R_T=s0_RT)
+        tv, xyz, ov = _fast_s2_retri(
+            offsets, sidx, uv, bw, s0_R, s0_t, s0_C,
+            _brown_cam_tuple(cam0), scale,
+            max_reproj_px=5.0, min_depth=1.0, min_ray_angle_deg=1.0, num_threads=threads,
+        )
+        offs_l = offsets.tolist()
+        sidx_l = sidx.tolist()
+        ov_l = ov.tolist()
+        for ti in np.flatnonzero(tv).tolist():
+            lo, hi = offs_l[ti], offs_l[ti + 1]
+            good = [(shot_ids_order[sidx_l[k]], uv[k]) for k in range(lo, hi) if ov_l[k]]
+            if len(good) >= 3:
+                pid = pids_hi[ti]
+                s1_pts[pid] = xyz[ti]
+                s1_obs[pid] = good
+                n_s1_obs += len(good)
+        return s1_pts, s1_obs, n_s1_obs
+
+    shot_R_T = {sid: r0.shots[sid].pose.get_rotation_matrix().T for sid in shot_ids_order}
+    shot_C = {sid: r0.shots[sid].pose.get_origin() for sid in shot_ids_order}
+    cos_min_ang = math.cos(math.radians(1.0))
+    for pid in pids_hi:
+        obs_dict = tm.get_track_observations(pid)
+        rays = []
+        sids_pts = []
+        for sid, o in obs_dict.items():
+            if sid not in r0.shots:
+                continue
+            b_cam = cam0.pixel_bearing(o.point)
+            rays.append((shot_C[sid], shot_R_T[sid] @ b_cam))
+            sids_pts.append((sid, o.point))
+        if len(rays) < 3:
+            continue
+        X = triangulate_linear(rays)
+        if X is None or not np.all(np.isfinite(X)):
+            continue
+        good = []
+        dirs = []
+        for sid, pt2d in sids_pts:
+            Xc = r0.shots[sid].pose.transform(X)
+            if Xc[2] <= 1.0:
+                continue
+            pr = cam0.project(Xc)
+            if math.hypot(pr[0] - pt2d[0], pr[1] - pt2d[1]) * scale < 5.0:
+                good.append((sid, pt2d))
+                v = X - shot_C[sid]
+                vn = np.linalg.norm(v)
+                if vn > 1e-6:
+                    dirs.append(v / vn)
+        if len(good) < 3 or len(dirs) < 2:
+            continue
+        ok_ang = any(
+            float(np.dot(dirs[i], dirs[j])) < cos_min_ang
+            for i in range(len(dirs))
+            for j in range(i + 1, len(dirs))
+        )
+        if not ok_ang:
+            continue
+        s1_pts[pid] = X
+        s1_obs[pid] = good
+        n_s1_obs += len(good)
+    return s1_pts, s1_obs, n_s1_obs
 
 
 def main():
@@ -159,9 +407,11 @@ def main():
     ap.add_argument("--width", type=int, default=0, help="0 = auto from camera")
     ap.add_argument("--height", type=int, default=0, help="0 = auto from camera")
     ap.add_argument("--gps-sd", type=float, default=1.5)
+    ap.add_argument("--min-stage2-gps-sd", type=float, default=0.25)
     ap.add_argument("--threads", type=int, default=16)
     ap.add_argument("--max-stage1-tracks", type=int, default=80000)
     ap.add_argument("--min-stage1-obs", type=int, default=6)
+    ap.add_argument("--stage1a-max-iters", type=int, default=25)
     ap.add_argument("--stage1-max-iters", type=int, default=80)
     ap.add_argument("--stage2-max-iters", type=int, default=25)
     ap.add_argument("--cameras-selfcal-out", default="/datasets/odm_input/cameras.selfcal.json")
@@ -190,17 +440,23 @@ def main():
         recons = io.reconstructions_from_json(json.load(fp))
     if not recons:
         raise RuntimeError(f"No reconstructions in {src_topo}")
-    # Select largest component (OpenSfM sorts largest first, but enforce explicitly)
     recons.sort(key=lambda r: len(r.shots), reverse=True)
     r0 = recons[0]
     if len(recons) > 1:
-        print(f"WARNING: {len(recons)} sub-reconstructions found; sizes={[len(r.shots) for r in recons]}. Optimizing main component ({len(r0.shots)} shots).")
+        print(
+            f"WARNING: {len(recons)} sub-reconstructions found; sizes={[len(r.shots) for r in recons]}. "
+            f"Optimizing main component ({len(r0.shots)} shots)."
+        )
+
+    # Pre-Stage 1 rigid GPS alignment when unaligned (prevents focal-length blowup)
+    _try_align_to_gps_if_needed(r0, data)
 
     cid = list(r0.cameras.keys())[0]
     cam0 = r0.cameras[cid]
     width = args.width if args.width > 0 else int(cam0.width)
     height = args.height if args.height > 0 else int(cam0.height)
     scale = float(max(width, height))
+    seed_px = cam_to_px_dict(cam0, width, height)
 
     print(f"Loaded {src_topo}: {len(r0.shots)} shots, {len(r0.points):,} pts in {time.time() - t0:.1f}s")
     print(f"Initial lab cam ({width}x{height}): {cam_summary_str(cam0, width, height)}")
@@ -222,7 +478,8 @@ def main():
     print(f"\n[Stage 1] Filtering clean inliers on {len(pids_hi):,} tracks (>={args.min_stage1_obs} obs)...")
 
     shot_ids_order = list(r0.shots.keys())
-    s1_obs = {}
+    s1_pts: dict[str, np.ndarray] = {}
+    s1_obs: dict[str, list[tuple[str, Any]]] = {}
     n_s1_obs = 0
     if use_fast_cpp and len(pids_hi) > 0:
         pid_to_i = {pid: i for i, pid in enumerate(pids_hi)}
@@ -241,7 +498,9 @@ def main():
         for ti in np.flatnonzero(tv1).tolist():
             lo, hi = offs_l[ti], offs_l[ti + 1]
             good = [(shot_ids_order[sidx_l[k]], uv1[k]) for k in range(lo, hi) if ov_l[k]]
-            s1_obs[pids_hi[ti]] = good
+            pid = pids_hi[ti]
+            s1_pts[pid] = xyz0[ti]
+            s1_obs[pid] = good
             n_s1_obs += len(good)
     else:
         for pid in pids_hi:
@@ -258,10 +517,78 @@ def main():
                 if math.hypot(pr[0] - o.point[0], pr[1] - o.point[1]) * scale < 5.0:
                     good.append((sid, o.point))
             if len(good) >= 3:
+                s1_pts[pid] = X
                 s1_obs[pid] = good
                 n_s1_obs += len(good)
-    print(f"[Stage 1] Graph: {len(r0.shots)} shots, {len(s1_obs):,} pts, {n_s1_obs:,} obs")
 
+    s1_check = check_stage1_sufficiency(
+        n_shots=len(r0.shots),
+        n_s1_pts=len(s1_obs),
+        n_s1_obs=n_s1_obs,
+        n_candidate_tracks=len(pids_hi),
+    )
+    stage1_recovered = False
+    if s1_check["needs_recovery"] and len(pids_hi) > 0:
+        print(
+            f"[Stage 1] WARNING: Low initial track inlier retention "
+            f"({len(s1_obs):,}/{len(pids_hi):,} = {s1_check['retention_frac']*100:.1f}%); "
+            f"re-triangulating candidate tracks from r0 poses..."
+        )
+        t_rec = time.time()
+        rec_pts, rec_obs, rec_n_obs = _retriangulate_stage1_tracks(
+            r0, tm, pids_hi, shot_ids_order, cam0, scale,
+            use_fast_cpp=use_fast_cpp, threads=args.threads,
+        )
+        if len(rec_obs) > len(s1_obs):
+            s1_pts, s1_obs, n_s1_obs = rec_pts, rec_obs, rec_n_obs
+            stage1_recovered = True
+            print(
+                f"[Stage 1] Recovered {len(s1_obs):,} clean 3D pts ({n_s1_obs:,} obs) "
+                f"in {time.time() - t_rec:.1f}s!"
+            )
+        s1_check = check_stage1_sufficiency(
+            n_shots=len(r0.shots),
+            n_s1_pts=len(s1_obs),
+            n_s1_obs=n_s1_obs,
+            n_candidate_tracks=len(pids_hi),
+        )
+
+    print(f"[Stage 1] Graph: {len(r0.shots)} shots, {len(s1_obs):,} pts, {n_s1_obs:,} obs")
+    if not s1_check["sufficient"]:
+        raise RuntimeError(
+            f"Stage 1 self-cal graph is severely underconstrained: "
+            f"{len(s1_obs)} pts (< {s1_check['min_pts_required']}) / "
+            f"{n_s1_obs} obs (< {s1_check['min_obs_required']}) for {len(r0.shots)} shots."
+        )
+
+    # --- Step 1a: Locked-camera GPS+visual warmup BA (absorbs residual GPS/scale offset) ---
+    ba1a = pybundle.BundleAdjuster()
+    ba1a.add_camera(cid, cam0, cam0, True)  # CAMERA LOCKED
+    added_rc = set()
+    for sid, shot in r0.shots.items():
+        if shot.rig_camera_id not in added_rc:
+            ba1a.add_rig_camera(shot.rig_camera_id, shot.rig_camera.pose, shot.rig_camera.pose, True)
+            added_rc.add(shot.rig_camera_id)
+        ba1a.add_rig_instance(shot.rig_instance_id, shot.pose, {sid: cid}, {sid: shot.rig_camera_id}, False)
+        if shot.metadata.gps_position.has_value:
+            gps = shot.metadata.gps_position.value
+            ba1a.add_rig_instance_position_prior(shot.rig_instance_id, gps, [args.gps_sd, args.gps_sd, args.gps_sd], "gps")
+    for pid, good in s1_obs.items():
+        ba1a.add_point(pid, s1_pts[pid], False)
+        for sid, pt2d in good:
+            ba1a.add_point_projection_observation(sid, pid, pt2d, 0.004)
+
+    ba1a.set_num_threads(args.threads)
+    ba1a.set_max_num_iterations(args.stage1a_max_iters)
+    ba1a.set_linear_solver_type("ITERATIVE_SCHUR")
+    ba1a.set_point_projection_loss_function("SoftLOneLoss", 1.0)
+    t1a = time.time()
+    ba1a.run()
+    rep1a = ba1a.brief_report().strip()
+    print(f"[Stage 1a] Locked-camera warmup BA done in {time.time() - t1a:.1f}s!")
+    print(" ", rep1a)
+
+    # --- Step 1b: Free Brown intrinsics self-calibration warm-started from Step 1a ---
     ba1 = pybundle.BundleAdjuster()
     ba1.add_camera(cid, cam0, cam0, False)  # OPTIMIZE CAMERA
     added_rc = set()
@@ -269,12 +596,13 @@ def main():
         if shot.rig_camera_id not in added_rc:
             ba1.add_rig_camera(shot.rig_camera_id, shot.rig_camera.pose, shot.rig_camera.pose, True)
             added_rc.add(shot.rig_camera_id)
-        ba1.add_rig_instance(shot.rig_instance_id, shot.pose, {sid: cid}, {sid: shot.rig_camera_id}, False)
+        pose_warm = ba1a.get_rig_instance_pose(shot.rig_instance_id)
+        ba1.add_rig_instance(shot.rig_instance_id, pose_warm, {sid: cid}, {sid: shot.rig_camera_id}, False)
         if shot.metadata.gps_position.has_value:
             gps = shot.metadata.gps_position.value
             ba1.add_rig_instance_position_prior(shot.rig_instance_id, gps, [args.gps_sd, args.gps_sd, args.gps_sd], "gps")
     for pid, good in s1_obs.items():
-        ba1.add_point(pid, r0.points[pid].coordinates, False)
+        ba1.add_point(pid, ba1a.get_point(pid).p, False)
         for sid, pt2d in good:
             ba1.add_point_projection_observation(sid, pid, pt2d, 0.004)
 
@@ -287,13 +615,22 @@ def main():
     t1 = time.time()
     ba1.run()
     rep1 = ba1.brief_report().strip()
-    print(f"[Stage 1] BA done in {time.time() - t1:.1f}s!")
+    print(f"[Stage 1b] Self-cal BA done in {time.time() - t1:.1f}s!")
     print(" ", rep1)
 
     cam1 = ba1.get_camera(cid)
-    print(f"[Stage 1] Converged Brown cam: {cam_summary_str(cam1, width, height)}")
+    conv_px = cam_to_px_dict(cam1, width, height)
+    print(f"[Stage 1b] Converged Brown cam: {cam_summary_str(cam1, width, height)}")
 
-    # Extract updated shot poses from Stage 1
+    cam_sane, sanity_reason, sanity_metrics = check_camera_selfcal_sanity(seed_px, conv_px)
+    if not cam_sane:
+        raise RuntimeError(
+            f"Stage 1 self-cal camera failed physical sanity check ({sanity_reason}): "
+            f"seed=({seed_px['fx']:.1f}, {seed_px['fy']:.1f}, {seed_px['cx']:.1f}, {seed_px['cy']:.1f}) -> "
+            f"converged=({conv_px['fx']:.1f}, {conv_px['fy']:.1f}, {conv_px['cx']:.1f}, {conv_px['cy']:.1f})"
+        )
+
+    # Extract updated shot poses from Stage 1b
     poses1 = {}
     shot_R_T = {}
     shot_C = {}
@@ -387,8 +724,10 @@ def main():
 
     print(f"[Stage 2] Re-triangulated {len(s2_pts):,} clean 3D pts ({n_s2_obs:,} obs) in {time.time() - t2:.1f}s")
 
-    # Scale gps_sd by 1/sqrt(n_s2_obs / n_s1_obs) so visual-to-GPS weight matches Stage 1
-    gps_sd_s2 = args.gps_sd / math.sqrt(max(1.0, n_s2_obs / max(1, n_s1_obs)))
+    # Scale gps_sd by 1/sqrt(n_s2_obs / n_s1_obs) with safe lower floor (>= 0.25 m)
+    gps_sd_s2 = compute_stage2_gps_sd(
+        args.gps_sd, n_s1_obs, n_s2_obs, min_gps_sd=args.min_stage2_gps_sd
+    )
     print(f"[Stage 2] Running full-graph SPARSE_SCHUR BA (gps_sd={gps_sd_s2:.3f}m, matched weight to Stage 1)...")
     ba2 = pybundle.BundleAdjuster()
     ba2.add_camera(cid, cam1, cam1, True)  # Camera locked to Stage-1 converged Brown K
@@ -566,7 +905,10 @@ def main():
                 "initial_points": len(r0.points),
                 "stage1_points": len(s1_obs),
                 "stage1_obs": n_s1_obs,
+                "stage1_recovered_stale_points": stage1_recovered,
+                "stage1a_report": rep1a,
                 "stage1_report": rep1,
+                "stage1_camera_sanity": sanity_metrics,
                 "stage2_points_input": len(s2_pts),
                 "stage2_obs": n_s2_obs,
                 "stage2_report": rep2,

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import math
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -117,14 +118,149 @@ def test_prepare_lab_cameras_half_pixel_opt_in(tmp_path):
     assert out2["v2   1920 1080 brown 0.85"]["c_x"] == pytest.approx(-0.01 + 0.5 / 1920)
 
 
+def _rot_x(deg: float) -> np.ndarray:
+    r = math.radians(deg)
+    c, s = math.cos(r), math.sin(r)
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], dtype=np.float64)
+
+
+def _rot_y(deg: float) -> np.ndarray:
+    r = math.radians(deg)
+    c, s = math.cos(r), math.sin(r)
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
+
+
+def _rot_z(deg: float) -> np.ndarray:
+    r = math.radians(deg)
+    c, s = math.cos(r), math.sin(r)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+
 def test_roll_flip_detector_relative_to_median():
-    """Dominant oblique poses (R12>0) must not be mass-marked bad under relative gates."""
+    """Oblique poses & normal 15-30 deg banked turns must not be false-flagged; real flips must be caught."""
+    from scene_recon.region.odm_v2.repair_rolled_shots import detect_rolled_shots
+
     src = (PKG / "repair_rolled_shots.py").read_text()
     # Absolute nadir-only gates retired
     assert "r12_hi = min(-0.2" not in src
-    assert "R[2, 2]) >= 0.0" not in src or "accept_r22" in src
-    assert "r12_med - 0.30" in src
-    assert "r12_med + 0.30" in src
+    assert "r12_med - r12_tol" in src
+    assert "r12_med + r12_tol" in src
+
+    # Case 1: Clean oblique flight (R[1,2] > 0) with a normal 22 deg banked turn
+    R_base = _rot_x(35.0)  # oblique forward-looking: R[1,2] = -sin(35) or +sin(35)
+    R_map = {}
+    for i in range(40):
+        # Smoothly bank up to 22 deg in roll/yaw mid-flight (normal drone turn)
+        bank = 22.0 if 15 <= i <= 25 else 0.0
+        R_map[f"0088_20260122_eitan_1__AvatarS0093__{1000 + i * 20:06d}.png"] = _rot_z(bank) @ _rot_y(0.5 * bank) @ R_base
+    bad_clean, info_clean = detect_rolled_shots(R_map)
+    assert info_clean["direct_outliers"] == 0
+    assert len(bad_clean) == 0
+
+    # Case 2: Inject 2 genuine 180-deg roll-flipped shots -> must catch both
+    R_map_flip = dict(R_map)
+    flip_keys = sorted(R_map.keys())[10:12]
+    for fk in flip_keys:
+        R_map_flip[fk] = _rot_z(180.0) @ _rot_x(180.0) @ R_base
+    bad_flip, info_flip = detect_rolled_shots(R_map_flip)
+    assert info_flip["direct_outliers"] == 2
+    assert set(flip_keys).issubset(bad_flip)
+    assert len(bad_flip) <= 10  # Modest dilation, never mass-dropping clean flight
+
+
+def test_roll_repair_monotonic_rollback_guard():
+    """Rollback guard must block destructive shot/point regressions like 179->10 or 1578->1431."""
+    from scene_recon.region.odm_v2.repair_rolled_shots import should_accept_repaired_reconstruction
+
+    # Exact Bislah pre-cal catastrophe (179 -> 10 shots) must be REJECTED
+    ok, reason = should_accept_repaired_reconstruction(
+        orig_shots=179, orig_points=265511, orig_direct_outliers=0,
+        new_shots=10, new_points=161, new_direct_outliers=0,
+    )
+    assert not ok and "regressed" in reason
+
+    # Exact Eitan full regression (1578 -> 1431 shots with 0 direct outliers) must be REJECTED
+    ok, reason = should_accept_repaired_reconstruction(
+        orig_shots=1578, orig_points=2442497, orig_direct_outliers=0,
+        new_shots=1431, new_points=2272072, new_direct_outliers=0,
+    )
+    assert not ok and "regressed" in reason
+
+    # Point-count collapse (2.0M -> 500k) must be REJECTED
+    ok, reason = should_accept_repaired_reconstruction(
+        orig_shots=1765, orig_points=2045703, orig_direct_outliers=5,
+        new_shots=1760, new_points=500000, new_direct_outliers=0,
+    )
+    assert not ok and "collapsed" in reason
+
+    # Genuine clean repair (5 flips fixed, all shots & points retained) must be ACCEPTED
+    ok, reason = should_accept_repaired_reconstruction(
+        orig_shots=1578, orig_points=2442497, orig_direct_outliers=5,
+        new_shots=1578, new_points=2400000, new_direct_outliers=0,
+    )
+    assert ok and reason == "accepted"
+
+
+def test_selfcal_stage1_sufficiency_gps_floor_and_camera_sanity():
+    """Verify Stage 1 guards catch stale-point collapse, floor gps_sd_s2, and block fx blowup."""
+    from scene_recon.region.odm_v2.run_selfcal_full_ba import (
+        check_camera_selfcal_sanity,
+        check_stage1_sufficiency,
+        compute_stage2_gps_sd,
+    )
+
+    # Reproduce tonight's Bislah Stage 1 collapse (303 pts / 2,344 obs for 1,711 shots)
+    s1_bad = check_stage1_sufficiency(
+        n_shots=1711, n_s1_pts=303, n_s1_obs=2344, n_candidate_tracks=80000,
+    )
+    assert s1_bad["needs_recovery"] is True
+    assert s1_bad["sufficient"] is False
+
+    # Reproduce tonight's Eitan Stage 1 stale-point drop (2,882 / 80,000 tracks)
+    s1_stale = check_stage1_sufficiency(
+        n_shots=1431, n_s1_pts=2882, n_s1_obs=27700, n_candidate_tracks=80000,
+    )
+    assert s1_stale["needs_recovery"] is True
+    assert s1_stale["sufficient"] is False
+
+    # Healthy Stage 1 graph (60k / 80k tracks) passes cleanly with no recovery needed
+    s1_ok = check_stage1_sufficiency(
+        n_shots=1578, n_s1_pts=60000, n_s1_obs=450000, n_candidate_tracks=80000,
+    )
+    assert s1_ok["needs_recovery"] is False
+    assert s1_ok["sufficient"] is True
+
+    # Stage 2 gps_sd floor prevents 0.060 m over-pinning even under extreme obs ratios
+    assert compute_stage2_gps_sd(1.5, n_s1_obs=2344, n_s2_obs=1_441_176) == pytest.approx(0.25)
+    # Normal ratio (~20x) still scales proportionally above floor: 1.5 / sqrt(20) ~= 0.335 m
+    assert compute_stage2_gps_sd(1.5, n_s1_obs=500_000, n_s2_obs=10_000_000) == pytest.approx(1.5 / math.sqrt(20.0))
+
+    # Reproduce tonight's Eitan pre-cal focal/cy blowup (2274 -> 7112 px, cy -> -1166 px)
+    seed_px = {"fx": 2274.32, "fy": 2276.21, "cx": 945.86, "cy": 493.57}
+    blown_px = {"fx": 7112.68, "fy": 7118.61, "cx": 789.58, "cy": -1166.46}
+    sane, reason, _ = check_camera_selfcal_sanity(seed_px, blown_px)
+    assert not sane and "dfocal" in reason
+
+    # Normal infinity-focus breathing (-4.9% fx, +68 px cy) passes cleanly
+    good_px = {"fx": 2162.44, "fy": 2164.24, "cx": 970.96, "cy": 561.73}
+    sane_ok, _, _ = check_camera_selfcal_sanity(seed_px, good_px)
+    assert sane_ok
+
+
+def test_repair_and_selfcal_pose_point_consistency_contract():
+    """Verify repair_rolled_shots always re-triangulates after BA and selfcal uses 2-step warmup."""
+    repair_src = (PKG / "repair_rolled_shots.py").read_text()
+    assert "retriangulate_after=True" in repair_src
+    assert "_retriangulate_all_ground_tracks" in repair_src
+    assert "_try_align_to_gps_if_needed" in repair_src
+    assert "should_accept_repaired_reconstruction" in repair_src
+
+    selfcal_src = (PKG / "run_selfcal_full_ba.py").read_text()
+    assert "[Stage 1a]" in selfcal_src
+    assert "[Stage 1b]" in selfcal_src
+    assert "_retriangulate_stage1_tracks" in selfcal_src
+    assert "compute_stage2_gps_sd" in selfcal_src
+    assert "check_camera_selfcal_sanity" in selfcal_src
 
 
 def test_stage_scripts_are_package_modules():
