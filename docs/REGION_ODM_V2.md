@@ -99,6 +99,11 @@ prep -> sparse -> selfcal -> gate -> geolock -> undistort -> dense -> mesh_ortho
   - `gt_<stream>.refinement_audit.csv`,
   - `gt_<stream>.refinement_report.json`.
 - Supports both plain-text OpenSfM `tracks.csv` (`v0`–`v2`) and ODM 3.6+ binary `OPENSFM_TRACKS_VERSION_v102` `tracks.csv`.
+- **Stage 9 CUDA GPU + C++17 OpenMP acceleration (`fast_lk_engine.py`, 2026-12-15):**
+  - Warp-per-point CUDA GPU 4-level pyramidal Lucas-Kanade (`22×22` shared-memory tile, automatic C++17 OpenMP CPU fallback) tracking 100% of verified OpenSfM tracks, C++17 O(N) hash-table correspondence merger (`merge_fwd_bwd_fast`), C++17 binary `tracks.csv` parser (`parse_tracks_v102_fast`) hoisted once per site in `runner.py`, LPT bracket scheduling with zero H.264 backward seeks, coarse-to-fine strided RootSIFT probing + GPU LK propagation, vectorized VI polish & CSV export.
+  - Verified on full flights (NVIDIA L4 + 16 vCPU): **Dvira F1** (`AvatarS0054`, 16,394 rows) **1,526.1 s → 91.4 s (`16.7×`)**, lock `87.40% → 87.69%`, med reproj `0.673 → 0.660 px`, med pose delta `0.015 m / 0.006°`; **Eitan F1** (`AvatarS0093`, 13,856 rows) **599.5 s → 76.2 s (`7.9×`)**, lock `99.34% → 99.38%`, med reproj `0.788 → 0.788 px`, med pose delta `0.027 m / 0.011°`.
+- **Dense / Mesh / Texturing Defaults & 3D Quality Metrics (`run_openmvs_dense.py`, `mesh_quality.py`, `flythrough_quality.py`):**
+  - Default Stage 7–8 recipe uses 3-view OpenMVS fusion (`--number-views-fuse 3`), skips the destructive per-tile `-20` visibility filter (`--openmvs-filter-th 0`) in favor of ODM `FPCFilter --pc-filter 3.0`, and enables `--texturing-keep-unseen-faces` in Stage 8 (cuts treetop erosion 8.8× and eliminates low-altitude unseen-face holes).
 - Stage 10 (`provenance`) embeds `precal_intrinsics`, `geolock_4dof`, and `calibrated_camera` summaries into `odm_input/provenance.json`.
 
 ### New CLI Flags

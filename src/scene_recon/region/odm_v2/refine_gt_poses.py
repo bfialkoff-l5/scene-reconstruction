@@ -27,6 +27,7 @@ import json
 import logging
 import math
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -46,8 +47,16 @@ from scene_recon.region.odm_v2.brown_pose_ba import (
     propagate_se3_cov_to_gt_variances,
     refine_poses_brown_lm_batch,
 )
+from scene_recon.region.odm_v2.fast_lk_engine import (
+    FastPyrLkEngine,
+    compute_frame_reproj_stats_fast,
+    is_cuda_lk_available,
+    merge_fwd_bwd_fast,
+    parse_tracks_v102_fast,
+)
 from scene_recon.region.odm_v2.pose_io import (
     brown_dict_to_pixel_params,
+    cam_to_enu_to_rpy,
     clean_brown_camera_entry,
     load_utm_offset_from_coords,
     matrix_to_rodrigues,
@@ -309,6 +318,9 @@ def load_keyframe_tracks_csv(
         first_line = fh_probe.readline()
 
     if first_line.strip() == b"OPENSFM_TRACKS_VERSION_v102":
+        fast_out = parse_tracks_v102_fast(tracks_path, shot_names_set, points_dict, w, h)
+        if fast_out is not None:
+            return fast_out
         raw = tracks_path.read_bytes()
         pos = len(first_line)
         nbytes = len(raw)
@@ -590,49 +602,163 @@ def _merge_fwd_bwd_correspondences(
     agree_thresh_px: float = 1.2,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Merge forward and backward LK tracks, averaging shared landmarks that agree."""
-    has_f = X_f is not None and len(X_f) > 0
-    has_b = X_b is not None and len(X_b) > 0
-    if not has_f and not has_b:
-        return np.empty((0, 3), dtype=np.float64), np.empty((0, 2), dtype=np.float64)
-    if has_f and not has_b:
-        return X_f, uv_f  # type: ignore[return-value]
-    if has_b and not has_f:
-        return X_b, uv_b  # type: ignore[return-value]
+    return merge_fwd_bwd_fast(
+        X_f, uv_f, id_f, X_b, uv_b, id_b, agree_thresh_px=agree_thresh_px
+    )
 
-    assert X_f is not None and uv_f is not None and id_f is not None
-    assert X_b is not None and uv_b is not None and id_b is not None
-    b_map = {int(pid): idx for idx, pid in enumerate(id_b)}
-    used_b = np.zeros(len(id_b), dtype=bool)
-    out_X: list[np.ndarray] = []
-    out_uv: list[np.ndarray] = []
 
-    for i, pid in enumerate(id_f):
-        j = b_map.get(int(pid))
-        if j is not None:
-            used_b[j] = True
-            if float(np.linalg.norm(uv_f[i] - uv_b[j])) < agree_thresh_px:
-                out_X.append(X_f[i])
-                out_uv.append(0.5 * (uv_f[i] + uv_b[j]))
-        else:
-            out_X.append(X_f[i])
-            out_uv.append(uv_f[i])
+# ---------------------------------------------------------------------------
+# Vectorized SO(3) / Euler pose helpers (exact match to pose_io / CameraPose)
+# ---------------------------------------------------------------------------
+def _batch_matrix_to_rodrigues(R: np.ndarray) -> np.ndarray:
+    """Vectorized `(N, 3, 3) -> (N, 3)` Rodrigues logarithm matching `matrix_to_rodrigues`."""
+    n = len(R)
+    if n == 0:
+        return np.empty((0, 3), dtype=np.float64)
+    skew = np.stack(
+        [
+            R[:, 2, 1] - R[:, 1, 2],
+            R[:, 0, 2] - R[:, 2, 0],
+            R[:, 1, 0] - R[:, 0, 1],
+        ],
+        axis=1,
+    )
+    sin_th = 0.5 * np.linalg.norm(skew, axis=1)
+    cos_th = np.clip(0.5 * (R[:, 0, 0] + R[:, 1, 1] + R[:, 2, 2] - 1.0), -1.0, 1.0)
+    theta = np.arctan2(sin_th, cos_th)
 
-    for j in range(len(id_b)):
-        if not used_b[j]:
-            out_X.append(X_b[j])
-            out_uv.append(uv_b[j])
+    small = theta < 1e-7
+    near_pi = (math.pi - theta) < 1e-5
+    scale = np.empty(n, dtype=np.float64)
+    scale[small] = 0.5 * (1.0 + (theta[small] ** 2) / 6.0 + (7.0 * (theta[small] ** 4)) / 360.0)
+    reg = (~small) & (~near_pi)
+    scale[reg] = theta[reg] / (2.0 * sin_th[reg])
+    out = skew * scale[:, None]
+    if np.any(near_pi):
+        for idx in np.flatnonzero(near_pi):
+            out[idx] = matrix_to_rodrigues(R[idx])
+    return out
 
-    if not out_X:
-        return np.empty((0, 3), dtype=np.float64), np.empty((0, 2), dtype=np.float64)
-    return np.asarray(out_X, dtype=np.float64), np.asarray(out_uv, dtype=np.float64)
+
+def _batch_rodrigues_to_matrix(v: np.ndarray) -> np.ndarray:
+    """Vectorized `(N, 3) -> (N, 3, 3)` Rodrigues exponential matching `rodrigues_to_matrix`."""
+    n = len(v)
+    if n == 0:
+        return np.empty((0, 3, 3), dtype=np.float64)
+    th2 = np.sum(v * v, axis=1)
+    small = th2 < 1e-12
+    a = np.empty(n, dtype=np.float64)
+    b = np.empty(n, dtype=np.float64)
+    th2_s = th2[small]
+    a[small] = 1.0 - th2_s / 6.0 + (th2_s * th2_s) / 120.0
+    b[small] = 0.5 - th2_s / 24.0 + (th2_s * th2_s) / 720.0
+    reg = ~small
+    if np.any(reg):
+        th = np.sqrt(th2[reg])
+        a[reg] = np.sin(th) / th
+        b[reg] = (1.0 - np.cos(th)) / th2[reg]
+    vx, vy, vz = v[:, 0], v[:, 1], v[:, 2]
+    vx2, vy2, vz2 = vx * vx, vy * vy, vz * vz
+    vxy, vxz, vyz = vx * vy, vx * vz, vy * vz
+    out = np.empty((n, 3, 3), dtype=np.float64)
+    out[:, 0, 0] = 1.0 - b * (vy2 + vz2)
+    out[:, 0, 1] = -a * vz + b * vxy
+    out[:, 0, 2] = a * vy + b * vxz
+    out[:, 1, 0] = a * vz + b * vxy
+    out[:, 1, 1] = 1.0 - b * (vx2 + vz2)
+    out[:, 1, 2] = -a * vx + b * vyz
+    out[:, 2, 0] = -a * vy + b * vxz
+    out[:, 2, 1] = a * vx + b * vyz
+    out[:, 2, 2] = 1.0 - b * (vx2 + vy2)
+    return out
+
+
+def _batch_rpy_to_cam_to_enu(
+    roll: np.ndarray, pitch: np.ndarray, yaw: np.ndarray
+) -> np.ndarray:
+    """Vectorized exact `CameraPose.R_cam_to_enu()` for `(N,)` arrays."""
+    n = len(roll)
+    nadir = 0.5 * math.pi + pitch
+    s = np.sin(nadir)
+    f = np.stack([np.sin(yaw) * s, np.cos(yaw) * s, -np.cos(nadir)], axis=1)
+    f /= np.linalg.norm(f, axis=1, keepdims=True)
+    # right0 = f x [0, 0, 1] = [f_y, -f_x, 0]
+    right0 = np.stack([f[:, 1], -f[:, 0], np.zeros(n, dtype=np.float64)], axis=1)
+    rn = np.linalg.norm(right0, axis=1)
+    degen = rn < 1e-8
+    if np.any(degen):
+        az = np.stack([np.sin(yaw[degen]), np.cos(yaw[degen]), np.zeros(int(np.sum(degen)))], axis=1)
+        r_deg = np.cross(f[degen], az)
+        right0[degen] = r_deg
+        rn[degen] = np.linalg.norm(r_deg, axis=1)
+    right0 /= rn[:, None]
+    down0 = np.cross(f, right0)
+    down0 /= np.linalg.norm(down0, axis=1, keepdims=True)
+    c = np.cos(roll)[:, None]
+    sr = np.sin(roll)[:, None]
+    right = c * right0 + sr * down0
+    down = -sr * right0 + c * down0
+    R = np.empty((n, 3, 3), dtype=np.float64)
+    R[:, :, 0] = right
+    R[:, :, 1] = down
+    R[:, :, 2] = f
+    return R
+
+
+def _batch_cam_to_enu_to_rpy(R: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vectorized exact `cam_to_enu_to_rpy` for `(N, 3, 3)` arrays."""
+    n = len(R)
+    right = R[:, :, 0]
+    f = R[:, :, 2]
+    f_norm = np.linalg.norm(f, axis=1, keepdims=True)
+    f = np.where(f_norm > 0.0, f / np.maximum(f_norm, 1e-30), f)
+    horiz = np.hypot(f[:, 0], f[:, 1])
+    pitch = np.arctan2(f[:, 2], horiz)
+    yaw = np.arctan2(f[:, 0], f[:, 1])
+
+    right0 = np.stack([f[:, 1], -f[:, 0], np.zeros(n, dtype=np.float64)], axis=1)
+    rn = np.maximum(horiz, 1e-30)
+    right0 /= rn[:, None]
+    down0 = np.cross(f, right0)
+    down0 /= np.maximum(np.linalg.norm(down0, axis=1, keepdims=True), 1e-30)
+    roll = np.arctan2(np.sum(right * down0, axis=1), np.sum(right * right0, axis=1))
+
+    degen = horiz < 1e-8
+    if np.any(degen):
+        for idx in np.flatnonzero(degen):
+            r_i, p_i, y_i = cam_to_enu_to_rpy(R[idx])
+            roll[idx], pitch[idx], yaw[idx] = r_i, p_i, y_i
+    return roll, pitch, yaw
 
 
 # ---------------------------------------------------------------------------
 # RootSIFT + exact GPU L2 (or CPU fallback) matcher for difficult frames
 # ---------------------------------------------------------------------------
+# 0 = keep 100% of verified OpenSfM anchors (CUDA GPU LK handles 8k-10k pts in ~2 ms/frame).
+MAX_LK_ANCHORS = 0
+# Gaps up to this size decode sequentially ONCE (zero slow H.264 backward seeks)
+# and run chunked 48-frame GPU chain tracking; only extreme gaps > 2000 stream from disk.
+LONG_GAP_STREAM_THRESH = 2000
+GPU_BRACKET_DIRECT_MAX = 64
+LONG_GAP_CONSEC_FAIL = 16
+# Stride for coarse-to-fine SIFT probing on large unlocalized runs (> 96 frames).
+SIFT_PROBE_STRIDE = 10
+_SIFT_TLS = threading.local()
+
+
+def _thread_sift(nfeatures: int = 4000) -> Any:
+    """Per-thread SIFT handle (OpenCV SIFT is not safe to share across threads)."""
+    cached = getattr(_SIFT_TLS, "sift", None)
+    cached_n = getattr(_SIFT_TLS, "nfeatures", None)
+    if cached is None or cached_n != int(nfeatures):
+        _SIFT_TLS.sift = cv2.SIFT_create(nfeatures=int(nfeatures))
+        _SIFT_TLS.nfeatures = int(nfeatures)
+    return _SIFT_TLS.sift
+
+
 def _extract_rootsift(gray: np.ndarray, nfeatures: int = 4000) -> Tuple[np.ndarray, np.ndarray]:
     """Extract `(xy (K,2) float64, rootsift_desc (K,128) float32)`."""
-    sift = cv2.SIFT_create(nfeatures=nfeatures)
+    sift = _thread_sift(nfeatures)
     kps, desc = sift.detectAndCompute(gray, None)
     if desc is None or len(kps) < 2:
         return np.empty((0, 2), dtype=np.float64), np.empty((0, 128), dtype=np.float32)
@@ -663,6 +789,65 @@ def _match_descriptors_cpu(
             if best_12.get(i) == j:
                 matches.append((i, j))
     return np.asarray(matches, dtype=np.int64) if matches else np.empty((0, 2), dtype=np.int64)
+
+
+def subsample_anchors_grid(
+    X: np.ndarray,
+    uv: np.ndarray,
+    ids: np.ndarray,
+    width: int,
+    height: int,
+    max_points: int = MAX_LK_ANCHORS,
+    grid_cols: int = 30,
+    grid_rows: int = 18,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Spatially uniform grid subsample of 2D-3D anchors (keeps pose-quality density)."""
+    n = len(X)
+    if n <= max_points:
+        return X, uv, ids
+    gx = np.clip((uv[:, 0] * (grid_cols / float(width))).astype(np.int32), 0, grid_cols - 1)
+    gy = np.clip((uv[:, 1] * (grid_rows / float(height))).astype(np.int32), 0, grid_rows - 1)
+    cell = gy * grid_cols + gx
+    # Stable per-cell round-robin so we keep coverage even when max_points << n.
+    order = np.argsort(cell, kind="mergesort")
+    per_cell = int(math.ceil(max_points / float(grid_cols * grid_rows)))
+    counts = np.zeros(grid_cols * grid_rows, dtype=np.int32)
+    keep: list[int] = []
+    for idx in order:
+        c = int(cell[idx])
+        if counts[c] < per_cell:
+            counts[c] += 1
+            keep.append(int(idx))
+            if len(keep) >= max_points:
+                break
+    if len(keep) < max_points:
+        # Fill remaining from unused indices (still spatially mixed via order).
+        kept = np.zeros(n, dtype=bool)
+        kept[np.asarray(keep, dtype=np.int32)] = True
+        for idx in order:
+            if not kept[idx]:
+                keep.append(int(idx))
+                if len(keep) >= max_points:
+                    break
+    sel = np.asarray(keep[:max_points], dtype=np.int32)
+    return X[sel], uv[sel], ids[sel]
+
+
+def contiguous_index_ranges(indices: Sequence[int]) -> list[Tuple[int, int]]:
+    """Compress sorted integer indices into inclusive `[start, end]` runs."""
+    if not indices:
+        return []
+    out: list[Tuple[int, int]] = []
+    run_a = run_b = int(indices[0])
+    for x in indices[1:]:
+        xi = int(x)
+        if xi == run_b + 1:
+            run_b = xi
+        else:
+            out.append((run_a, run_b))
+            run_a = run_b = xi
+    out.append((run_a, run_b))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -824,11 +1009,12 @@ def vi_smooth_trajectory(
         if len(locked_idx) > 0:
             rr, cc, vv = _mat_coo(locked_idx, locked_idx, 0, 0, vis_info[locked_idx])
             coo_r.append(rr); coo_c.append(cc); coo_v.append(vv)
-            for f in locked_idx:
-                r_th = matrix_to_rodrigues(vis_R_c2w[f].T @ R[f])
-                r_p = pos[f] - vis_pos_local[f]
-                res6 = np.concatenate([r_th, r_p])
-                grad[6 * f : 6 * f + 6] += vis_info[f] @ res6
+            dR_vis = np.einsum("nji,njk->nik", vis_R_c2w[locked_idx], R[locked_idx])
+            r_th = _batch_matrix_to_rodrigues(dR_vis)
+            r_p = pos[locked_idx] - vis_pos_local[locked_idx]
+            res6 = np.concatenate([r_th, r_p], axis=1)
+            g_vis = np.einsum("nij,nj->ni", vis_info[locked_idx], res6)
+            grad.reshape(N, 6)[locked_idx] += g_vis
 
         # (b) Weak absolute boresight-corrected IMU rotation prior on unlocalized frames
         unloc_idx = np.flatnonzero(~vis_locked)
@@ -836,9 +1022,9 @@ def vi_smooth_trajectory(
             eye3 = np.broadcast_to(np.eye(3) * w_abs_rot, (len(unloc_idx), 3, 3))
             rr, cc, vv = _mat_coo(unloc_idx, unloc_idx, 0, 0, eye3)
             coo_r.append(rr); coo_c.append(cc); coo_v.append(vv)
-            for f in unloc_idx:
-                e_abs = matrix_to_rodrigues(R_imu[f].T @ R[f])
-                grad[6 * f : 6 * f + 3] += w_abs_rot * e_abs
+            dR_abs = np.einsum("nji,njk->nik", R_imu[unloc_idx], R[unloc_idx])
+            e_abs = _batch_matrix_to_rodrigues(dR_abs)
+            grad.reshape(N, 6)[unloc_idx, 0:3] += w_abs_rot * e_abs
 
         # (c) Frame-to-frame relative IMU rotation factors
         if N >= 2:
@@ -862,11 +1048,11 @@ def vi_smooth_trajectory(
             # Residuals e_rot[f] = log(dR_imu[f]^T R[f]^T R[f+1])
             dR_cur = np.einsum("nji,njk->nik", R[:-1], R[1:])
             E_mat = np.einsum("nji,njk->nik", dR_imu, dR_cur)
-            for f in range(N - 1):
-                e_rot = matrix_to_rodrigues(E_mat[f])
-                we = w_imu[f] * e_rot
-                grad[6 * f : 6 * f + 3] += Ja[f].T @ we
-                grad[6 * (f + 1) : 6 * (f + 1) + 3] += we
+            e_rot = _batch_matrix_to_rodrigues(E_mat)
+            we = w_imu[:, None] * e_rot
+            g_view = grad.reshape(N, 6)
+            g_view[:-1, 0:3] += np.einsum("nji,nj->ni", Ja, we)
+            g_view[1:, 0:3] += we
 
         # (d) Relative GPS displacement factors on vi_bridge edges
         be = np.flatnonzero(w_dpos > 0.0)
@@ -884,9 +1070,9 @@ def vi_smooth_trajectory(
 
             e_dp = (pos[be + 1] - pos[be]) - dp_gt[be]  # (K, 3)
             we_dp = w_b[:, None] * e_dp
-            for k_i, f in enumerate(be):
-                grad[6 * f + 3 : 6 * f + 6] -= we_dp[k_i]
-                grad[6 * (f + 1) + 3 : 6 * (f + 1) + 6] += we_dp[k_i]
+            g_view = grad.reshape(N, 6)
+            np.add.at(g_view[:, 3:6], be, -we_dp)
+            np.add.at(g_view[:, 3:6], be + 1, we_dp)
 
         # (e) Smooth 2nd-order acceleration factors on f = 1..N-2
         if N >= 3:
@@ -933,10 +1119,11 @@ def vi_smooth_trajectory(
         dx = spsolve(H, -grad).reshape(N, 6)
         max_step = float(np.max(np.abs(dx)))
         pos += dx[:, 3:6]
-        for f in range(N):
-            dth = dx[f, 0:3]
-            if float(np.dot(dth, dth)) > 1e-24:
-                R[f] = R[f] @ rodrigues_to_matrix(dth)
+        dth = dx[:, 0:3]
+        nz = np.sum(dth * dth, axis=1) > 1e-24
+        if np.any(nz):
+            dR_upd = _batch_rodrigues_to_matrix(dth[nz])
+            R[nz] = np.einsum("nij,njk->nik", R[nz], dR_upd)
         if max_step < 1e-7:
             break
 
@@ -1035,8 +1222,16 @@ def refine_flight_gt_csv(
     max_reproj_med_px: float = 2.0,
     tracks_csv: Optional[Path | str] = None,
     reconstruction: Optional[Mapping[str, Any]] = None,
+    preloaded_kf_tracks: Optional[Mapping[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]] = None,
+    shared_spatial_index: Optional[SpatialPointIndex] = None,
+    max_lk_anchors: int = MAX_LK_ANCHORS,
 ) -> dict[str, Any]:
-    """Run zero-shortcut per-frame visual localization and VI polish for one flight."""
+    """Run zero-shortcut per-frame visual localization and VI polish for one flight.
+
+    Optional `preloaded_kf_tracks` / `shared_spatial_index` let a multi-flight
+    caller (Stage 9 runner) hoist the once-per-site `tracks.csv` parse and 3D
+    spatial index instead of rebuilding them for every flight.
+    """
     t_start = time.perf_counter()
     timings: dict[str, float] = {}
 
@@ -1047,6 +1242,7 @@ def refine_flight_gt_csv(
     dest.mkdir(parents=True, exist_ok=True)
     stream = _infer_stream_name(gt_path, vid_path, stream_name)
     n_workers = int(workers) if workers > 0 else min(12, max(1, os.cpu_count() or 4))
+    max_anchors = int(max_lk_anchors) if int(max_lk_anchors) > 0 else 0
 
     # 1. Load raw gt_<stream>.csv preserving exact columns and row count
     t_stage = time.perf_counter()
@@ -1058,8 +1254,8 @@ def refine_flight_gt_csv(
     if N == 0:
         raise ValueError(f"Empty gt CSV: {gt_path}")
 
-    frame_numbers = np.array([int(r["FrameNumber"]) for r in gt_rows], dtype=np.int64)
-    time_us = np.array([int(r["TimeUS"]) for r in gt_rows], dtype=np.int64)
+    frame_numbers = np.fromiter((int(r["FrameNumber"]) for r in gt_rows), dtype=np.int64, count=N)
+    time_us = np.fromiter((int(r["TimeUS"]) for r in gt_rows), dtype=np.int64, count=N)
     fn_to_row = {int(fn): i for i, fn in enumerate(frame_numbers)}
 
     # 2. Load reconstruction, coords.txt UTM offset, and Brown camera
@@ -1095,20 +1291,15 @@ def refine_flight_gt_csv(
     )
     dist_cv = np.array([px["k1"], px["k2"], px["p1"], px["p2"], px["k3"]], dtype=np.float64)
 
-    # Parse raw GT poses in local UTM-offset coordinates
-    gt_pos_local = np.empty((N, 3), dtype=np.float64)
-    gt_R_c2w = np.empty((N, 3, 3), dtype=np.float64)
-    for i, r in enumerate(gt_rows):
-        p = CameraPose(
-            easting=float(r["easting"]),
-            northing=float(r["northing"]),
-            alt_m=float(r["altamsl"]),
-            roll_rad=float(r["roll_rad"]),
-            pitch_rad=float(r["pitch_rad"]),
-            yaw_rad=float(r["yaw_rad"]),
-        )
-        gt_pos_local[i] = p.origin_enu() - utm_offset
-        gt_R_c2w[i] = p.R_cam_to_enu()
+    # Parse raw GT poses in local UTM-offset coordinates (vectorized exact match to CameraPose)
+    raw_e = np.fromiter((float(r["easting"]) for r in gt_rows), dtype=np.float64, count=N)
+    raw_n = np.fromiter((float(r["northing"]) for r in gt_rows), dtype=np.float64, count=N)
+    raw_z = np.fromiter((float(r["altamsl"]) for r in gt_rows), dtype=np.float64, count=N)
+    raw_roll = np.fromiter((float(r["roll_rad"]) for r in gt_rows), dtype=np.float64, count=N)
+    raw_pitch = np.fromiter((float(r["pitch_rad"]) for r in gt_rows), dtype=np.float64, count=N)
+    raw_yaw = np.fromiter((float(r["yaw_rad"]) for r in gt_rows), dtype=np.float64, count=N)
+    gt_pos_local = np.column_stack([raw_e - e0, raw_n - n0, raw_z])
+    gt_R_c2w = _batch_rpy_to_cam_to_enu(raw_roll, raw_pitch, raw_yaw)
 
     # Match registered SfM keyframes for this stream
     shots = rec.get("shots", {})
@@ -1140,21 +1331,28 @@ def refine_flight_gt_csv(
             f"Found only {len(kfs)} registered keyframes for stream '{stream}' in {odm_dir}"
         )
 
-    # Extract 3D points and build spatial hash index
+    # Extract 3D points and build spatial hash index (or reuse a site-level index)
     points_dict = rec.get("points", {})
-    pts_3d = np.array(
-        [pt["coordinates"] for pt in points_dict.values()], dtype=np.float64
-    ).reshape(-1, 3)
-    spatial_index = SpatialPointIndex(pts_3d, cell_size_m=20.0)
+    if shared_spatial_index is not None:
+        spatial_index = shared_spatial_index
+        pts_3d = spatial_index.pts
+    else:
+        pts_3d = np.array(
+            [pt["coordinates"] for pt in points_dict.values()], dtype=np.float64
+        ).reshape(-1, 3)
+        spatial_index = SpatialPointIndex(pts_3d, cell_size_m=20.0)
 
-    # Optional tracks.csv
+    # Optional tracks.csv (prefer caller-hoisted parse across flights)
     tracks_path = Path(tracks_csv) if tracks_csv else (odm_dir / "opensfm" / "tracks.csv")
+    shot_set = {k["shot"] for k in kfs}
     kf_tracks: dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
-    has_tracks_csv = tracks_path.exists()
-    if has_tracks_csv:
-        kf_tracks = load_keyframe_tracks_csv(
-            tracks_path, {k["shot"] for k in kfs}, points_dict, cam
-        )
+    has_tracks_csv = False
+    if preloaded_kf_tracks is not None:
+        has_tracks_csv = True
+        kf_tracks = {s: preloaded_kf_tracks[s] for s in shot_set if s in preloaded_kf_tracks}
+    elif tracks_path.exists():
+        has_tracks_csv = True
+        kf_tracks = load_keyframe_tracks_csv(tracks_path, shot_set, points_dict, cam)
     timings["load_and_index_s"] = round(time.perf_counter() - t_stage, 3)
 
     # 3. Exact boresight & timestamp lag diagnostic
@@ -1184,6 +1382,13 @@ def refine_flight_gt_csv(
     kf_row_set = set(kf_rows)
     n_brackets = len(kfs) - 1
 
+    def _maybe_cap(
+        X: np.ndarray, uv: np.ndarray, ids: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        if max_anchors > 0 and len(X) > max_anchors:
+            return subsample_anchors_grid(X, uv, ids, w, h, max_points=max_anchors)
+        return X, uv, ids
+
     def _get_kf_anchors(
         ki: int,
         gray_k: np.ndarray,
@@ -1197,13 +1402,645 @@ def refine_flight_gt_csv(
             err = np.linalg.norm(uv_p - uv, axis=1)
             ok = (d > 1.0) & (err < 3.0) & (uv[:, 0] >= 8) & (uv[:, 0] < w - 8) & (uv[:, 1] >= 8) & (uv[:, 1] < h - 8)
             if int(np.sum(ok)) >= 40:
-                return X[ok], uv[ok], pids[ok]
+                return _maybe_cap(X[ok], uv[ok], pids[ok])
         R_n = kfs[nbr_ki]["R_w2c"] if nbr_ki is not None else None
         t_n = kfs[nbr_ki]["t_w2c"] if nbr_ki is not None else None
-        return extract_verified_anchors_for_pose(
+        X_a, uv_a, id_a = extract_verified_anchors_for_pose(
             gray_k, k["R_w2c"], k["t_w2c"], spatial_index, cam,
             gray_nbr=gray_nbr, R_nbr=R_n, t_nbr=t_n,
         )
+        return _maybe_cap(X_a, uv_a, id_a)
+
+    # Create FastPyrLkEngine pool (2 concurrent CUDA GPU engines when GPU available,
+    # or per-worker single-thread C++17 OpenMP engines on CPU-only hosts).
+    import queue
+
+    use_cuda_lk = bool(use_gpu and is_cuda_lk_available())
+    n_lk_engines = 2 if use_cuda_lk else n_workers
+    lk_engines: list[FastPyrLkEngine] = [
+        FastPyrLkEngine(use_gpu=use_cuda_lk, device=0, cpu_threads=1)
+        for _ in range(n_lk_engines)
+    ]
+    lk_pool: queue.Queue[FastPyrLkEngine] = queue.Queue()
+    for eng in lk_engines:
+        lk_pool.put(eng)
+    lk_backend_name = lk_engines[0].backend if lk_engines else "opencv"
+    logger.info("LK engine initialized: backend=%s (pool=%d)", lk_backend_name, n_lk_engines)
+
+    def _fast_lk_step(
+        eng: FastPyrLkEngine,
+        gray_a: np.ndarray,
+        gray_b: np.ndarray,
+        pts_a: np.ndarray,
+        token_a: int = -1,
+        token_b: int = -1,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        res = eng.lk_step_bidirectional(
+            gray_a, gray_b, pts_a, fb_thresh_px=0.5, margin_px=6.0,
+            token_a=token_a, token_b=token_b,
+        )
+        if res is not None:
+            return res
+        return _lk_step_bidirectional(gray_a, gray_b, pts_a, w, h)
+
+    def _commit_merged_frame(
+        f_row: int,
+        fwd_X: Optional[np.ndarray],
+        fwd_uv: Optional[np.ndarray],
+        fwd_id: Optional[np.ndarray],
+        bwd_X: Optional[np.ndarray],
+        bwd_uv: Optional[np.ndarray],
+        bwd_id: Optional[np.ndarray],
+    ) -> None:
+        Xm, uvm = _merge_fwd_bwd_correspondences(fwd_X, fwd_uv, fwd_id, bwd_X, bwd_uv, bwd_id)
+        if len(Xm) < min_lk_corr:
+            return
+        pnp = _pnp_ransac_pose(Xm, uvm, K_cv, dist_cv, reproj_thresh_px=2.5)
+        if pnp is not None and int(np.sum(pnp[2])) >= min_inliers:
+            R0, t0, inl = pnp
+            cand_X[f_row] = Xm[inl]
+            cand_uv[f_row] = uvm[inl]
+            cand_init_R[f_row] = R0
+            cand_init_t[f_row] = t0
+            cand_source[f_row] = "visual_lk_ba"
+
+    def _maybe_reseed(
+        gray_cur: np.ndarray,
+        gray_nbr: Optional[np.ndarray],
+        cur_X: np.ndarray,
+        cur_uv: np.ndarray,
+        cur_id: np.ndarray,
+        prev_pose: Optional[Tuple[int, np.ndarray, np.ndarray]],
+        cur_s: int,
+        nbr_s: int,
+        gap: int,
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Optional[Tuple[int, np.ndarray, np.ndarray]]]:
+        if not (gap > 30 and len(cur_X) < 160 and len(cur_X) >= min_inliers):
+            return cur_X, cur_uv, cur_id, prev_pose
+        pnp = _pnp_ransac_pose(cur_X, cur_uv, K_cv, dist_cv, reproj_thresh_px=2.5)
+        if pnp is None or int(np.sum(pnp[2])) < min_inliers:
+            return cur_X, cur_uv, cur_id, prev_pose
+        R_s, t_s, _ = pnp
+        # Only pass multi-view neighbor verification when `prev_pose` actually belongs to `nbr_s`
+        # (never pair a stale pose from 40 frames ago with an adjacent grayscale frame!).
+        use_nbr = (
+            gray_nbr is not None
+            and prev_pose is not None
+            and prev_pose[0] == nbr_s
+        )
+        R_prev = prev_pose[1] if use_nbr and prev_pose is not None else None
+        t_prev = prev_pose[2] if use_nbr and prev_pose is not None else None
+        nX, nuv, nid = extract_verified_anchors_for_pose(
+            gray_cur, R_s, t_s, spatial_index, cam,
+            gray_nbr=gray_nbr if use_nbr else None,
+            R_nbr=R_prev, t_nbr=t_prev,
+        )
+        nX, nuv, nid = _maybe_cap(nX, nuv, nid)
+        if len(nX) >= 80:
+            return nX, nuv, nid, (cur_s, R_s, t_s)
+        return cur_X, cur_uv, cur_id, (cur_s, R_s, t_s)
+
+    def _track_pass_chunked_in_mem(
+        grays_arr: np.ndarray,
+        rL: int,
+        gap: int,
+        s_indices: list[int],
+        start_idx: int,
+        init_X: np.ndarray,
+        init_uv: np.ndarray,
+        init_id: np.ndarray,
+        init_R: np.ndarray,
+        init_t: np.ndarray,
+        out_X: list[Optional[np.ndarray]],
+        out_uv: list[Optional[np.ndarray]],
+        out_id: list[Optional[np.ndarray]],
+    ) -> None:
+        """Track one direction (fwd or bwd) across an already-decoded bracket using 48-frame GPU chains."""
+        cur_X, cur_uv, cur_id = init_X, init_uv, init_id
+        prev_pose: Optional[Tuple[int, np.ndarray, np.ndarray]] = (start_idx, init_R, init_t)
+        prev_idx = start_idx
+        consec_fail = 0
+        chunk_sz = 48
+        total_steps = len(s_indices)
+        pos = 0
+        while pos < total_steps and consec_fail < LONG_GAP_CONSEC_FAIL:
+            sub = s_indices[pos : pos + chunk_sz]
+            n_sub = len(sub)
+            # Try batched GPU chain when tracks are healthy (>= 160)
+            chain_res = None
+            if len(cur_uv) >= 160:
+                buf_idx = [prev_idx] + sub
+                # Slice directly when contiguous ascending, else gather
+                if sub[0] == prev_idx + 1 and sub[-1] == prev_idx + n_sub:
+                    buf = grays_arr[prev_idx : prev_idx + n_sub + 1]
+                elif sub[0] == prev_idx - 1 and sub[-1] == prev_idx - n_sub:
+                    buf = np.ascontiguousarray(grays_arr[prev_idx - n_sub : prev_idx + 1][::-1])
+                else:
+                    buf = np.ascontiguousarray(grays_arr[buf_idx])
+                eng = lk_pool.get()
+                try:
+                    chain_res = eng.track_chain(buf, cur_uv, fb_thresh_px=0.5, margin_px=6.0)
+                finally:
+                    lk_pool.put(eng)
+
+            step_from = 0
+            if chain_res is not None:
+                c_uv, c_ok = chain_res
+                for k_i, s in enumerate(sub):
+                    ok = c_ok[k_i]
+                    n_ok = int(np.sum(ok))
+                    if n_ok > 0:
+                        out_X[s] = cur_X[ok]
+                        out_uv[s] = c_uv[k_i][ok].astype(np.float64)
+                        out_id[s] = cur_id[ok]
+                        consec_fail = 0
+                    else:
+                        consec_fail += 1
+                    nbr_s = prev_idx if k_i == 0 else sub[k_i - 1]
+                    if n_ok < 160 or consec_fail >= LONG_GAP_CONSEC_FAIL:
+                        if n_ok > 0:
+                            cur_X, cur_uv, cur_id = out_X[s], out_uv[s], out_id[s]  # type: ignore[assignment]
+                            cur_X, cur_uv, cur_id, prev_pose = _maybe_reseed(
+                                grays_arr[s], grays_arr[nbr_s],
+                                cur_X, cur_uv, cur_id, prev_pose, s, nbr_s, gap,
+                            )
+                            if len(cur_X) > 0:
+                                out_X[s], out_uv[s], out_id[s] = cur_X, cur_uv, cur_id
+                        else:
+                            cur_X = cur_X[:0]
+                            cur_uv = cur_uv[:0]
+                            cur_id = cur_id[:0]
+                        prev_idx = s
+                        step_from = k_i + 1
+                        break
+                else:
+                    last_s = sub[-1]
+                    cur_X, cur_uv, cur_id = out_X[last_s], out_uv[last_s], out_id[last_s]  # type: ignore[assignment]
+                    prev_idx = last_s
+                    step_from = n_sub
+
+            for k_i in range(step_from, n_sub):
+                if consec_fail >= LONG_GAP_CONSEC_FAIL:
+                    break
+                s = sub[k_i]
+                nbr_s = prev_idx
+                if len(cur_uv) == 0:
+                    consec_fail += 1
+                    prev_idx = s
+                    continue
+                eng = lk_pool.get()
+                try:
+                    nxt_uv, ok = _fast_lk_step(
+                        eng, grays_arr[nbr_s], grays_arr[s], cur_uv,
+                        token_a=rL + nbr_s, token_b=rL + s,
+                    )
+                finally:
+                    lk_pool.put(eng)
+                cur_X, cur_uv, cur_id = cur_X[ok], nxt_uv[ok], cur_id[ok]
+                if len(cur_X) > 0:
+                    out_X[s], out_uv[s], out_id[s] = cur_X, cur_uv, cur_id
+                cur_X, cur_uv, cur_id, prev_pose = _maybe_reseed(
+                    grays_arr[s], grays_arr[nbr_s],
+                    cur_X, cur_uv, cur_id, prev_pose, s, nbr_s, gap,
+                )
+                if len(cur_X) > 0:
+                    out_X[s], out_uv[s], out_id[s] = cur_X, cur_uv, cur_id
+                    consec_fail = 0
+                else:
+                    consec_fail += 1
+                prev_idx = s
+
+            pos += n_sub
+
+    def _track_bracket_buffered(
+        bi: int,
+        grays_arr: np.ndarray,
+    ) -> None:
+        """Bidirectional buffered LK path using GPU/C++ engine (zero H.264 backward seeks)."""
+        kL = kfs[bi]
+        kR = kfs[bi + 1]
+        rL, rR = int(kL["row_idx"]), int(kR["row_idx"])
+        gap = rR - rL
+        verify_R = gap <= 45
+        X_L, uv_L, id_L = _get_kf_anchors(
+            bi, grays_arr[0], grays_arr[-1] if verify_R else None, (bi + 1) if verify_R else None
+        )
+        X_R, uv_R, id_R = _get_kf_anchors(
+            bi + 1, grays_arr[-1], grays_arr[0] if verify_R else None, bi if verify_R else None
+        )
+        if bi not in kf_anchors_cache and len(X_L) > 0:
+            kf_anchors_cache[bi] = (X_L, uv_L, id_L)
+        if (bi + 1) not in kf_anchors_cache and len(X_R) > 0:
+            kf_anchors_cache[bi + 1] = (X_R, uv_R, id_R)
+        if gap <= 1:
+            return
+
+        fwd_X: list[Optional[np.ndarray]] = [None] * gap
+        fwd_uv: list[Optional[np.ndarray]] = [None] * gap
+        fwd_id: list[Optional[np.ndarray]] = [None] * gap
+        bwd_X: list[Optional[np.ndarray]] = [None] * gap
+        bwd_uv: list[Optional[np.ndarray]] = [None] * gap
+        bwd_id: list[Optional[np.ndarray]] = [None] * gap
+
+        if gap > GPU_BRACKET_DIRECT_MAX:
+            # Long in-memory bracket: 48-frame chunked GPU chains (bounded VRAM, zero disk seeks!)
+            _track_pass_chunked_in_mem(
+                grays_arr, rL, gap, list(range(1, gap)), 0,
+                X_L, uv_L, id_L, kL["R_w2c"], kL["t_w2c"],
+                fwd_X, fwd_uv, fwd_id,
+            )
+            _track_pass_chunked_in_mem(
+                grays_arr, rL, gap, list(range(gap - 1, 0, -1)), gap,
+                X_R, uv_R, id_R, kR["R_w2c"], kR["t_w2c"],
+                bwd_X, bwd_uv, bwd_id,
+            )
+            for s in range(1, gap):
+                _commit_merged_frame(
+                    rL + s, fwd_X[s], fwd_uv[s], fwd_id[s], bwd_X[s], bwd_uv[s], bwd_id[s]
+                )
+            return
+
+        eng = lk_pool.get()
+        try:
+            gpu_res = eng.track_bracket(grays_arr, uv_L, uv_R, fb_thresh_px=0.5, margin_px=6.0)
+        finally:
+            lk_pool.put(eng)
+
+        if gpu_res is not None:
+            f_uv_all, f_ok_all, b_uv_all, b_ok_all = gpu_res
+            reseed_fwd_s: Optional[int] = None
+            for s in range(1, gap):
+                ok = f_ok_all[s - 1]
+                n_ok = int(np.sum(ok))
+                if n_ok > 0:
+                    fwd_X[s] = X_L[ok]
+                    fwd_uv[s] = f_uv_all[s - 1][ok].astype(np.float64)
+                    fwd_id[s] = id_L[ok]
+                if gap > 30 and min_inliers <= n_ok < 160:
+                    reseed_fwd_s = s
+                    break
+            if reseed_fwd_s is not None:
+                cur_X = fwd_X[reseed_fwd_s]
+                cur_uv = fwd_uv[reseed_fwd_s]
+                cur_id = fwd_id[reseed_fwd_s]
+                assert cur_X is not None and cur_uv is not None and cur_id is not None
+                prev_pose_fwd: Optional[Tuple[int, np.ndarray, np.ndarray]] = (0, kL["R_w2c"], kL["t_w2c"])
+                cur_X, cur_uv, cur_id, prev_pose_fwd = _maybe_reseed(
+                    grays_arr[reseed_fwd_s], grays_arr[reseed_fwd_s - 1],
+                    cur_X, cur_uv, cur_id, prev_pose_fwd, reseed_fwd_s, reseed_fwd_s - 1, gap,
+                )
+                if len(cur_X) > 0:
+                    fwd_X[reseed_fwd_s], fwd_uv[reseed_fwd_s], fwd_id[reseed_fwd_s] = cur_X, cur_uv, cur_id
+                eng = lk_pool.get()
+                try:
+                    for s in range(reseed_fwd_s + 1, gap):
+                        if len(cur_uv) == 0:
+                            break
+                        nxt_uv, ok = _fast_lk_step(
+                            eng, grays_arr[s - 1], grays_arr[s], cur_uv,
+                            token_a=rL + s - 1, token_b=rL + s,
+                        )
+                        cur_X, cur_uv, cur_id = cur_X[ok], nxt_uv[ok], cur_id[ok]
+                        if len(cur_X) > 0:
+                            fwd_X[s], fwd_uv[s], fwd_id[s] = cur_X, cur_uv, cur_id
+                        cur_X, cur_uv, cur_id, prev_pose_fwd = _maybe_reseed(
+                            grays_arr[s], grays_arr[s - 1],
+                            cur_X, cur_uv, cur_id, prev_pose_fwd, s, s - 1, gap,
+                        )
+                        if len(cur_X) > 0:
+                            fwd_X[s], fwd_uv[s], fwd_id[s] = cur_X, cur_uv, cur_id
+                finally:
+                    lk_pool.put(eng)
+
+            reseed_bwd_s: Optional[int] = None
+            for s in range(gap - 1, 0, -1):
+                ok = b_ok_all[s - 1]
+                n_ok = int(np.sum(ok))
+                if n_ok > 0:
+                    bwd_X[s] = X_R[ok]
+                    bwd_uv[s] = b_uv_all[s - 1][ok].astype(np.float64)
+                    bwd_id[s] = id_R[ok]
+                if gap > 30 and min_inliers <= n_ok < 160:
+                    reseed_bwd_s = s
+                    break
+            if reseed_bwd_s is not None:
+                cur_X = bwd_X[reseed_bwd_s]
+                cur_uv = bwd_uv[reseed_bwd_s]
+                cur_id = bwd_id[reseed_bwd_s]
+                assert cur_X is not None and cur_uv is not None and cur_id is not None
+                prev_pose_bwd: Optional[Tuple[int, np.ndarray, np.ndarray]] = (gap, kR["R_w2c"], kR["t_w2c"])
+                cur_X, cur_uv, cur_id, prev_pose_bwd = _maybe_reseed(
+                    grays_arr[reseed_bwd_s], grays_arr[reseed_bwd_s + 1],
+                    cur_X, cur_uv, cur_id, prev_pose_bwd, reseed_bwd_s, reseed_bwd_s + 1, gap,
+                )
+                if len(cur_X) > 0:
+                    bwd_X[reseed_bwd_s], bwd_uv[reseed_bwd_s], bwd_id[reseed_bwd_s] = cur_X, cur_uv, cur_id
+                eng = lk_pool.get()
+                try:
+                    for s in range(reseed_bwd_s - 1, 0, -1):
+                        if len(cur_uv) == 0:
+                            break
+                        nxt_uv, ok = _fast_lk_step(
+                            eng, grays_arr[s + 1], grays_arr[s], cur_uv,
+                            token_a=rL + s + 1, token_b=rL + s,
+                        )
+                        cur_X, cur_uv, cur_id = cur_X[ok], nxt_uv[ok], cur_id[ok]
+                        if len(cur_X) > 0:
+                            bwd_X[s], bwd_uv[s], bwd_id[s] = cur_X, cur_uv, cur_id
+                        cur_X, cur_uv, cur_id, prev_pose_bwd = _maybe_reseed(
+                            grays_arr[s], grays_arr[s + 1],
+                            cur_X, cur_uv, cur_id, prev_pose_bwd, s, s + 1, gap,
+                        )
+                        if len(cur_X) > 0:
+                            bwd_X[s], bwd_uv[s], bwd_id[s] = cur_X, cur_uv, cur_id
+                finally:
+                    lk_pool.put(eng)
+        else:
+            # Pure OpenCV fallback when neither CUDA nor C++ compiler is available
+            cur_X, cur_uv, cur_id = X_L, uv_L, id_L
+            prev_pose_fwd = (0, kL["R_w2c"], kL["t_w2c"])
+            for s in range(1, gap):
+                if len(cur_uv) == 0:
+                    break
+                nxt_uv, ok = _lk_step_bidirectional(grays_arr[s - 1], grays_arr[s], cur_uv, w, h)
+                cur_X, cur_uv, cur_id = cur_X[ok], nxt_uv[ok], cur_id[ok]
+                if len(cur_X) > 0:
+                    fwd_X[s], fwd_uv[s], fwd_id[s] = cur_X, cur_uv, cur_id
+                cur_X, cur_uv, cur_id, prev_pose_fwd = _maybe_reseed(
+                    grays_arr[s], grays_arr[s - 1],
+                    cur_X, cur_uv, cur_id, prev_pose_fwd, s, s - 1, gap,
+                )
+                if len(cur_X) > 0:
+                    fwd_X[s], fwd_uv[s], fwd_id[s] = cur_X, cur_uv, cur_id
+
+            cur_X, cur_uv, cur_id = X_R, uv_R, id_R
+            prev_pose_bwd = (gap, kR["R_w2c"], kR["t_w2c"])
+            for s in range(gap - 1, 0, -1):
+                if len(cur_uv) == 0:
+                    break
+                nxt_uv, ok = _lk_step_bidirectional(grays_arr[s + 1], grays_arr[s], cur_uv, w, h)
+                cur_X, cur_uv, cur_id = cur_X[ok], nxt_uv[ok], cur_id[ok]
+                if len(cur_X) > 0:
+                    bwd_X[s], bwd_uv[s], bwd_id[s] = cur_X, cur_uv, cur_id
+                cur_X, cur_uv, cur_id, prev_pose_bwd = _maybe_reseed(
+                    grays_arr[s], grays_arr[s + 1],
+                    cur_X, cur_uv, cur_id, prev_pose_bwd, s, s + 1, gap,
+                )
+                if len(cur_X) > 0:
+                    bwd_X[s], bwd_uv[s], bwd_id[s] = cur_X, cur_uv, cur_id
+
+        for s in range(1, gap):
+            _commit_merged_frame(
+                rL + s, fwd_X[s], fwd_uv[s], fwd_id[s], bwd_X[s], bwd_uv[s], bwd_id[s]
+            )
+
+    def _track_bracket_streaming(cap: cv2.VideoCapture, bi: int) -> Optional[np.ndarray]:
+        """Stream long gaps from both ends using cached GPU/C++ LK; skip unreachable interiors."""
+        kL = kfs[bi]
+        kR = kfs[bi + 1]
+        rL, rR = int(kL["row_idx"]), int(kR["row_idx"])
+        fnL, fnR = int(frame_numbers[rL]), int(frame_numbers[rR])
+        gap = rR - rL
+
+        cap.set(cv2.CAP_PROP_POS_FRAMES, fnL)
+        ok_l, bgr_l = cap.read()
+        if not ok_l or bgr_l is None:
+            return None
+        gL = cv2.cvtColor(bgr_l, cv2.COLOR_BGR2GRAY)
+        cap.set(cv2.CAP_PROP_POS_FRAMES, fnR)
+        ok_r, bgr_r = cap.read()
+        if not ok_r or bgr_r is None:
+            return None
+        gR = cv2.cvtColor(bgr_r, cv2.COLOR_BGR2GRAY)
+
+        X_L, uv_L, id_L = _get_kf_anchors(bi, gL, None, None)
+        X_R, uv_R, id_R = _get_kf_anchors(bi + 1, gR, None, None)
+        if bi not in kf_anchors_cache and len(X_L) > 0:
+            kf_anchors_cache[bi] = (X_L, uv_L, id_L)
+        if (bi + 1) not in kf_anchors_cache and len(X_R) > 0:
+            kf_anchors_cache[bi + 1] = (X_R, uv_R, id_R)
+        if gap <= 1:
+            return gR
+
+        fwd_X: list[Optional[np.ndarray]] = [None] * gap
+        fwd_uv: list[Optional[np.ndarray]] = [None] * gap
+        fwd_id: list[Optional[np.ndarray]] = [None] * gap
+        bwd_X: list[Optional[np.ndarray]] = [None] * gap
+        bwd_uv: list[Optional[np.ndarray]] = [None] * gap
+        bwd_id: list[Optional[np.ndarray]] = [None] * gap
+
+        # Forward stream from L in 48-frame chunks (only for extreme gaps > 2000 frames)
+        cap.set(cv2.CAP_PROP_POS_FRAMES, fnL + 1)
+        cur_X, cur_uv, cur_id = X_L, uv_L, id_L
+        g_prev = gL
+        tok_prev = rL
+        prev_pose_fwd: Optional[Tuple[int, np.ndarray, np.ndarray]] = (0, kL["R_w2c"], kL["t_w2c"])
+        consec_fail = 0
+        chunk_sz = 48
+        for s0 in range(1, gap, chunk_sz):
+            if consec_fail >= LONG_GAP_CONSEC_FAIL:
+                break
+            s1 = min(gap - 1, s0 + chunk_sz - 1)
+            n_read = s1 - s0 + 1
+            buf = np.empty((n_read + 1, h, w), dtype=np.uint8)
+            buf[0] = g_prev
+            actual = 0
+            for k_i in range(n_read):
+                ok_f, bgr = cap.read()
+                if not ok_f or bgr is None:
+                    break
+                cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY, dst=buf[k_i + 1])
+                actual += 1
+            if actual == 0:
+                break
+
+            chain_res = None
+            if len(cur_uv) >= 160:
+                eng = lk_pool.get()
+                try:
+                    chain_res = eng.track_chain(buf[: actual + 1], cur_uv, fb_thresh_px=0.5, margin_px=6.0)
+                finally:
+                    lk_pool.put(eng)
+
+            step_from = 0
+            if chain_res is not None:
+                c_uv, c_ok = chain_res
+                for k_i in range(actual):
+                    s = s0 + k_i
+                    ok = c_ok[k_i]
+                    n_ok = int(np.sum(ok))
+                    if n_ok > 0:
+                        fwd_X[s] = cur_X[ok]
+                        fwd_uv[s] = c_uv[k_i][ok].astype(np.float64)
+                        fwd_id[s] = cur_id[ok]
+                        consec_fail = 0
+                    else:
+                        consec_fail += 1
+                    if n_ok < 160 or consec_fail >= LONG_GAP_CONSEC_FAIL:
+                        if n_ok > 0:
+                            cur_X, cur_uv, cur_id = fwd_X[s], fwd_uv[s], fwd_id[s]  # type: ignore[assignment]
+                            cur_X, cur_uv, cur_id, prev_pose_fwd = _maybe_reseed(
+                                buf[k_i + 1], buf[k_i], cur_X, cur_uv, cur_id, prev_pose_fwd, s, s - 1, gap
+                            )
+                            if len(cur_X) > 0:
+                                fwd_X[s], fwd_uv[s], fwd_id[s] = cur_X, cur_uv, cur_id
+                        else:
+                            cur_X = cur_X[:0]
+                            cur_uv = cur_uv[:0]
+                            cur_id = cur_id[:0]
+                        g_prev = buf[k_i + 1]
+                        tok_prev = rL + s
+                        step_from = k_i + 1
+                        break
+                else:
+                    last_s = s0 + actual - 1
+                    cur_X, cur_uv, cur_id = fwd_X[last_s], fwd_uv[last_s], fwd_id[last_s]  # type: ignore[assignment]
+                    g_prev = buf[actual]
+                    tok_prev = rL + last_s
+                    step_from = actual
+
+            for k_i in range(step_from, actual):
+                if consec_fail >= LONG_GAP_CONSEC_FAIL:
+                    break
+                s = s0 + k_i
+                g_cur = buf[k_i + 1]
+                tok_cur = rL + s
+                if len(cur_uv) == 0:
+                    consec_fail += 1
+                    if consec_fail >= LONG_GAP_CONSEC_FAIL:
+                        break
+                    g_prev, tok_prev = g_cur, tok_cur
+                    continue
+                eng = lk_pool.get()
+                try:
+                    nxt_uv, ok = _fast_lk_step(eng, g_prev, g_cur, cur_uv, token_a=tok_prev, token_b=tok_cur)
+                finally:
+                    lk_pool.put(eng)
+                cur_X, cur_uv, cur_id = cur_X[ok], nxt_uv[ok], cur_id[ok]
+                if len(cur_X) > 0:
+                    fwd_X[s], fwd_uv[s], fwd_id[s] = cur_X, cur_uv, cur_id
+                cur_X, cur_uv, cur_id, prev_pose_fwd = _maybe_reseed(
+                    g_cur, g_prev, cur_X, cur_uv, cur_id, prev_pose_fwd, s, s - 1, gap
+                )
+                if len(cur_X) > 0:
+                    fwd_X[s], fwd_uv[s], fwd_id[s] = cur_X, cur_uv, cur_id
+                    consec_fail = 0
+                else:
+                    consec_fail += 1
+                    if consec_fail >= LONG_GAP_CONSEC_FAIL:
+                        break
+                g_prev, tok_prev = g_cur, tok_cur
+
+        # Backward stream from R in reverse-decoded 48-frame chunks
+        cur_X, cur_uv, cur_id = X_R, uv_R, id_R
+        g_prev = gR
+        tok_prev = rR
+        prev_pose_bwd: Optional[Tuple[int, np.ndarray, np.ndarray]] = (gap, kR["R_w2c"], kR["t_w2c"])
+        consec_fail = 0
+        for c0 in range(1, gap, chunk_sz):
+            if consec_fail >= LONG_GAP_CONSEC_FAIL:
+                break
+            c1 = min(gap - 1, c0 + chunk_sz - 1)
+            s_lo = gap - c1
+            fn_start = fnL + s_lo
+            n_read = c1 - c0 + 1
+            cap.set(cv2.CAP_PROP_POS_FRAMES, fn_start)
+            buf = np.empty((n_read + 1, h, w), dtype=np.uint8)
+            buf[0] = g_prev
+            ok_chunk = True
+            for k_i in range(n_read):
+                ok_f, bgr = cap.read()
+                if not ok_f or bgr is None:
+                    ok_chunk = False
+                    break
+                cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY, dst=buf[n_read - k_i])
+            if not ok_chunk:
+                break
+
+            s_seq = list(range(gap - c0, gap - c1 - 1, -1))
+            chain_res = None
+            if len(cur_uv) >= 160:
+                eng = lk_pool.get()
+                try:
+                    chain_res = eng.track_chain(buf, cur_uv, fb_thresh_px=0.5, margin_px=6.0)
+                finally:
+                    lk_pool.put(eng)
+
+            step_from = 0
+            if chain_res is not None:
+                c_uv, c_ok = chain_res
+                for k_i, s in enumerate(s_seq):
+                    ok = c_ok[k_i]
+                    n_ok = int(np.sum(ok))
+                    if n_ok > 0:
+                        bwd_X[s] = cur_X[ok]
+                        bwd_uv[s] = c_uv[k_i][ok].astype(np.float64)
+                        bwd_id[s] = cur_id[ok]
+                        consec_fail = 0
+                    else:
+                        consec_fail += 1
+                    if n_ok < 160 or consec_fail >= LONG_GAP_CONSEC_FAIL:
+                        if n_ok > 0:
+                            cur_X, cur_uv, cur_id = bwd_X[s], bwd_uv[s], bwd_id[s]  # type: ignore[assignment]
+                            cur_X, cur_uv, cur_id, prev_pose_bwd = _maybe_reseed(
+                                buf[k_i + 1], buf[k_i], cur_X, cur_uv, cur_id, prev_pose_bwd, s, s + 1, gap
+                            )
+                            if len(cur_X) > 0:
+                                bwd_X[s], bwd_uv[s], bwd_id[s] = cur_X, cur_uv, cur_id
+                        else:
+                            cur_X = cur_X[:0]
+                            cur_uv = cur_uv[:0]
+                            cur_id = cur_id[:0]
+                        g_prev = buf[k_i + 1]
+                        tok_prev = rL + s
+                        step_from = k_i + 1
+                        break
+                else:
+                    last_s = s_seq[-1]
+                    cur_X, cur_uv, cur_id = bwd_X[last_s], bwd_uv[last_s], bwd_id[last_s]  # type: ignore[assignment]
+                    g_prev = buf[n_read]
+                    tok_prev = rL + last_s
+                    step_from = n_read
+
+            for k_i in range(step_from, n_read):
+                if consec_fail >= LONG_GAP_CONSEC_FAIL:
+                    break
+                s = s_seq[k_i]
+                g_cur = buf[k_i + 1]
+                tok_cur = rL + s
+                if len(cur_uv) == 0:
+                    consec_fail += 1
+                    if consec_fail >= LONG_GAP_CONSEC_FAIL:
+                        break
+                    g_prev, tok_prev = g_cur, tok_cur
+                    continue
+                eng = lk_pool.get()
+                try:
+                    nxt_uv, ok = _fast_lk_step(eng, g_prev, g_cur, cur_uv, token_a=tok_prev, token_b=tok_cur)
+                finally:
+                    lk_pool.put(eng)
+                cur_X, cur_uv, cur_id = cur_X[ok], nxt_uv[ok], cur_id[ok]
+                if len(cur_X) > 0:
+                    bwd_X[s], bwd_uv[s], bwd_id[s] = cur_X, cur_uv, cur_id
+                cur_X, cur_uv, cur_id, prev_pose_bwd = _maybe_reseed(
+                    g_cur, g_prev, cur_X, cur_uv, cur_id, prev_pose_bwd, s, s + 1, gap
+                )
+                if len(cur_X) > 0:
+                    bwd_X[s], bwd_uv[s], bwd_id[s] = cur_X, cur_uv, cur_id
+                    consec_fail = 0
+                else:
+                    consec_fail += 1
+                    if consec_fail >= LONG_GAP_CONSEC_FAIL:
+                        break
+                g_prev, tok_prev = g_cur, tok_cur
+            if consec_fail >= LONG_GAP_CONSEC_FAIL:
+                break
+
+        for s in range(1, gap):
+            _commit_merged_frame(
+                rL + s, fwd_X[s], fwd_uv[s], fwd_id[s], bwd_X[s], bwd_uv[s], bwd_id[s]
+            )
+        return gR
 
     def _track_chunk(bracket_range: Tuple[int, int]) -> None:
         b_start, b_end = bracket_range
@@ -1217,13 +2054,14 @@ def refine_flight_gt_csv(
             cap.set(cv2.CAP_PROP_POS_FRAMES, first_fn)
             cur_fn = first_fn
 
-            def _read_next_gray() -> Optional[np.ndarray]:
+            def _read_into(dst: np.ndarray) -> bool:
                 nonlocal cur_fn
                 ok, bgr = cap.read()
                 if not ok or bgr is None:
-                    return None
+                    return False
                 cur_fn += 1
-                return cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+                cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY, dst=dst)
+                return True
 
             prev_kf_gray: Optional[np.ndarray] = None
             for bi in range(b_start, b_end):
@@ -1233,350 +2071,470 @@ def refine_flight_gt_csv(
                 fnL, fnR = int(frame_numbers[rL]), int(frame_numbers[rR])
                 gap = rR - rL
 
-                # Seek only if non-contiguous with previous frame
+                if gap > LONG_GAP_STREAM_THRESH:
+                    _track_bracket_streaming(cap, bi)
+                    # Streaming seeks backwards inside the bracket; force a clean seek on next bracket.
+                    prev_kf_gray = None
+                    cur_fn = -1
+                    continue
+
+                # Short/medium gaps: sequential decode directly into contiguous (gap+1, h, w) uint8 buffer
+                grays_arr = np.empty((gap + 1, h, w), dtype=np.uint8)
                 if prev_kf_gray is not None and cur_fn == fnL + 1:
-                    grays = [prev_kf_gray]
+                    grays_arr[0] = prev_kf_gray
                 else:
                     if cur_fn != fnL:
                         cap.set(cv2.CAP_PROP_POS_FRAMES, fnL)
                         cur_fn = fnL
-                    g0 = _read_next_gray()
-                    if g0 is None:
+                    if not _read_into(grays_arr[0]):
                         break
-                    grays = [g0]
 
-                for _ in range(gap):
-                    g = _read_next_gray()
-                    if g is None:
+                ok_all = True
+                for fi in range(1, gap + 1):
+                    if not _read_into(grays_arr[fi]):
+                        ok_all = False
                         break
-                    grays.append(g)
-                if len(grays) < gap + 1:
+                if not ok_all:
                     prev_kf_gray = None
                     continue
-                prev_kf_gray = grays[-1]
-
-                # Anchors on kL (verify against kR if reasonable overlap, else adjacent frame)
-                verify_R = gap <= 45
-                X_L, uv_L, id_L = _get_kf_anchors(
-                    bi, grays[0], grays[-1] if verify_R else None, (bi + 1) if verify_R else None
-                )
-                X_R, uv_R, id_R = _get_kf_anchors(
-                    bi + 1, grays[-1], grays[0] if verify_R else None, bi if verify_R else None
-                )
-                if bi not in kf_anchors_cache and len(X_L) > 0:
-                    kf_anchors_cache[bi] = (X_L, uv_L, id_L)
-                if (bi + 1) not in kf_anchors_cache and len(X_R) > 0:
-                    kf_anchors_cache[bi + 1] = (X_R, uv_R, id_R)
-
-                if gap <= 1:
-                    continue
-
-                # Forward LK pass: 0 -> 1 -> ... -> gap-1 (with dynamic re-seeding on long gaps)
-                fwd_X: list[Optional[np.ndarray]] = [None] * gap
-                fwd_uv: list[Optional[np.ndarray]] = [None] * gap
-                fwd_id: list[Optional[np.ndarray]] = [None] * gap
-                cur_X, cur_uv, cur_id = X_L, uv_L, id_L
-                prev_pose_fwd: Optional[Tuple[np.ndarray, np.ndarray]] = (kL["R_w2c"], kL["t_w2c"])
-
-                for s in range(1, gap):
-                    if len(cur_uv) == 0:
-                        break
-                    nxt_uv, ok = _lk_step_bidirectional(grays[s - 1], grays[s], cur_uv, w, h)
-                    cur_X, cur_uv, cur_id = cur_X[ok], nxt_uv[ok], cur_id[ok]
-                    if len(cur_X) > 0:
-                        fwd_X[s] = cur_X
-                        fwd_uv[s] = cur_uv
-                        fwd_id[s] = cur_id
-                    # Dynamic 3D-map re-seeding during long gaps when alive tracks thin out
-                    if gap > 30 and len(cur_X) < 160 and len(cur_X) >= min_inliers:
-                        pnp = _pnp_ransac_pose(cur_X, cur_uv, K_cv, dist_cv, reproj_thresh_px=2.5)
-                        if pnp is not None and int(np.sum(pnp[2])) >= min_inliers:
-                            R_s, t_s, _ = pnp
-                            R_prev, t_prev = prev_pose_fwd if prev_pose_fwd is not None else (None, None)
-                            nX, nuv, nid = extract_verified_anchors_for_pose(
-                                grays[s], R_s, t_s, spatial_index, cam,
-                                gray_nbr=grays[s - 1] if R_prev is not None else None,
-                                R_nbr=R_prev, t_nbr=t_prev,
-                            )
-                            if len(nX) >= 80:
-                                cur_X, cur_uv, cur_id = nX, nuv, nid
-                                fwd_X[s], fwd_uv[s], fwd_id[s] = cur_X, cur_uv, cur_id
-                            prev_pose_fwd = (R_s, t_s)
-
-                # Backward LK pass: gap -> gap-1 -> ... -> 1
-                bwd_X: list[Optional[np.ndarray]] = [None] * gap
-                bwd_uv: list[Optional[np.ndarray]] = [None] * gap
-                bwd_id: list[Optional[np.ndarray]] = [None] * gap
-                cur_X, cur_uv, cur_id = X_R, uv_R, id_R
-                prev_pose_bwd: Optional[Tuple[np.ndarray, np.ndarray]] = (kR["R_w2c"], kR["t_w2c"])
-
-                for s in range(gap - 1, 0, -1):
-                    if len(cur_uv) == 0:
-                        break
-                    nxt_uv, ok = _lk_step_bidirectional(grays[s + 1], grays[s], cur_uv, w, h)
-                    cur_X, cur_uv, cur_id = cur_X[ok], nxt_uv[ok], cur_id[ok]
-                    if len(cur_X) > 0:
-                        bwd_X[s] = cur_X
-                        bwd_uv[s] = cur_uv
-                        bwd_id[s] = cur_id
-                    if gap > 30 and len(cur_X) < 160 and len(cur_X) >= min_inliers:
-                        pnp = _pnp_ransac_pose(cur_X, cur_uv, K_cv, dist_cv, reproj_thresh_px=2.5)
-                        if pnp is not None and int(np.sum(pnp[2])) >= min_inliers:
-                            R_s, t_s, _ = pnp
-                            R_prev, t_prev = prev_pose_bwd if prev_pose_bwd is not None else (None, None)
-                            nX, nuv, nid = extract_verified_anchors_for_pose(
-                                grays[s], R_s, t_s, spatial_index, cam,
-                                gray_nbr=grays[s + 1] if R_prev is not None else None,
-                                R_nbr=R_prev, t_nbr=t_prev,
-                            )
-                            if len(nX) >= 80:
-                                cur_X, cur_uv, cur_id = nX, nuv, nid
-                                bwd_X[s], bwd_uv[s], bwd_id[s] = cur_X, cur_uv, cur_id
-                            prev_pose_bwd = (R_s, t_s)
-
-                # Merge forward & backward correspondences + PnP-RANSAC on every intermediate frame
-                for s in range(1, gap):
-                    f_row = rL + s
-                    Xm, uvm = _merge_fwd_bwd_correspondences(
-                        fwd_X[s], fwd_uv[s], fwd_id[s], bwd_X[s], bwd_uv[s], bwd_id[s]
-                    )
-                    if len(Xm) >= min_lk_corr:
-                        pnp = _pnp_ransac_pose(Xm, uvm, K_cv, dist_cv, reproj_thresh_px=2.5)
-                        if pnp is not None and int(np.sum(pnp[2])) >= min_inliers:
-                            R0, t0, inl = pnp
-                            cand_X[f_row] = Xm[inl]
-                            cand_uv[f_row] = uvm[inl]
-                            cand_init_R[f_row] = R0
-                            cand_init_t[f_row] = t0
-                            cand_source[f_row] = "visual_lk_ba"
+                prev_kf_gray = grays_arr[gap].copy()
+                _track_bracket_buffered(bi, grays_arr)
         finally:
             cap.release()
 
-    # Balance chunks by total frames across workers (handles variable gap sizes evenly)
-    bracket_weights = [kfs[i + 1]["row_idx"] - kfs[i]["row_idx"] for i in range(n_brackets)]
-    total_w = max(1, sum(bracket_weights))
-    target_per_worker = max(1, total_w / n_workers)
-    chunks: list[Tuple[int, int]] = []
-    cur_start = 0
-    acc_w = 0
-    for bi, bw in enumerate(bracket_weights):
-        acc_w += bw
-        if acc_w >= target_per_worker and len(chunks) < n_workers - 1:
-            chunks.append((cur_start, bi + 1))
-            cur_start = bi + 1
-            acc_w = 0
-    if cur_start < n_brackets:
-        chunks.append((cur_start, n_brackets))
-
-    prev_cv_thr = cv2.getNumThreads()
-    cv2.setNumThreads(0)
     try:
-        with ThreadPoolExecutor(max_workers=len(chunks)) as ex:
-            list(ex.map(_track_chunk, chunks))
-    finally:
-        cv2.setNumThreads(prev_cv_thr)
-    timings["lk_tracking_pnp_s"] = round(time.perf_counter() - t_stage, 3)
-    logger.info(
-        "Bracket LK+PnP finished in %.2fs (%d intermediate frames locked)",
-        timings["lk_tracking_pnp_s"], len(cand_source),
-    )
+        # LPT-ordered balanced chunks: isolate long-gap brackets (> 150 frames) into their
+        # own chunks and dispatch heaviest chunks first so no tail worker stalls the pool.
+        bracket_weights = [kfs[i + 1]["row_idx"] - kfs[i]["row_idx"] for i in range(n_brackets)]
+        total_w = max(1, sum(bracket_weights))
+        n_target_chunks = min(n_brackets, max(n_workers, 12))
+        target_per_chunk = max(1.0, total_w / float(n_target_chunks))
+        chunks: list[Tuple[int, int]] = []
+        cur_start = 0
+        acc_w = 0
+        for bi, bw in enumerate(bracket_weights):
+            if bw > 150:
+                if cur_start < bi:
+                    chunks.append((cur_start, bi))
+                chunks.append((bi, bi + 1))
+                cur_start = bi + 1
+                acc_w = 0
+                continue
+            acc_w += bw
+            if acc_w >= target_per_chunk:
+                chunks.append((cur_start, bi + 1))
+                cur_start = bi + 1
+                acc_w = 0
+        if cur_start < n_brackets:
+            chunks.append((cur_start, n_brackets))
+        # Sort heaviest chunks first (LPT scheduling) so long gaps start at t=0
+        chunks.sort(key=lambda ab: sum(bracket_weights[ab[0]:ab[1]]), reverse=True)
 
-    # 5. Outward LK extension before k_first and after k_last (stops quickly when leaving map)
-    t_stage = time.perf_counter()
-
-    def _extend_outward(kf_idx: int, direction: int, max_frames: int = 300) -> None:
-        k0 = kfs[kf_idx]
-        r0 = int(k0["row_idx"])
-        g_prev = _decode_single_gray(vid_path, int(frame_numbers[r0]))
-        if g_prev is None:
-            return
-        anc = kf_anchors_cache.get(kf_idx)
-        if anc is None:
-            anc = _get_kf_anchors(kf_idx, g_prev, None, None)
-        cur_X, cur_uv, cur_id = anc
-        if len(cur_X) < min_inliers:
-            return
-        R_prev, t_prev = k0["R_w2c"], k0["t_w2c"]
-        consec_fail = 0
-
-        cap = cv2.VideoCapture(str(vid_path))
-        if not cap.isOpened():
-            return
+        prev_cv_thr = cv2.getNumThreads()
+        cv2.setNumThreads(1)
         try:
-            # Read in sequential chunks (avoids slow per-frame H.264 backward seeks)
-            chunk_sz = 60
-            for c0 in range(1, max_frames + 1, chunk_sz):
-                c1 = min(max_frames, c0 + chunk_sz - 1)
-                step_rows = [r0 + direction * s for s in range(c0, c1 + 1)]
-                step_rows = [r for r in step_rows if 0 <= r < N and r not in kf_row_set]
-                if not step_rows:
-                    break
-                if direction == 1:
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, int(frame_numbers[step_rows[0]]))
-                    chunk_grays = []
-                    for _ in step_rows:
-                        ok_r, bgr = cap.read()
-                        if not ok_r or bgr is None:
-                            break
-                        chunk_grays.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY))
-                else:
-                    # Decode [step_rows[-1] .. step_rows[0]] sequentially forward, then reverse
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, int(frame_numbers[step_rows[-1]]))
-                    fwd_grays = []
-                    for _ in range(len(step_rows)):
-                        ok_r, bgr = cap.read()
-                        if not ok_r or bgr is None:
-                            break
-                        fwd_grays.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY))
-                    chunk_grays = list(reversed(fwd_grays))
-
-                stopped = False
-                for f_row, g_cur in zip(step_rows, chunk_grays):
-                    nxt_uv, ok = _lk_step_bidirectional(g_prev, g_cur, cur_uv, w, h)
-                    cur_X, cur_uv, cur_id = cur_X[ok], nxt_uv[ok], cur_id[ok]
-
-                    locked_this = False
-                    if len(cur_X) >= min_lk_corr:
-                        pnp = _pnp_ransac_pose(cur_X, cur_uv, K_cv, dist_cv, reproj_thresh_px=2.5)
-                        if pnp is not None and int(np.sum(pnp[2])) >= min_inliers:
-                            R_s, t_s, inl = pnp
-                            C_s = -(R_s.T @ t_s)
-                            if float(np.linalg.norm(C_s - (gt_pos_local[f_row] + med_gt_offset))) < 25.0:
-                                cand_X[f_row] = cur_X[inl]
-                                cand_uv[f_row] = cur_uv[inl]
-                                cand_init_R[f_row] = R_s
-                                cand_init_t[f_row] = t_s
-                                cand_source[f_row] = "visual_lk_ba"
-                                locked_this = True
-                                consec_fail = 0
-                                if len(cur_X) < 120:
-                                    nX, nuv, nid = extract_verified_anchors_for_pose(
-                                        g_cur, R_s, t_s, spatial_index, cam,
-                                        gray_nbr=g_prev, R_nbr=R_prev, t_nbr=t_prev,
-                                    )
-                                    if len(nX) >= 60:
-                                        cur_X, cur_uv, cur_id = nX, nuv, nid
-                                R_prev, t_prev = R_s, t_s
-                    if not locked_this:
-                        consec_fail += 1
-                        if consec_fail >= 5 or len(cur_X) < min_inliers:
-                            stopped = True
-                            break
-                    g_prev = g_cur
-                if stopped:
-                    break
+            with ThreadPoolExecutor(max_workers=min(n_workers, max(1, len(chunks)))) as ex:
+                list(ex.map(_track_chunk, chunks))
         finally:
-            cap.release()
+            cv2.setNumThreads(prev_cv_thr)
+        timings["lk_tracking_pnp_s"] = round(time.perf_counter() - t_stage, 3)
+        logger.info(
+            "Bracket LK+PnP finished in %.2fs (%d intermediate frames locked, backend=%s)",
+            timings["lk_tracking_pnp_s"], len(cand_source), lk_backend_name,
+        )
 
-    _extend_outward(0, -1, max_frames=240)
-    _extend_outward(len(kfs) - 1, +1, max_frames=240)
-    timings["outward_extension_s"] = round(time.perf_counter() - t_stage, 3)
+        # 5. Outward LK extension before k_first and after k_last (parallelized across both tails)
+        t_stage = time.perf_counter()
 
-    # 6. Automatic RootSIFT + exact GPU L2 fallback (`GpuL2Matcher`) for unlocalized bracket frames
-    t_stage = time.perf_counter()
-    first_kf_row, last_kf_row = kf_rows[0], kf_rows[-1]
-    missing_airborne = [
-        f for f in range(first_kf_row, last_kf_row + 1)
-        if (f not in kf_row_set) and (f not in cand_source)
-    ]
-    logger.info("Outward extension done in %.2fs; %d airborne frames need RootSIFT fallback", timings["outward_extension_s"], len(missing_airborne))
+        def _extend_outward(kf_idx: int, direction: int, max_frames: int = 300) -> None:
+            k0 = kfs[kf_idx]
+            r0 = int(k0["row_idx"])
+            g_prev = _decode_single_gray(vid_path, int(frame_numbers[r0]))
+            if g_prev is None:
+                return
+            anc = kf_anchors_cache.get(kf_idx)
+            if anc is None:
+                anc = _get_kf_anchors(kf_idx, g_prev, None, None)
+            cur_X, cur_uv, cur_id = anc
+            if len(cur_X) < min_inliers:
+                return
+            R_prev, t_prev = k0["R_w2c"], k0["t_w2c"]
+            tok_prev = r0
+            consec_fail = 0
 
-    if missing_airborne:
-        gpu_matcher = None
-        if use_gpu:
-            try:
-                from scene_recon.region.odm_v2.fast_match_features import (
-                    GpuL2Matcher,
-                    cuda_gpu_available,
-                )
-                if cuda_gpu_available():
-                    gpu_matcher = GpuL2Matcher(device=0)
-            except Exception as exc:
-                logger.warning("GpuL2Matcher unavailable, using CPU L2 fallback: %s", exc)
-                gpu_matcher = None
-
-        kf_sift_cache: dict[int, Tuple[np.ndarray, np.ndarray]] = {}
-        kf_rows_arr = np.asarray(kf_rows, dtype=np.int64)
-
-        def _get_kf_sift_3d(ki: int) -> Tuple[np.ndarray, np.ndarray]:
-            if ki in kf_sift_cache:
-                return kf_sift_cache[ki]
-            k = kfs[ki]
-            g = _decode_single_gray(vid_path, int(frame_numbers[k["row_idx"]]))
-            if g is None:
-                kf_sift_cache[ki] = (np.empty((0, 128), np.float32), np.empty((0, 3), np.float64))
-                return kf_sift_cache[ki]
-            xy, desc = _extract_rootsift(g, nfeatures=4000)
-            if len(xy) < 10:
-                kf_sift_cache[ki] = (np.empty((0, 128), np.float32), np.empty((0, 3), np.float64))
-                return kf_sift_cache[ki]
-            cand_xyz, _ = spatial_index.query_camera_frustum_candidates(k["R_w2c"], k["t_w2c"])
-            uv_p, d_p = project_brown_points(cand_xyz, k["R_w2c"], k["t_w2c"], cam, num_threads=4)
-            inb = (d_p > 2.0) & (uv_p[:, 0] >= 8) & (uv_p[:, 0] < w - 8) & (uv_p[:, 1] >= 8) & (uv_p[:, 1] < h - 8)
-            cand_xyz, uv_p = cand_xyz[inb], uv_p[inb]
-            if len(uv_p) < 10:
-                kf_sift_cache[ki] = (np.empty((0, 128), np.float32), np.empty((0, 3), np.float64))
-                return kf_sift_cache[ki]
-            tree_2d = cKDTree(uv_p)
-            dists, idxs = tree_2d.query(xy, distance_upper_bound=2.5)
-            ok = np.isfinite(dists) & (idxs < len(cand_xyz))
-            res = (
-                np.ascontiguousarray(desc[ok], dtype=np.float32),
-                np.ascontiguousarray(cand_xyz[idxs[ok]], dtype=np.float64),
-            )
-            kf_sift_cache[ki] = res
-            return res
-
-        try:
             cap = cv2.VideoCapture(str(vid_path))
-            for f_row in missing_airborne:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, int(frame_numbers[f_row]))
-                ok_r, bgr = cap.read()
-                if not ok_r or bgr is None:
-                    continue
-                g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-                xy_f, desc_f = _extract_rootsift(g, nfeatures=4000)
-                if len(xy_f) < min_inliers:
-                    continue
+            if not cap.isOpened():
+                return
+            try:
+                chunk_sz = 60
+                for c0 in range(1, max_frames + 1, chunk_sz):
+                    c1 = min(max_frames, c0 + chunk_sz - 1)
+                    step_rows = [r0 + direction * s for s in range(c0, c1 + 1)]
+                    step_rows = [r for r in step_rows if 0 <= r < N and r not in kf_row_set]
+                    if not step_rows:
+                        break
+                    if direction == 1:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, int(frame_numbers[step_rows[0]]))
+                        chunk_grays = []
+                        for _ in step_rows:
+                            ok_r, bgr = cap.read()
+                            if not ok_r or bgr is None:
+                                break
+                            chunk_grays.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY))
+                    else:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, int(frame_numbers[step_rows[-1]]))
+                        fwd_grays = []
+                        for _ in range(len(step_rows)):
+                            ok_r, bgr = cap.read()
+                            if not ok_r or bgr is None:
+                                break
+                            fwd_grays.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY))
+                        chunk_grays = list(reversed(fwd_grays))
 
+                    stopped = False
+                    for f_row, g_cur in zip(step_rows, chunk_grays):
+                        eng = lk_pool.get()
+                        try:
+                            nxt_uv, ok = _fast_lk_step(
+                                eng, g_prev, g_cur, cur_uv, token_a=tok_prev, token_b=f_row
+                            )
+                        finally:
+                            lk_pool.put(eng)
+                        cur_X, cur_uv, cur_id = cur_X[ok], nxt_uv[ok], cur_id[ok]
+
+                        locked_this = False
+                        if len(cur_X) >= min_lk_corr:
+                            pnp = _pnp_ransac_pose(cur_X, cur_uv, K_cv, dist_cv, reproj_thresh_px=2.5)
+                            if pnp is not None and int(np.sum(pnp[2])) >= min_inliers:
+                                R_s, t_s, inl = pnp
+                                C_s = -(R_s.T @ t_s)
+                                if float(np.linalg.norm(C_s - (gt_pos_local[f_row] + med_gt_offset))) < 25.0:
+                                    cand_X[f_row] = cur_X[inl]
+                                    cand_uv[f_row] = cur_uv[inl]
+                                    cand_init_R[f_row] = R_s
+                                    cand_init_t[f_row] = t_s
+                                    cand_source[f_row] = "visual_lk_ba"
+                                    locked_this = True
+                                    consec_fail = 0
+                                    if len(cur_X) < 120:
+                                        nX, nuv, nid = extract_verified_anchors_for_pose(
+                                            g_cur, R_s, t_s, spatial_index, cam,
+                                            gray_nbr=g_prev, R_nbr=R_prev, t_nbr=t_prev,
+                                        )
+                                        if len(nX) >= 60:
+                                            cur_X, cur_uv, cur_id = nX, nuv, nid
+                                    R_prev, t_prev = R_s, t_s
+                        if not locked_this:
+                            consec_fail += 1
+                            if consec_fail >= 5 or len(cur_X) < min_inliers:
+                                stopped = True
+                                break
+                        g_prev, tok_prev = g_cur, f_row
+                    if stopped:
+                        break
+            finally:
+                cap.release()
+
+        with ThreadPoolExecutor(max_workers=2) as ex_tail:
+            f_l = ex_tail.submit(_extend_outward, 0, -1, 240)
+            f_r = ex_tail.submit(_extend_outward, len(kfs) - 1, +1, 240)
+            f_l.result()
+            f_r.result()
+        timings["outward_extension_s"] = round(time.perf_counter() - t_stage, 3)
+
+        # 6. Automatic RootSIFT + exact GPU L2 fallback (`GpuL2Matcher`) for unlocalized bracket frames.
+        # On large missing sets (> 96 frames): parallel chunked sequential decode + strided SIFT
+        # probing (stride=6) + bidirectional GPU/C++ LK propagation from SIFT seeds + boundary SIFT.
+        t_stage = time.perf_counter()
+        first_kf_row, last_kf_row = kf_rows[0], kf_rows[-1]
+        missing_airborne = [
+            f for f in range(first_kf_row, last_kf_row + 1)
+            if (f not in kf_row_set) and (f not in cand_source)
+        ]
+        logger.info(
+            "Outward extension done in %.2fs; %d airborne frames need RootSIFT fallback",
+            timings["outward_extension_s"], len(missing_airborne),
+        )
+
+        if missing_airborne:
+            gpu_matcher = None
+            if use_gpu:
+                try:
+                    from scene_recon.region.odm_v2.fast_match_features import (
+                        GpuL2Matcher,
+                        cuda_gpu_available,
+                    )
+                    if cuda_gpu_available():
+                        gpu_matcher = GpuL2Matcher(device=0)
+                except Exception as exc:
+                    logger.warning("GpuL2Matcher unavailable, using CPU L2 fallback: %s", exc)
+                    gpu_matcher = None
+
+            kf_sift_cache: dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+            kf_rows_arr = np.asarray(kf_rows, dtype=np.int64)
+            sift_workers = min(16, max(n_workers, os.cpu_count() or 8))
+
+            def _build_kf_sift_3d(ki: int, gray: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+                k = kfs[ki]
+                xy, desc = _extract_rootsift(gray, nfeatures=4000)
+                if len(xy) < 10:
+                    return np.empty((0, 128), np.float32), np.empty((0, 3), np.float64)
+                cand_xyz, _ = spatial_index.query_camera_frustum_candidates(k["R_w2c"], k["t_w2c"])
+                uv_p, d_p = project_brown_points(cand_xyz, k["R_w2c"], k["t_w2c"], cam, num_threads=1)
+                inb = (d_p > 2.0) & (uv_p[:, 0] >= 8) & (uv_p[:, 0] < w - 8) & (uv_p[:, 1] >= 8) & (uv_p[:, 1] < h - 8)
+                cand_xyz, uv_p = cand_xyz[inb], uv_p[inb]
+                if len(uv_p) < 10:
+                    return np.empty((0, 128), np.float32), np.empty((0, 3), np.float64)
+                tree_2d = cKDTree(uv_p)
+                dists, idxs = tree_2d.query(xy, distance_upper_bound=2.5)
+                ok = np.isfinite(dists) & (idxs < len(cand_xyz))
+                return (
+                    np.ascontiguousarray(desc[ok], dtype=np.float32),
+                    np.ascontiguousarray(cand_xyz[idxs[ok]], dtype=np.float64),
+                )
+
+            needed_kis: set[int] = set()
+            for f_row in missing_airborne:
                 pos_k = int(np.searchsorted(kf_rows_arr, f_row))
-                nbr_kis = []
                 for dk in (-1, 0, -2, 1):
                     ki = pos_k + dk
-                    if 0 <= ki < len(kfs) and ki not in nbr_kis:
-                        nbr_kis.append(ki)
-                X_all: list[np.ndarray] = []
-                uv_all: list[np.ndarray] = []
-                for ki in nbr_kis[:3]:
-                    desc_k, X_k = _get_kf_sift_3d(ki)
-                    if len(desc_k) < 10:
-                        continue
-                    if gpu_matcher is not None:
-                        m = gpu_matcher.match_descriptors(
-                            desc_f, desc_k, lowes_ratio=0.8, symmetric=True, key2=f"kf_{ki}"
-                        )
-                    else:
-                        m = _match_descriptors_cpu(desc_f, desc_k, lowes_ratio=0.8)
-                    if len(m) > 0:
-                        X_all.append(X_k[m[:, 1]])
-                        uv_all.append(xy_f[m[:, 0]])
-                if not X_all:
-                    continue
-                Xm = np.vstack(X_all)
-                uvm = np.vstack(uv_all)
-                pnp = _pnp_ransac_pose(Xm, uvm, K_cv, dist_cv, reproj_thresh_px=2.5)
-                if pnp is not None and int(np.sum(pnp[2])) >= min_inliers:
-                    R_pnp, t_pnp, inl = pnp
-                    cand_X[f_row] = Xm[inl]
-                    cand_uv[f_row] = uvm[inl]
-                    cand_init_R[f_row] = R_pnp
-                    cand_init_t[f_row] = t_pnp
-                    cand_source[f_row] = "visual_sift_ba"
-            cap.release()
-        finally:
-            if gpu_matcher is not None:
-                gpu_matcher.close()
-    timings["sift_fallback_s"] = round(time.perf_counter() - t_stage, 3)
+                    if 0 <= ki < len(kfs):
+                        needed_kis.add(ki)
+
+            try:
+                # 6a. Decode + RootSIFT neighbor keyframes in parallel
+                def _prep_one_kf(ki: int) -> Tuple[int, Tuple[np.ndarray, np.ndarray]]:
+                    g = _decode_single_gray(vid_path, int(frame_numbers[kfs[ki]["row_idx"]]))
+                    if g is None:
+                        empty = (np.empty((0, 128), np.float32), np.empty((0, 3), np.float64))
+                        return ki, empty
+                    return ki, _build_kf_sift_3d(ki, g)
+
+                prev_cv_thr = cv2.getNumThreads()
+                cv2.setNumThreads(1)
+                try:
+                    with ThreadPoolExecutor(max_workers=min(sift_workers, max(1, len(needed_kis)))) as ex:
+                        for ki, res in ex.map(_prep_one_kf, sorted(needed_kis)):
+                            kf_sift_cache[ki] = res
+                finally:
+                    cv2.setNumThreads(prev_cv_thr)
+
+                # 6b. Parallel chunked sequential decode of missing ranges
+                ranges = contiguous_index_ranges(missing_airborne)
+                decode_chunks: list[Tuple[int, int]] = []
+                for a, b in ranges:
+                    step_c = 250
+                    for c0 in range(a, b + 1, step_c):
+                        decode_chunks.append((c0, min(b, c0 + step_c - 1)))
+
+                frame_gray: dict[int, np.ndarray] = {}
+
+                def _decode_chunk(ab: Tuple[int, int]) -> dict[int, np.ndarray]:
+                    a0, b0 = ab
+                    local_map: dict[int, np.ndarray] = {}
+                    cap_c = cv2.VideoCapture(str(vid_path))
+                    if not cap_c.isOpened():
+                        return local_map
+                    try:
+                        cap_c.set(cv2.CAP_PROP_POS_FRAMES, int(frame_numbers[a0]))
+                        for f_r in range(a0, b0 + 1):
+                            ok_r, bgr = cap_c.read()
+                            if not ok_r or bgr is None:
+                                break
+                            local_map[f_r] = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+                    finally:
+                        cap_c.release()
+                    return local_map
+
+                with ThreadPoolExecutor(max_workers=min(8, max(1, len(decode_chunks)))) as ex:
+                    for part in ex.map(_decode_chunk, decode_chunks):
+                        frame_gray.update(part)
+
+                def _run_sift_on_subset(target_rows: list[int]) -> list[int]:
+                    """Run parallel RootSIFT + GPU L2 match + PnP on `target_rows`; return localized rows."""
+                    valid_rows = [f for f in target_rows if f in frame_gray and f not in cand_source]
+                    if not valid_rows:
+                        return []
+
+                    def _sift_one(f_row: int) -> Tuple[int, np.ndarray, np.ndarray]:
+                        xy, desc = _extract_rootsift(frame_gray[f_row], nfeatures=4000)
+                        return f_row, xy, desc
+
+                    sift_feats: dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+                    cv2.setNumThreads(1)
+                    try:
+                        with ThreadPoolExecutor(max_workers=sift_workers) as ex:
+                            for f_row, xy, desc in ex.map(_sift_one, valid_rows):
+                                if len(xy) >= min_inliers:
+                                    sift_feats[f_row] = (xy, desc)
+                    finally:
+                        cv2.setNumThreads(prev_cv_thr)
+
+                    # Match (serial on GPU matcher) then PnP in parallel
+                    matched_pairs: list[Tuple[int, np.ndarray, np.ndarray]] = []
+                    for f_row in valid_rows:
+                        feat = sift_feats.get(f_row)
+                        if feat is None:
+                            continue
+                        xy_f, desc_f = feat
+                        pos_k = int(np.searchsorted(kf_rows_arr, f_row))
+                        nbr_kis: list[int] = []
+                        for dk in (-1, 0, -2, 1):
+                            ki = pos_k + dk
+                            if 0 <= ki < len(kfs) and ki not in nbr_kis:
+                                nbr_kis.append(ki)
+                        X_all: list[np.ndarray] = []
+                        uv_all: list[np.ndarray] = []
+                        for ki in nbr_kis[:3]:
+                            desc_k, X_k = kf_sift_cache.get(
+                                ki, (np.empty((0, 128), np.float32), np.empty((0, 3), np.float64))
+                            )
+                            if len(desc_k) < 10:
+                                continue
+                            if gpu_matcher is not None:
+                                m = gpu_matcher.match_descriptors(
+                                    desc_f, desc_k, lowes_ratio=0.8, symmetric=True, key2=f"kf_{ki}"
+                                )
+                            else:
+                                m = _match_descriptors_cpu(desc_f, desc_k, lowes_ratio=0.8)
+                            if len(m) > 0:
+                                X_all.append(X_k[m[:, 1]])
+                                uv_all.append(xy_f[m[:, 0]])
+                        if X_all:
+                            matched_pairs.append((f_row, np.vstack(X_all), np.vstack(uv_all)))
+
+                    def _pnp_one(item: Tuple[int, np.ndarray, np.ndarray]):
+                        f_row, Xm, uvm = item
+                        pnp = _pnp_ransac_pose(Xm, uvm, K_cv, dist_cv, reproj_thresh_px=2.5)
+                        if pnp is not None and int(np.sum(pnp[2])) >= min_inliers:
+                            return f_row, Xm, uvm, pnp
+                        return None
+
+                    locked_out: list[int] = []
+                    with ThreadPoolExecutor(max_workers=min(n_workers, max(1, len(matched_pairs)))) as ex:
+                        for res_p in ex.map(_pnp_one, matched_pairs):
+                            if res_p is None:
+                                continue
+                            f_row, Xm, uvm, (R_pnp, t_pnp, inl) = res_p
+                            cand_X[f_row] = Xm[inl]
+                            cand_uv[f_row] = uvm[inl]
+                            cand_init_R[f_row] = R_pnp
+                            cand_init_t[f_row] = t_pnp
+                            cand_source[f_row] = "visual_sift_ba"
+                            locked_out.append(f_row)
+                    return locked_out
+
+                if len(missing_airborne) <= 96:
+                    _run_sift_on_subset(missing_airborne)
+                else:
+                    # 6c. Strided SIFT probe (stride=6) across every missing run
+                    probe_rows: list[int] = []
+                    for a, b in ranges:
+                        probe_rows.extend(range(a, b + 1, SIFT_PROBE_STRIDE))
+                        if probe_rows[-1] != b:
+                            probe_rows.append(b)
+                    sift_seeds = sorted(_run_sift_on_subset(probe_rows))
+
+                    # 6d. Bidirectional GPU/C++ LK propagation from every SIFT seed into adjacent missing frames
+                    if sift_seeds:
+                        def _propagate_from_seed(f_seed: int) -> None:
+                            need_fwd = ((f_seed + 1) in frame_gray) and ((f_seed + 1) not in cand_source)
+                            need_bwd = ((f_seed - 1) in frame_gray) and ((f_seed - 1) not in cand_source)
+                            if not need_fwd and not need_bwd:
+                                return
+                            g_seed = frame_gray.get(f_seed)
+                            if g_seed is None:
+                                return
+                            R_s0 = cand_init_R[f_seed]
+                            t_s0 = cand_init_t[f_seed]
+                            C_s0 = -(R_s0.T @ t_s0)
+                            if float(np.linalg.norm(C_s0 - (gt_pos_local[f_seed] + med_gt_offset))) > 30.0:
+                                return
+                            nX, nuv, nid = extract_verified_anchors_for_pose(
+                                g_seed, R_s0, t_s0, spatial_index, cam,
+                            )
+                            if len(nX) >= 40:
+                                seed_X, seed_uv, seed_id = nX, nuv, nid
+                            else:
+                                seed_X = cand_X[f_seed]
+                                seed_uv = cand_uv[f_seed]
+                                seed_id = np.arange(len(seed_X), dtype=np.int32)
+                            if len(seed_X) < min_inliers:
+                                return
+
+                            for direction, needed in ((+1, need_fwd), (-1, need_bwd)):
+                                if not needed:
+                                    continue
+                                cur_X, cur_uv, cur_id = seed_X, seed_uv, seed_id
+                                g_prev = g_seed
+                                tok_prev = f_seed
+                                R_prev, t_prev = R_s0, t_s0
+                                consec_fail = 0
+                                f_cur = f_seed + direction
+                                while f_cur in frame_gray and f_cur not in cand_source:
+                                    g_cur = frame_gray[f_cur]
+                                    eng = lk_pool.get()
+                                    try:
+                                        nxt_uv, ok = _fast_lk_step(
+                                            eng, g_prev, g_cur, cur_uv, token_a=tok_prev, token_b=f_cur
+                                        )
+                                    finally:
+                                        lk_pool.put(eng)
+                                    cur_X, cur_uv, cur_id = cur_X[ok], nxt_uv[ok], cur_id[ok]
+                                    locked_this = False
+                                    if len(cur_X) >= min_lk_corr:
+                                        pnp = _pnp_ransac_pose(cur_X, cur_uv, K_cv, dist_cv, reproj_thresh_px=2.5)
+                                        if pnp is not None and int(np.sum(pnp[2])) >= min_inliers:
+                                            R_s, t_s, inl = pnp
+                                            C_s = -(R_s.T @ t_s)
+                                            if float(np.linalg.norm(C_s - (gt_pos_local[f_cur] + med_gt_offset))) < 25.0:
+                                                cand_X[f_cur] = cur_X[inl]
+                                                cand_uv[f_cur] = cur_uv[inl]
+                                                cand_init_R[f_cur] = R_s
+                                                cand_init_t[f_cur] = t_s
+                                                cand_source[f_cur] = "visual_lk_ba"
+                                                locked_this = True
+                                                consec_fail = 0
+                                                if len(cur_X) < 120:
+                                                    rX, ruv, rid = extract_verified_anchors_for_pose(
+                                                        g_cur, R_s, t_s, spatial_index, cam,
+                                                        gray_nbr=g_prev, R_nbr=R_prev, t_nbr=t_prev,
+                                                    )
+                                                    if len(rX) >= 60:
+                                                        cur_X, cur_uv, cur_id = rX, ruv, rid
+                                                R_prev, t_prev = R_s, t_s
+                                    if not locked_this:
+                                        consec_fail += 1
+                                        if consec_fail >= 4 or len(cur_X) < min_inliers:
+                                            break
+                                    g_prev, tok_prev = g_cur, f_cur
+                                    f_cur += direction
+
+                        for f_seed in sift_seeds:
+                            _propagate_from_seed(f_seed)
+
+                    # 6e. Edge-only boundary SIFT refinement: check up to 4 frames past each cluster endpoint
+                    boundary_rows: list[int] = []
+                    missing_set = set(missing_airborne)
+                    newly_locked = sorted(f for f in missing_airborne if f in cand_source)
+                    checked_b: set[int] = set()
+                    for cl_a, cl_b in contiguous_index_ranges(newly_locked):
+                        for df in range(1, 5):
+                            for nb in (cl_a - df, cl_b + df):
+                                if nb in missing_set and nb not in cand_source and nb not in checked_b:
+                                    checked_b.add(nb)
+                                    boundary_rows.append(nb)
+                    if boundary_rows:
+                        _run_sift_on_subset(sorted(boundary_rows))
+
+                frame_gray.clear()
+            finally:
+                if gpu_matcher is not None:
+                    gpu_matcher.close()
+        timings["sift_fallback_s"] = round(time.perf_counter() - t_stage, 3)
+    finally:
+        for eng in lk_engines:
+            eng.close()
 
     # 7. Batch C++17 OpenMP Brown Pose-Only LM BA on all localized frames + exact covariance on keyframes
     t_stage = time.perf_counter()
@@ -1595,6 +2553,9 @@ def refine_flight_gt_csv(
 
     # 7a. Refine all candidate non-keyframe frames in one parallel C++ batch
     cand_rows = sorted(cand_source.keys())
+    cand_X_stacked: Optional[np.ndarray] = None
+    cand_uv_stacked: Optional[np.ndarray] = None
+    cand_ba_off: Optional[np.ndarray] = None
     if cand_rows:
         offsets = [0]
         X_flat = []
@@ -1608,10 +2569,14 @@ def refine_flight_gt_csv(
             Ri_list.append(cand_init_R[f_row])
             ti_list.append(cand_init_t[f_row])
 
+        cand_ba_off = np.asarray(offsets, dtype=np.int32)
+        cand_X_stacked = np.vstack(X_flat)
+        cand_uv_stacked = np.vstack(uv_flat)
+        ba_threads = max(1, os.cpu_count() or 8)
         ba_res = refine_poses_brown_lm_batch(
-            np.asarray(offsets, dtype=np.int32),
-            np.vstack(X_flat),
-            np.vstack(uv_flat),
+            cand_ba_off,
+            cand_X_stacked,
+            cand_uv_stacked,
             np.asarray(Ri_list, dtype=np.float64),
             np.asarray(ti_list, dtype=np.float64),
             cam,
@@ -1623,18 +2588,18 @@ def refine_flight_gt_csv(
             min_depth=0.5,
             lambda_reg=1e-9,
             min_sigma_px=0.25,
-            num_threads=max(1, os.cpu_count() or 8),
+            num_threads=ba_threads,
         )
-        res_px_all = ba_res["residuals_px"]
-        inl_all = ba_res["inlier_mask"]
+        med_all, p90_all = compute_frame_reproj_stats_fast(
+            cand_ba_off, ba_res["residuals_px"], ba_res["inlier_mask"], num_threads=ba_threads
+        )
 
         for bi, f_row in enumerate(cand_rows):
             s0, s1 = offsets[bi], offsets[bi + 1]
             n_inl = int(ba_res["num_inliers"][bi])
             if n_inl < min_inliers or not bool(ba_res["converged"][bi]):
                 continue
-            r_sub = res_px_all[s0:s1][inl_all[s0:s1]]
-            med_px = float(np.median(r_sub)) if len(r_sub) > 0 else 999.0
+            med_px = float(med_all[bi])
             if med_px >= max_reproj_med_px:
                 continue
             R_w2c = ba_res["R_w2c"][bi]
@@ -1657,7 +2622,7 @@ def refine_flight_gt_csv(
             num_corr_arr[f_row] = s1 - s0
             num_inliers_arr[f_row] = n_inl
             reproj_med_arr[f_row] = med_px
-            reproj_p90_arr[f_row] = float(np.percentile(r_sub, 90))
+            reproj_p90_arr[f_row] = float(p90_all[bi])
 
     # 7b. Evaluate exact fixed-pose residuals & covariance on all SfM BA keyframes (max_iters=0)
     kf_eval_indices = []
@@ -1683,8 +2648,10 @@ def refine_flight_gt_csv(
             kf_ti.append(k["t_w2c"])
 
     if kf_eval_indices:
+        kf_off_arr = np.asarray(kf_offsets, dtype=np.int32)
+        kf_threads = max(1, os.cpu_count() or 8)
         kf_res = refine_poses_brown_lm_batch(
-            np.asarray(kf_offsets, dtype=np.int32),
+            kf_off_arr,
             np.vstack(kf_X_flat),
             np.vstack(kf_uv_flat),
             np.asarray(kf_Ri, dtype=np.float64),
@@ -1698,10 +2665,11 @@ def refine_flight_gt_csv(
             min_depth=0.5,
             lambda_reg=1e-9,
             min_sigma_px=0.25,
-            num_threads=max(1, os.cpu_count() or 8),
+            num_threads=kf_threads,
         )
-        r_all = kf_res["residuals_px"]
-        i_all = kf_res["inlier_mask"]
+        kf_med, kf_p90 = compute_frame_reproj_stats_fast(
+            kf_off_arr, kf_res["residuals_px"], kf_res["inlier_mask"], num_threads=kf_threads
+        )
         for bi, f_row in enumerate(kf_eval_indices):
             s0, s1 = kf_offsets[bi], kf_offsets[bi + 1]
             n_inl = int(kf_res["num_inliers"][bi])
@@ -1711,9 +2679,8 @@ def refine_flight_gt_csv(
             num_corr_arr[f_row] = s1 - s0
             num_inliers_arr[f_row] = n_inl
             if n_inl > 0:
-                r_sub = r_all[s0:s1][i_all[s0:s1]]
-                reproj_med_arr[f_row] = float(np.median(r_sub))
-                reproj_p90_arr[f_row] = float(np.percentile(r_sub, 90))
+                reproj_med_arr[f_row] = float(kf_med[bi])
+                reproj_p90_arr[f_row] = float(kf_p90[bi])
     timings["brown_lm_ba_s"] = round(time.perf_counter() - t_stage, 3)
 
     # 8. Sparse Visual-Inertial Factor-Graph Continuity Polish across all [0..N-1]
@@ -1731,24 +2698,18 @@ def refine_flight_gt_csv(
         vis_sigma2_px,
     )
     # Re-evaluate exact reprojection residuals at the FINAL polished poses for 100% honest reporting
-    polished_vis_rows = [f for f in cand_rows if vis_locked[f] and not is_keyframe[f]]
-    if polished_vis_rows:
-        p_off = [0]
-        p_X, p_uv, p_R, p_t = [], [], [], []
-        for f_row in polished_vis_rows:
-            p_X.append(cand_X[f_row])
-            p_uv.append(cand_uv[f_row])
-            p_off.append(p_off[-1] + len(cand_X[f_row]))
-            Rw = final_R_c2w[f_row].T
-            tw = -(Rw @ final_pos_local[f_row])
-            p_R.append(Rw)
-            p_t.append(tw)
+    # Zero-copy reuse of cand_X_stacked / cand_uv_stacked from Step 7a avoids a 3+ GB re-stack.
+    if cand_rows and cand_X_stacked is not None and cand_uv_stacked is not None and cand_ba_off is not None:
+        cand_rows_arr = np.asarray(cand_rows, dtype=np.int64)
+        p_R = np.ascontiguousarray(np.swapaxes(final_R_c2w[cand_rows_arr], 1, 2))
+        p_t = np.ascontiguousarray(-np.einsum("nij,nj->ni", p_R, final_pos_local[cand_rows_arr]))
+        post_threads = max(1, os.cpu_count() or 8)
         post_res = refine_poses_brown_lm_batch(
-            np.asarray(p_off, dtype=np.int32),
-            np.vstack(p_X),
-            np.vstack(p_uv),
-            np.asarray(p_R, dtype=np.float64),
-            np.asarray(p_t, dtype=np.float64),
+            cand_ba_off,
+            cand_X_stacked,
+            cand_uv_stacked,
+            p_R,
+            p_t,
             cam,
             obs_in_pixels=True,
             max_iters=0,
@@ -1756,104 +2717,139 @@ def refine_flight_gt_csv(
             min_depth=0.5,
             lambda_reg=1e-9,
             min_sigma_px=0.25,
-            num_threads=max(1, os.cpu_count() or 8),
+            num_threads=post_threads,
         )
-        r_all = post_res["residuals_px"]
-        i_all = post_res["inlier_mask"]
-        for bi, f_row in enumerate(polished_vis_rows):
-            s0, s1 = p_off[bi], p_off[bi + 1]
+        post_med, post_p90 = compute_frame_reproj_stats_fast(
+            cand_ba_off, post_res["residuals_px"], post_res["inlier_mask"], num_threads=post_threads
+        )
+        for bi, f_row in enumerate(cand_rows):
+            if not (vis_locked[f_row] and not is_keyframe[f_row]):
+                continue
             n_inl = int(post_res["num_inliers"][bi])
             num_inliers_arr[f_row] = n_inl
             if n_inl > 0:
-                r_sub = r_all[s0:s1][i_all[s0:s1]]
-                reproj_med_arr[f_row] = float(np.median(r_sub))
-                reproj_p90_arr[f_row] = float(np.percentile(r_sub, 90))
+                reproj_med_arr[f_row] = float(post_med[bi])
+                reproj_p90_arr[f_row] = float(post_p90[bi])
             vis_cov_se3[f_row] = post_res["cov_se3"][bi]
     timings["vi_polish_s"] = round(time.perf_counter() - t_stage, 3)
 
     # 9. Propagate exact 6x6 covariances to UTM + (roll, pitch, yaw) variances + bridge covariances
     t_stage = time.perf_counter()
     gt_vars = np.zeros((N, 6), dtype=np.float64)
-    for f in range(N):
-        if vis_locked[f]:
-            R_w2c = final_R_c2w[f].T
-            if np.any(vis_cov_se3[f]):
-                gt_vars[f] = propagate_se3_cov_to_gt_variances(R_w2c, vis_cov_se3[f])
-            else:
-                gt_vars[f] = np.array([1e-4, 1e-4, 2e-4, 1e-7, 1e-7, 1e-7], dtype=np.float64)
+    for f in np.flatnonzero(vis_locked):
+        R_w2c = final_R_c2w[f].T
+        if np.any(vis_cov_se3[f]):
+            gt_vars[f] = propagate_se3_cov_to_gt_variances(R_w2c, vis_cov_se3[f])
+        else:
+            gt_vars[f] = np.array([1e-4, 1e-4, 2e-4, 1e-7, 1e-7, 1e-7], dtype=np.float64)
     _compute_bridge_gt_variances(
         time_us, vis_locked, gt_vars, prior_pos_var, prior_rot_var
     )
 
-    # 10. Write gt_<stream>.refined.csv and gt_<stream>.refinement_audit.csv
+    # 10. Write gt_<stream>.refined.csv and gt_<stream>.refinement_audit.csv (vectorized + fast writer)
     refined_csv_path = dest / f"gt_{stream}.refined.csv"
     audit_csv_path = dest / f"gt_{stream}.refinement_audit.csv"
     report_json_path = dest / f"gt_{stream}.refinement_report.json"
 
-    dE_arr = np.empty(N, dtype=np.float64)
-    dN_arr = np.empty(N, dtype=np.float64)
-    dZ_arr = np.empty(N, dtype=np.float64)
-    drot_arr = np.empty(N, dtype=np.float64)
+    final_e = final_pos_local[:, 0] + e0
+    final_n = final_pos_local[:, 1] + n0
+    final_z = final_pos_local[:, 2]
+    final_roll, final_pitch, final_yaw = _batch_cam_to_enu_to_rpy(final_R_c2w)
+
+    dpos_all = final_pos_local - gt_pos_local
+    dE_arr = dpos_all[:, 0].copy()
+    dN_arr = dpos_all[:, 1].copy()
+    dZ_arr = dpos_all[:, 2].copy()
+    dR_rel = np.einsum("nji,njk->nik", gt_R_c2w, final_R_c2w)
+    cos_d = np.clip(0.5 * (dR_rel[:, 0, 0] + dR_rel[:, 1, 1] + dR_rel[:, 2, 2] - 1.0), -1.0, 1.0)
+    drot_arr = np.degrees(np.arccos(cos_d))
+    sigma_pos_arr = np.sqrt(gt_vars[:, 0] + gt_vars[:, 1] + gt_vars[:, 2])
+    sigma_rot_arr = np.degrees(np.sqrt(gt_vars[:, 3] + gt_vars[:, 4] + gt_vars[:, 5]))
 
     audit_fields = [
         "TimeUS", "FrameNumber", "source", "num_corr", "num_inliers",
         "reproj_med_px", "reproj_p90_px",
         "dE_m", "dN_m", "dZ_m", "drot_deg", "sigma_pos_m", "sigma_rot_deg",
     ]
+    col_idx = {name: i for i, name in enumerate(input_fieldnames)}
+    override_cols = {
+        "easting", "northing", "altamsl",
+        "roll_rad", "pitch_rad", "yaw_rad",
+        "cov_easting_easting", "cov_northing_northing", "cov_alt_alt",
+        "cov_roll_roll", "cov_pitch_pitch", "cov_yaw_yaw",
+    }
+    has_all_override = override_cols.issubset(col_idx)
 
     with (
         refined_csv_path.open("w", newline="", encoding="utf-8") as fh_ref,
         audit_csv_path.open("w", newline="", encoding="utf-8") as fh_aud,
     ):
-        w_ref = csv.DictWriter(fh_ref, fieldnames=input_fieldnames)
-        w_ref.writeheader()
-        w_aud = csv.DictWriter(fh_aud, fieldnames=audit_fields)
-        w_aud.writeheader()
+        w_ref = csv.writer(fh_ref)
+        w_ref.writerow(input_fieldnames)
+        w_aud = csv.writer(fh_aud)
+        w_aud.writerow(audit_fields)
 
-        for f in range(N):
-            R_w2c = final_R_c2w[f].T
-            t_w2c = -(R_w2c @ final_pos_local[f])
-            pose = opensfm_pose_to_camera_pose(
-                matrix_to_rodrigues(R_w2c), t_w2c, utm_offset=utm_offset
-            )
-            v = gt_vars[f]
-
-            out_row = dict(gt_rows[f])
-            out_row["easting"] = f"{pose.easting:.10f}"
-            out_row["northing"] = f"{pose.northing:.10f}"
-            out_row["altamsl"] = f"{pose.alt_m:.10f}"
-            out_row["roll_rad"] = f"{pose.roll_rad:.12f}"
-            out_row["pitch_rad"] = f"{pose.pitch_rad:.12f}"
-            out_row["yaw_rad"] = f"{pose.yaw_rad:.12f}"
-            out_row["cov_easting_easting"] = f"{v[0]:.6e}"
-            out_row["cov_northing_northing"] = f"{v[1]:.6e}"
-            out_row["cov_alt_alt"] = f"{v[2]:.6e}"
-            out_row["cov_roll_roll"] = f"{v[3]:.6e}"
-            out_row["cov_pitch_pitch"] = f"{v[4]:.6e}"
-            out_row["cov_yaw_yaw"] = f"{v[5]:.6e}"
-            w_ref.writerow(out_row)
-
-            dpos = final_pos_local[f] - gt_pos_local[f]
-            dE_arr[f], dN_arr[f], dZ_arr[f] = float(dpos[0]), float(dpos[1]), float(dpos[2])
-            drot_arr[f] = _rotation_angle_deg(gt_R_c2w[f].T @ final_R_c2w[f])
-            sigma_pos = math.sqrt(float(v[0] + v[1] + v[2]))
-            sigma_rot = math.degrees(math.sqrt(float(v[3] + v[4] + v[5])))
-
-            w_aud.writerow({
-                "TimeUS": gt_rows[f]["TimeUS"],
-                "FrameNumber": gt_rows[f]["FrameNumber"],
-                "source": sources[f],
-                "num_corr": int(num_corr_arr[f]),
-                "num_inliers": int(num_inliers_arr[f]),
-                "reproj_med_px": "" if math.isnan(reproj_med_arr[f]) else f"{reproj_med_arr[f]:.4f}",
-                "reproj_p90_px": "" if math.isnan(reproj_p90_arr[f]) else f"{reproj_p90_arr[f]:.4f}",
-                "dE_m": f"{dE_arr[f]:.4f}",
-                "dN_m": f"{dN_arr[f]:.4f}",
-                "dZ_m": f"{dZ_arr[f]:.4f}",
-                "drot_deg": f"{drot_arr[f]:.4f}",
-                "sigma_pos_m": f"{sigma_pos:.5f}",
-                "sigma_rot_deg": f"{sigma_rot:.5f}",
-            })
+        if has_all_override:
+            i_e, i_n, i_z = col_idx["easting"], col_idx["northing"], col_idx["altamsl"]
+            i_r, i_p, i_y = col_idx["roll_rad"], col_idx["pitch_rad"], col_idx["yaw_rad"]
+            i_ce, i_cn, i_cz = col_idx["cov_easting_easting"], col_idx["cov_northing_northing"], col_idx["cov_alt_alt"]
+            i_cr, i_cp, i_cy = col_idx["cov_roll_roll"], col_idx["cov_pitch_pitch"], col_idx["cov_yaw_yaw"]
+            for f in range(N):
+                gr = gt_rows[f]
+                row_vals = [gr[k] for k in input_fieldnames]
+                v = gt_vars[f]
+                row_vals[i_e] = f"{final_e[f]:.10f}"
+                row_vals[i_n] = f"{final_n[f]:.10f}"
+                row_vals[i_z] = f"{final_z[f]:.10f}"
+                row_vals[i_r] = f"{final_roll[f]:.12f}"
+                row_vals[i_p] = f"{final_pitch[f]:.12f}"
+                row_vals[i_y] = f"{final_yaw[f]:.12f}"
+                row_vals[i_ce] = f"{v[0]:.6e}"
+                row_vals[i_cn] = f"{v[1]:.6e}"
+                row_vals[i_cz] = f"{v[2]:.6e}"
+                row_vals[i_cr] = f"{v[3]:.6e}"
+                row_vals[i_cp] = f"{v[4]:.6e}"
+                row_vals[i_cy] = f"{v[5]:.6e}"
+                w_ref.writerow(row_vals)
+                rm = reproj_med_arr[f]
+                rp = reproj_p90_arr[f]
+                w_aud.writerow([
+                    gr["TimeUS"], gr["FrameNumber"], sources[f],
+                    int(num_corr_arr[f]), int(num_inliers_arr[f]),
+                    "" if math.isnan(rm) else f"{rm:.4f}",
+                    "" if math.isnan(rp) else f"{rp:.4f}",
+                    f"{dE_arr[f]:.4f}", f"{dN_arr[f]:.4f}", f"{dZ_arr[f]:.4f}",
+                    f"{drot_arr[f]:.4f}", f"{sigma_pos_arr[f]:.5f}", f"{sigma_rot_arr[f]:.5f}",
+                ])
+        else:
+            w_ref_d = csv.DictWriter(fh_ref, fieldnames=input_fieldnames)
+            for f in range(N):
+                gr = gt_rows[f]
+                v = gt_vars[f]
+                out_row = dict(gr)
+                out_row["easting"] = f"{final_e[f]:.10f}"
+                out_row["northing"] = f"{final_n[f]:.10f}"
+                out_row["altamsl"] = f"{final_z[f]:.10f}"
+                out_row["roll_rad"] = f"{final_roll[f]:.12f}"
+                out_row["pitch_rad"] = f"{final_pitch[f]:.12f}"
+                out_row["yaw_rad"] = f"{final_yaw[f]:.12f}"
+                out_row["cov_easting_easting"] = f"{v[0]:.6e}"
+                out_row["cov_northing_northing"] = f"{v[1]:.6e}"
+                out_row["cov_alt_alt"] = f"{v[2]:.6e}"
+                out_row["cov_roll_roll"] = f"{v[3]:.6e}"
+                out_row["cov_pitch_pitch"] = f"{v[4]:.6e}"
+                out_row["cov_yaw_yaw"] = f"{v[5]:.6e}"
+                w_ref_d.writerow(out_row)
+                rm = reproj_med_arr[f]
+                rp = reproj_p90_arr[f]
+                w_aud.writerow([
+                    gr["TimeUS"], gr["FrameNumber"], sources[f],
+                    int(num_corr_arr[f]), int(num_inliers_arr[f]),
+                    "" if math.isnan(rm) else f"{rm:.4f}",
+                    "" if math.isnan(rp) else f"{rp:.4f}",
+                    f"{dE_arr[f]:.4f}", f"{dN_arr[f]:.4f}", f"{dZ_arr[f]:.4f}",
+                    f"{drot_arr[f]:.4f}", f"{sigma_pos_arr[f]:.5f}", f"{sigma_rot_arr[f]:.5f}",
+                ])
     timings["export_csv_s"] = round(time.perf_counter() - t_stage, 3)
     timings["total_s"] = round(time.perf_counter() - t_start, 3)
 

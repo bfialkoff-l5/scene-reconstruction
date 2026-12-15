@@ -1163,6 +1163,32 @@ def main(argv: Sequence[str] | None = None):
                     + ", ".join(f"{r['flight_slug'] or r['stream']}:{r['stream']}" for r in matched_flights),
                     flush=True,
                 )
+                # Hoist once-per-site tracks.csv parse + 3D spatial index (was reloaded per flight).
+                site_tracks = None
+                site_spatial = None
+                tracks_path = os.path.join(odm_input, "opensfm", "tracks.csv")
+                if os.path.isfile(tracks_path):
+                    t_trk = time.time()
+                    all_shots = set(rec0.get("shots", {}).keys())
+                    cam_map0 = rec0.get("cameras") or {}
+                    if cam_map0:
+                        cam0 = pose_io.clean_brown_camera_entry(next(iter(cam_map0.values())))
+                        site_tracks = refine_gt_poses.load_keyframe_tracks_csv(
+                            Path(tracks_path), all_shots, rec0.get("points") or {}, cam0
+                        )
+                        print(
+                            f"[{ts()}] Hoisted site tracks.csv ({len(site_tracks)} shots) in "
+                            f"{time.time() - t_trk:.1f}s",
+                            flush=True,
+                        )
+                pts_dict = rec0.get("points") or {}
+                if pts_dict:
+                    import numpy as np
+
+                    pts_3d = np.asarray(
+                        [pt["coordinates"] for pt in pts_dict.values()], dtype=np.float64
+                    ).reshape(-1, 3)
+                    site_spatial = refine_gt_poses.SpatialPointIndex(pts_3d, cell_size_m=20.0)
                 for rec_info in matched_flights:
                     key = rec_info["flight_slug"] or rec_info["stream"]
                     print(
@@ -1180,6 +1206,8 @@ def main(argv: Sequence[str] | None = None):
                         workers=min(args.threads, 12),
                         use_gpu=use_gpu_loc,
                         reconstruction=rec0,
+                        preloaded_kf_tracks=site_tracks,
+                        shared_spatial_index=site_spatial,
                     )
                     per_flight_loc[key] = f_rep
                     boresight_summary[key] = f_rep.get("boresight", {})

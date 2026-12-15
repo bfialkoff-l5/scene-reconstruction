@@ -33,8 +33,10 @@ from scene_recon.region.odm_v2.pose_io import (
 )
 from scene_recon.region.odm_v2.refine_gt_poses import (
     SpatialPointIndex,
+    contiguous_index_ranges,
     estimate_boresight_and_lag,
     load_keyframe_tracks_csv,
+    subsample_anchors_grid,
     vi_smooth_trajectory,
 )
 
@@ -474,3 +476,167 @@ def test_spatial_index_and_tracks_csv_loader(tmp_path: Path) -> None:
     assert np.allclose(Xb, X)
     assert np.allclose(uvb, uv, atol=1e-4)
     assert np.array_equal(pidsb, pids)
+
+
+def test_subsample_anchors_grid_preserves_coverage_and_cap() -> None:
+    rng = np.random.default_rng(0)
+    n = 9000
+    uv = np.column_stack(
+        [
+            rng.uniform(20, 1900, size=n),
+            rng.uniform(20, 1060, size=n),
+        ]
+    ).astype(np.float64)
+    X = np.column_stack([uv, np.full(n, 80.0)])
+    ids = np.arange(n, dtype=np.int32)
+    Xs, uvs, ids_s = subsample_anchors_grid(X, uv, ids, 1920, 1080, max_points=2400)
+    assert len(Xs) == 2400
+    assert uvs.shape == (2400, 2)
+    assert ids_s.shape == (2400,)
+    # Keep coverage across the image: at least 70% of coarse cells occupied.
+    gx = np.clip((uvs[:, 0] * (20 / 1920.0)).astype(np.int32), 0, 19)
+    gy = np.clip((uvs[:, 1] * (12 / 1080.0)).astype(np.int32), 0, 11)
+    occupied = len(np.unique(gy * 20 + gx))
+    assert occupied >= int(0.7 * 20 * 12)
+    # Idempotent when already under the cap.
+    X2, uv2, id2 = subsample_anchors_grid(Xs, uvs, ids_s, 1920, 1080, max_points=2400)
+    assert np.allclose(X2, Xs)
+    assert np.array_equal(id2, ids_s)
+    # Near-full soft cap used in production should keep almost all points.
+    X3, _, id3 = subsample_anchors_grid(X, uv, ids, 1920, 1080, max_points=8000)
+    assert len(X3) == 8000
+    assert len(np.unique(id3)) == 8000
+
+
+def test_contiguous_index_ranges_compresses_runs() -> None:
+    assert contiguous_index_ranges([]) == []
+    assert contiguous_index_ranges([3]) == [(3, 3)]
+    assert contiguous_index_ranges([1, 2, 3, 10, 11, 20]) == [(1, 3), (10, 11), (20, 20)]
+    assert contiguous_index_ranges([5, 6, 7, 8]) == [(5, 8)]
+
+
+def test_fast_merge_fwd_bwd_exact_match() -> None:
+    from scene_recon.region.odm_v2.fast_lk_engine import merge_fwd_bwd_fast
+
+    rng = np.random.default_rng(123)
+    Xf = rng.normal(size=(500, 3))
+    uvf = rng.uniform(10.0, 1000.0, size=(500, 2))
+    idf = np.arange(500, dtype=np.int32)
+
+    Xb = np.vstack([Xf[:250], rng.normal(size=(200, 3))])
+    uvb = np.vstack([uvf[:250].copy(), rng.uniform(10.0, 1000.0, size=(200, 2))])
+    # First 150 agree (< 1.2 px), next 100 disagree (> 3 px)
+    uvb[:150] += rng.uniform(-0.3, 0.3, size=(150, 2))
+    uvb[150:250] += 4.0
+    idb = np.concatenate([np.arange(250, dtype=np.int32), np.arange(500, 700, dtype=np.int32)])
+
+    Xm, uvm = merge_fwd_bwd_fast(Xf, uvf, idf, Xb, uvb, idb, agree_thresh_px=1.2)
+    # Expected: 150 agreed + 250 fwd-only + 200 bwd-only = 600
+    assert Xm.shape == (600, 3)
+    assert uvm.shape == (600, 2)
+    assert np.allclose(uvm[:150], 0.5 * (uvf[:150] + uvb[:150]))
+    assert np.allclose(uvm[150:400], uvf[250:500])
+    assert np.allclose(uvm[400:], uvb[250:])
+
+    # Edge cases: empty inputs
+    Xe, uve = merge_fwd_bwd_fast(None, None, None, Xb, uvb, idb)
+    assert np.allclose(Xe, Xb) and np.allclose(uve, uvb)
+    Xe2, uve2 = merge_fwd_bwd_fast(None, None, None, None, None, None)
+    assert len(Xe2) == 0 and len(uve2) == 0
+
+
+def test_compute_frame_reproj_stats_fast_matches_numpy() -> None:
+    from scene_recon.region.odm_v2.fast_lk_engine import compute_frame_reproj_stats_fast
+
+    rng = np.random.default_rng(99)
+    offsets = np.array([0, 100, 100, 350, 420], dtype=np.int32)
+    residuals = rng.exponential(scale=0.8, size=420).astype(np.float64)
+    inliers = rng.random(420) > 0.2
+    inliers[350:420] = False  # all outliers
+
+    med, p90 = compute_frame_reproj_stats_fast(offsets, residuals, inliers, num_threads=2)
+    for i in range(4):
+        s0, s1 = int(offsets[i]), int(offsets[i + 1])
+        sub = residuals[s0:s1][inliers[s0:s1]]
+        if len(sub) == 0:
+            assert med[i] == 999.0 and p90[i] == 999.0
+        else:
+            assert abs(med[i] - float(np.median(sub))) < 1e-12
+            assert abs(p90[i] - float(np.percentile(sub, 90))) < 1e-12
+
+
+def test_fast_pyr_lk_engine_cpu_and_gpu_subpixel_shift() -> None:
+    import cv2
+    from scene_recon.region.odm_v2.fast_lk_engine import FastPyrLkEngine, is_cuda_lk_available
+
+    # Create smooth rich textured synthetic image (avoid aliasing under subpixel warp)
+    rng = np.random.default_rng(7)
+    h, w = 240, 320
+    noise = rng.uniform(0, 255, size=(h, w)).astype(np.float32)
+    base = cv2.GaussianBlur(noise, (9, 9), 2.2)
+    base = np.clip((base - base.min()) / (base.max() - base.min() + 1e-6) * 255.0, 0, 255).astype(np.uint8)
+
+    # Known exact 2D translation per frame: dx = +1.75 px/frame, dy = -1.25 px/frame
+    dx, dy = 1.75, -1.25
+    frames = [base]
+    for s in range(1, 5):
+        M = np.array([[1.0, 0.0, s * dx], [0.0, 1.0, s * dy]], dtype=np.float32)
+        frames.append(cv2.warpAffine(base, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101))
+    frames_arr = np.stack(frames, axis=0)
+
+    pts_L = np.array([[80.0, 80.0], [160.0, 120.0], [220.0, 150.0], [110.0, 180.0]], dtype=np.float64)
+    pts_R = pts_L + np.array([4 * dx, 4 * dy], dtype=np.float64)
+
+    backends_to_test = [False] + ([True] if is_cuda_lk_available() else [])
+    for use_gpu in backends_to_test:
+        with FastPyrLkEngine(use_gpu=use_gpu, cpu_threads=2) as eng:
+            # 1-step bidirectional
+            uv1, ok1 = eng.lk_step_bidirectional(frames[0], frames[1], pts_L, token_a=0, token_b=1)
+            assert ok1.all()
+            assert np.max(np.abs(uv1 - (pts_L + np.array([dx, dy])))) < 0.08
+
+            # Full bracket fwd + bwd
+            res = eng.track_bracket(frames_arr, pts_L, pts_R)
+            assert res is not None
+            f_uv, f_ok, b_uv, b_ok = res
+            assert f_ok.all() and b_ok.all()
+            for s in range(1, 4):
+                expected = pts_L + np.array([s * dx, s * dy])
+                assert np.max(np.abs(f_uv[s - 1] - expected)) < 0.15
+                assert np.max(np.abs(b_uv[s - 1] - expected)) < 0.15
+
+            if use_gpu:
+                c_res = eng.track_chain(frames_arr, pts_L)
+                assert c_res is not None
+                c_uv, c_ok = c_res
+                assert c_ok.all()
+                assert np.max(np.abs(c_uv[-1] - pts_R)) < 0.20
+
+
+def test_vectorized_so3_and_euler_batch_matches_scalar() -> None:
+    from scene_recon.region.odm_v2.refine_gt_poses import (
+        _batch_cam_to_enu_to_rpy,
+        _batch_matrix_to_rodrigues,
+        _batch_rodrigues_to_matrix,
+        _batch_rpy_to_cam_to_enu,
+    )
+
+    rng = np.random.default_rng(314)
+    rolls = np.concatenate([rng.uniform(-0.8, 0.8, 50), [0.0, 0.2]])
+    pitches = np.concatenate([rng.uniform(-1.4, 0.4, 50), [-math.pi / 2, -math.pi / 2 + 1e-9]])
+    yaws = np.concatenate([rng.uniform(-math.pi, math.pi, 50), [1.2, -0.7]])
+
+    R_batch = _batch_rpy_to_cam_to_enu(rolls, pitches, yaws)
+    for i in range(len(rolls)):
+        R_ref = CameraPose(0.0, 0.0, 0.0, float(rolls[i]), float(pitches[i]), float(yaws[i])).R_cam_to_enu()
+        assert np.allclose(R_batch[i], R_ref, atol=1e-12)
+
+    r_out, p_out, y_out = _batch_cam_to_enu_to_rpy(R_batch)
+    R_roundtrip = _batch_rpy_to_cam_to_enu(r_out, p_out, y_out)
+    assert np.allclose(R_roundtrip, R_batch, atol=1e-12)
+
+    rvecs = _batch_matrix_to_rodrigues(R_batch)
+    R_back = _batch_rodrigues_to_matrix(rvecs)
+    assert np.allclose(R_back, R_batch, atol=1e-12)
+    for i in range(len(rolls)):
+        assert np.allclose(rvecs[i], matrix_to_rodrigues(R_batch[i]), atol=1e-11)
