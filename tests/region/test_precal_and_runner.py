@@ -394,6 +394,9 @@ def test_runner_cli_flags_and_stages_ordering():
         "mesh_ortho",
         "calibrate_outputs",
         "provenance",
+        "quality",
+        "synthetic_flights",
+        "publish_viewer",
     ]
     ap = build_arg_parser()
     args = ap.parse_args(
@@ -411,8 +414,11 @@ def test_runner_cli_flags_and_stages_ordering():
             "--flight-records", "/raw/f1", "/raw/f3",
             "--raw-flights-dir", "/raw",
             "--skip-gt-refinement",
+            "--review-dir", "/tmp/review",
+            "--review-variant", "odm_v2_test",
+            "--review-label", "Test Run",
             "--from-stage", "geolock",
-            "--stop-after", "calibrate_outputs",
+            "--stop-after", "publish_viewer",
         ]
     )
     assert args.no_precal_pass is False
@@ -424,5 +430,74 @@ def test_runner_cli_flags_and_stages_ordering():
     assert args.flight_records == ["/raw/f1", "/raw/f3"]
     assert args.raw_flights_dir == "/raw"
     assert args.skip_gt_refinement is True
+    assert args.review_dir == "/tmp/review"
+    assert args.review_variant == "odm_v2_test"
+    assert args.review_label == "Test Run"
     assert args.from_stage == "geolock"
-    assert args.stop_after == "calibrate_outputs"
+    assert args.stop_after == "publish_viewer"
+
+
+def test_select_best_flight_for_synth_prefers_highest_lock_with_video(tmp_path):
+    from scene_recon.region.odm_v2.viewer_publish import select_best_flight_for_synth
+
+    ws = tmp_path / "site_ws"
+    cal = ws / "calibrated_camera"
+    cal.mkdir(parents=True)
+    f1_csv = cal / "gt_S1.refined.csv"
+    f2_csv = cal / "gt_S2.refined.csv"
+    f1_csv.write_text("TimeUS\n")
+    f2_csv.write_text("TimeUS\n")
+    f1_vid = tmp_path / "S1.mp4"
+    f1_vid.write_bytes(b"mp4")
+
+    report = {
+        "per_flight_localization": {
+            "f1": {
+                "stream": "S1",
+                "airborne_visual_localization_pct": 92.5,
+                "video_path": str(f1_vid),
+                "artifacts": {"refined_csv": str(f1_csv)},
+            },
+            "f2": {
+                "stream": "S2",
+                "airborne_visual_localization_pct": 99.0,
+                "video_path": str(tmp_path / "missing.mp4"),
+                "artifacts": {"refined_csv": str(f2_csv)},
+            },
+        }
+    }
+    (cal / "camera_calibration_report.json").write_text(json.dumps(report))
+
+    csv_p, vid_p, reason = select_best_flight_for_synth(ws)
+    assert csv_p == f1_csv
+    assert vid_p == f1_vid
+    assert "f1" in reason
+
+
+def test_publish_viewer_idempotent_video_copy_and_skip_on_matching_mesh(tmp_path):
+    from scene_recon.region.odm_v2.viewer_publish import publish_workspace_to_review_viewer
+
+    ws = tmp_path / "ws"
+    (ws / "odm_input").mkdir(parents=True)
+    (ws / "odm_input" / "provenance.json").write_text(json.dumps({"mesh_sha256": "abc123"}))
+    (ws / "synthetic_flights").mkdir(parents=True)
+    (ws / "synthetic_flights" / "gt_original.mp4").write_bytes(b"fake_mp4")
+    (ws / "synthetic_flights" / "eitan-videos.json").write_text('{"clips": []}')
+
+    rev = tmp_path / "recon-review"
+    (rev / "compose.yml").parent.mkdir(parents=True)
+    (rev / "compose.yml").write_text("services: {}\n")
+    cat = rev / "data" / "media" / "review-sites"
+    cat.mkdir(parents=True)
+    (cat / "eitan.json").write_text(
+        json.dumps({"site": "eitan", "project": 1, "tasks": {"odm_v2_main": {"id": "t1"}}})
+    )
+    meta = rev / "data" / "media" / "project" / "1" / "task" / "t1" / "assets"
+    meta.mkdir(parents=True)
+    (meta / "review-import.json").write_text(json.dumps({"mesh_sha256": "abc123"}))
+
+    res = publish_workspace_to_review_viewer(ws, "eitan", review_dir=rev, variant="odm_v2_main")
+    assert res["status"] == "completed"
+    assert res["viewer_import"]["status"] == "already_imported"
+    assert (rev / "data" / "media" / "review-videos" / "eitan" / "gt_original.mp4").is_file()
+    assert (cat / "eitan-videos.json").is_file()

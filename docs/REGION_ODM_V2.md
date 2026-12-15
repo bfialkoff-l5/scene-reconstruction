@@ -105,6 +105,10 @@ prep -> sparse -> selfcal -> gate -> geolock -> undistort -> dense -> mesh_ortho
 - **Dense / Mesh / Texturing Defaults & 3D Quality Metrics (`run_openmvs_dense.py`, `mesh_quality.py`, `flythrough_quality.py`):**
   - Default Stage 7–8 recipe uses 3-view OpenMVS fusion (`--number-views-fuse 3`), skips the destructive per-tile `-20` visibility filter (`--openmvs-filter-th 0`) in favor of ODM `FPCFilter --pc-filter 3.0`, and enables `--texturing-keep-unseen-faces` in Stage 8 (cuts treetop erosion 8.8× and eliminates low-altitude unseen-face holes).
 - Stage 10 (`provenance`) embeds `precal_intrinsics`, `geolock_4dof`, and `calibrated_camera` summaries into `odm_input/provenance.json`.
+- **Stage 11–13 Unified Quality Audit, Synthetic Flights & Direct Viewer Publish (`viewer_publish.py`):**
+  - Stage 11 (`quality`): runs `mesh_quality.evaluate_workspace` + GPU `flythrough_quality.run_flythrough_probe` into `<workspace>/mesh_quality/` (skip with `--skip-mesh-quality`).
+  - Stage 12 (`synthetic_flights`): auto-selects the highest-lock refined flight (`calibrated_camera/gt_<stream>.refined.csv` + `<stream>.mp4`) and renders the 4-clip GPU video suite (`gt_original` side-by-side Real vs Synthetic, `gt_lower_1`, `gt_lower_2`, `novel_figure8`) into `<workspace>/synthetic_flights/` (skip with `--skip-synthetic-flights`).
+  - Stage 13 (`publish_viewer`): idempotently publishes the orthophoto, point cloud, textured 3D mesh, and flight videos into the live WebODM review wrapper (`--review-dir /home/ubuntu/recon-review`, `--review-variant`, `--review-label`) without editing `compose.yml` or restarting containers (skip with `--skip-publish-viewer`).
 
 ### New CLI Flags
 
@@ -119,6 +123,11 @@ prep -> sparse -> selfcal -> gate -> geolock -> undistort -> dense -> mesh_ortho
 | `--flight-records` | `[]` | Explicit raw flight directory paths (`<stream>.mp4` + `gt_<stream>.csv`) |
 | `--raw-flights-dir` | `""` | Parent directory containing `<flight_slug>/` subdirs auto-matched to registered flights |
 | `--skip-gt-refinement` | `False` | Export `cameras.refined.json`, `intrinsicK.refined.csv`, and `refined_extrinsics.csv` only |
+| `--skip-mesh-quality` | `False` | Skip Stage 11 (`quality`) 3D mesh & GPU flythrough audit |
+| `--skip-synthetic-flights` | `False` | Skip Stage 12 (`synthetic_flights`) GPU video suite |
+| `--review-dir` | `/home/ubuntu/recon-review` | WebODM review wrapper directory for Stage 13 (`publish_viewer`) |
+| `--review-variant` | `odm_v2_main` | Variant key in WebODM review catalog |
+| `--skip-publish-viewer` | `False` | Skip Stage 13 (`publish_viewer`) |
 
 ### Verified 5-Flight Eitan E2E Integration (Stock `opendronemap/odm:3.6.1-gpu`, 2026-12-13)
 

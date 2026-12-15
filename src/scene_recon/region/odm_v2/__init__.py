@@ -15,6 +15,9 @@ STAGES = [
     "mesh_ortho",
     "calibrate_outputs",
     "provenance",
+    "quality",
+    "synthetic_flights",
+    "publish_viewer",
 ]
 
 # Stock image that supersedes the never-published 3.6.0-gpu tag.

@@ -33,6 +33,9 @@ def test_default_image_is_stock_36_1_gpu_not_rotprior():
         "mesh_ortho",
         "calibrate_outputs",
         "provenance",
+        "quality",
+        "synthetic_flights",
+        "publish_viewer",
     ]
 
 

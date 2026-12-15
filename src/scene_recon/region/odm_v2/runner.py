@@ -696,8 +696,55 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--mesh-octree-depth", type=int, default=12)
     ap.add_argument("--mesh-size", type=int, default=2000000)
     ap.add_argument("--orthophoto-resolution", type=float, default=5.0)
+    # Stage 11–13: Unified quality audit, synthetic flight videos, and direct WebODM viewer publish
+    ap.add_argument(
+        "--skip-mesh-quality",
+        action="store_true",
+        help="Skip Stage 11 (3D mesh / canopy / texture / GPU flythrough quality audit)",
+    )
+    ap.add_argument(
+        "--skip-synthetic-flights",
+        action="store_true",
+        help="Skip Stage 12 (GPU synthetic flight & Real-vs-Synthetic comparison videos)",
+    )
+    ap.add_argument(
+        "--synth-gt-csv",
+        default="",
+        help="Optional explicit GT CSV for Stage 12 synthetic flights (default: auto-pick best refined flight)",
+    )
+    ap.add_argument(
+        "--synth-gt-video",
+        default="",
+        help="Optional explicit raw drone MP4 for Stage 12 side-by-side comparison",
+    )
+    ap.add_argument(
+        "--synth-duration-s",
+        type=float,
+        default=30.0,
+        help="Duration in seconds for each synthetic flight clip (default: 30.0)",
+    )
+    ap.add_argument(
+        "--review-dir",
+        default="/home/ubuntu/recon-review",
+        help="Path to WebODM review directory for Stage 13 direct publish (empty string to skip)",
+    )
+    ap.add_argument(
+        "--review-variant",
+        default="odm_v2_main",
+        help="Variant key under which to publish in WebODM review catalog (default: odm_v2_main)",
+    )
+    ap.add_argument(
+        "--review-label",
+        default="",
+        help="Optional display label in WebODM review dropdown",
+    )
+    ap.add_argument(
+        "--skip-publish-viewer",
+        action="store_true",
+        help="Skip Stage 13 (direct publish to WebODM review viewer)",
+    )
     ap.add_argument("--from-stage", choices=STAGES, default="prep")
-    ap.add_argument("--stop-after", choices=STAGES, default="provenance")
+    ap.add_argument("--stop-after", choices=STAGES, default="publish_viewer")
     return ap
 
 
@@ -1395,6 +1442,72 @@ def main(argv: Sequence[str] | None = None):
         print(f"[{ts()}] Wrote {prov_path}", flush=True)
 
         timings["8_provenance"] = round(time.time() - t0, 2)
+        save_timings(workspace, timings)
+        write_consolidated_benchmark(workspace, odm_input, timings, args.threads)
+
+    # =========================================================================
+    # STAGE 11: 3D MESH, CANOPY, TEXTURE & GPU FLYTHROUGH QUALITY AUDIT
+    # =========================================================================
+    if should_run("quality") and not args.skip_mesh_quality:
+        t0 = time.time()
+        print(f"\n[{ts()}] ==================== STAGE 11: QUALITY AUDIT ====================", flush=True)
+        from . import mesh_quality, viewer_publish
+
+        mq_out = Path(workspace) / "mesh_quality"
+        dtm_p = Path(args.reference_dtm_gpkg) if args.reference_dtm_gpkg and os.path.isfile(args.reference_dtm_gpkg) else None
+        mq_report = mesh_quality.evaluate_workspace(
+            Path(workspace), dtm_gpkg=dtm_p, out_dir=mq_out, save_maps=True
+        )
+        if host_gpu_available() and viewer_publish.docker_image_exists(viewer_publish.DEFAULT_RENDER_IMAGE):
+            from .flythrough_quality import run_flythrough_probe
+
+            ft_report = run_flythrough_probe(Path(workspace), out_dir=mq_out)
+            mq_report["flythrough"] = ft_report
+        (mq_out / "mesh_quality_report.json").write_text(json.dumps(mq_report, indent=2) + "\n", encoding="utf-8")
+        (mq_out / "mesh_quality_report.md").write_text(mesh_quality.format_markdown_report(mq_report), encoding="utf-8")
+        print(f"[{ts()}] Wrote 3D mesh & flythrough quality report -> {mq_out}", flush=True)
+        timings["9_quality"] = round(time.time() - t0, 2)
+        save_timings(workspace, timings)
+
+    # =========================================================================
+    # STAGE 12: GPU SYNTHETIC FLIGHTS & REAL-VS-SYNTHETIC COMPARISON VIDEOS
+    # =========================================================================
+    if should_run("synthetic_flights") and not args.skip_synthetic_flights:
+        t0 = time.time()
+        print(f"\n[{ts()}] ==================== STAGE 12: SYNTHETIC FLIGHTS ====================", flush=True)
+        from . import viewer_publish
+
+        sf_res = viewer_publish.render_workspace_synthetic_flights(
+            Path(workspace),
+            args.site,
+            gt_csv=args.synth_gt_csv or None,
+            gt_video=args.synth_gt_video or None,
+            duration_s=args.synth_duration_s,
+        )
+        print(f"[{ts()}] Synthetic flights result: {json.dumps(sf_res)}", flush=True)
+        timings["10_synthetic_flights"] = round(time.time() - t0, 2)
+        save_timings(workspace, timings)
+
+    # =========================================================================
+    # STAGE 13: DIRECT PUBLISH TO WEBODM REVIEW VIEWER
+    # =========================================================================
+    if should_run("publish_viewer") and not args.skip_publish_viewer and args.review_dir:
+        t0 = time.time()
+        print(f"\n[{ts()}] ==================== STAGE 13: PUBLISH VIEWER ====================", flush=True)
+        from . import viewer_publish
+
+        pub_res = viewer_publish.publish_workspace_to_review_viewer(
+            Path(workspace),
+            args.site,
+            review_dir=args.review_dir,
+            variant=args.review_variant,
+            label=args.review_label,
+            publish_videos=True,
+        )
+        print(f"[{ts()}] Viewer publish result: {json.dumps(pub_res)}", flush=True)
+        if pub_res.get("viewer_url"):
+            print(f"[{ts()}] View directly at: {pub_res['viewer_url']}", flush=True)
+        timings["11_publish_viewer"] = round(time.time() - t0, 2)
         save_timings(workspace, timings)
         write_consolidated_benchmark(workspace, odm_input, timings, args.threads)
 
