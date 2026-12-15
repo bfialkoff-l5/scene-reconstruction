@@ -30,9 +30,13 @@ Stages (individually resumable via --from-stage / --stop-after):
                          `export_openmvs`.
   7. dense             : OpenMVS GPU 960px depthmaps + `--sub-scene-area 120000` split + per-tile
                          fusion & `-20` visibility filter + raw & filtered PLY merge.
-  8. mesh_ortho        : ODM `--rerun-from odm_filterpoints --end-with odm_meshing` (12 threads)
-                         followed by ODM `--rerun-from mvs_texturing` (6 threads, 54g RAM limit)
-                         for 3D + 2.5D textured meshes, georeferenced LAZ, and 5 cm GeoTIFF ortho.
+  8. mesh_ortho        : Default `openmvs_graphcut`: ODM `--skip-3dmodel` filterpoints + 2.5D
+                         mesh -> OpenMVS Delaunay Graph-Cut `ReconstructMesh` (+ GPU `RefineMesh`
+                         L1 + hole-free outer-skirt trim) -> GPU Face-ID Z-Buffer custom datacost
+                         (`-D custom_datacost.spt`) + stock `texrecon` (`--skip_global_seam_leveling`)
+                         -> ODM `--rerun-from mvs_texturing --skip-3dmodel` for 2.5D texturing,
+                         georeferenced LAZ, and 5 cm GeoTIFF ortho. Legacy `--mesh-method poisson`
+                         remains supported.
   9. calibrate_outputs : Export refined Brown intrinsics (`cameras.refined.json`,
                          `intrinsicK.refined.csv`), keyframe poses (`refined_extrinsics.csv`),
                          and optional zero-shortcut per-frame `gt_<stream>.refined.csv` visual
@@ -596,6 +600,117 @@ def run_precal_intrinsics_pass(
     return report
 
 
+def build_texrecon_3d_cmd(
+    *,
+    nvm_ctr: str = "/datasets/odm_input/opensfm/undistorted/reconstruction.nvm",
+    mesh_ctr: str = "/datasets/odm_input/odm_meshing/odm_mesh.ply",
+    out_prefix_ctr: str = "/datasets/odm_input/odm_texturing/odm_textured_model_geo",
+    datacost_spt_ctr: str | None = "/datasets/odm_input/odm_texturing/custom_datacost.spt",
+    keep_unseen_faces: bool = True,
+    skip_global_seam_leveling: bool = True,
+    tex_threads: int = 6,
+    max_texture_size: int = 8192,
+) -> list[str]:
+    """Build stock `/code/SuperBuild/install/bin/texrecon` argument list for 3D texturing."""
+    cmd = [nvm_ctr, mesh_ctr, out_prefix_ctr]
+    if datacost_spt_ctr:
+        cmd += ["-D", datacost_spt_ctr]
+    else:
+        cmd += ["-d", "gmi", "-o", "gauss_clamping"]
+    cmd += ["-t", "none", "--no_intermediate_results"]
+    if keep_unseen_faces:
+        cmd.append("--keep_unseen_faces")
+    if skip_global_seam_leveling:
+        cmd.append("--skip_global_seam_leveling")
+    cmd += [
+        f"--num_threads={int(tex_threads)}",
+        f"--max_texture_size={int(max_texture_size)}",
+    ]
+    return cmd
+
+
+def _run_custom_3d_texturing(
+    *,
+    workspace: str,
+    odm_input: str,
+    args: argparse.Namespace,
+) -> dict[str, Any]:
+    """Run optional GPU v3 custom datacost (-D .spt) + stock 3D texrecon + legacy .mtl copy."""
+    from . import texrecon_datacost, viewer_publish
+
+    tex_dir = Path(odm_input) / "odm_texturing"
+    # Clean stale texture atlases/OBJ/MTL from prior runs so no orphaned PNGs remain
+    if tex_dir.is_dir():
+        shutil.rmtree(tex_dir, ignore_errors=True)
+    tex_dir.mkdir(parents=True, exist_ok=True)
+
+    mesh_ply = Path(odm_input) / "odm_meshing" / "odm_mesh.ply"
+    spt_host = tex_dir / "custom_datacost.spt"
+    spt_ctr: str | None = None
+    datacost_stats: dict[str, Any] | None = None
+
+    if args.custom_texrecon_datacost:
+        gpu_ok = host_gpu_available()
+        img_ok = viewer_publish.docker_image_exists(texrecon_datacost.DEFAULT_RENDER_IMAGE)
+        if gpu_ok and img_ok:
+            print(
+                f"[{ts()}] Building GPU custom texrecon datacost (max_angle_deg={args.texrecon_max_angle_deg}) -> {spt_host}",
+                flush=True,
+            )
+            datacost_stats = texrecon_datacost.build_texrecon_datacost_in_docker(
+                odm_input=odm_input,
+                mesh_ply=mesh_ply,
+                out_spt=spt_host,
+                docker_image=texrecon_datacost.DEFAULT_RENDER_IMAGE,
+                memory=args.docker_memory,
+                max_angle_deg=args.texrecon_max_angle_deg,
+                log_path=os.path.join(workspace, "texrecon_datacost.log"),
+            )
+            spt_ctr = "/datasets/odm_input/odm_texturing/custom_datacost.spt"
+        else:
+            print(
+                f"[{ts()}] WARNING: --custom-texrecon-datacost requested but skipped "
+                f"(gpu_available={gpu_ok}, render_image_present={img_ok}); "
+                f"falling back to stock texrecon -d gmi -o gauss_clamping.",
+                flush=True,
+            )
+
+    tex_cmd = build_texrecon_3d_cmd(
+        datacost_spt_ctr=spt_ctr,
+        keep_unseen_faces=bool(args.texturing_keep_unseen_faces),
+        skip_global_seam_leveling=bool(args.texturing_skip_global_seam_leveling),
+        tex_threads=int(args.tex_threads),
+        max_texture_size=8192,
+    )
+    docker_run(
+        args.docker_image,
+        workspace,
+        tex_cmd,
+        entrypoint="/code/SuperBuild/install/bin/texrecon",
+        gpus=False,
+        memory=args.docker_memory,
+        log_path=os.path.join(workspace, "odm_tex3d.log"),
+    )
+
+    # Match ODM mvstex.py compatibility contract: copy odm_textured_model_geo.mtl -> odm_textured_model.mtl
+    geo_mtl = tex_dir / "odm_textured_model_geo.mtl"
+    if geo_mtl.is_file():
+        shutil.copy2(geo_mtl, tex_dir / "odm_textured_model.mtl")
+
+    # Reclaim large (~350-500 MB) binary .spt once texrecon succeeds while keeping .stats.json for provenance
+    geo_obj = tex_dir / "odm_textured_model_geo.obj"
+    if geo_obj.is_file() and spt_host.is_file():
+        try:
+            spt_host.unlink()
+        except OSError:
+            pass
+
+    return {
+        "used_custom_datacost": spt_ctr is not None,
+        "datacost_stats": datacost_stats,
+    }
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Site-agnostic Region ODM v2 from-scratch pipeline runner")
     ap.add_argument("--site", required=True, help="Site name (e.g. eitan, bislah, ashkelon)")
@@ -686,6 +801,60 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--number-views-fuse", type=int, default=3)
     ap.add_argument("--openmvs-filter-th", type=int, default=0, help="OpenMVS --filter-point-cloud threshold (0 = skip -20 canopy-loss filter)")
     ap.add_argument("--pc-filter", type=float, default=3.0, help="ODM FPCFilter --std threshold")
+    ap.add_argument(
+        "--mesh-method",
+        choices=("openmvs_graphcut", "poisson"),
+        default="openmvs_graphcut",
+        help="3D surface meshing backend (default: openmvs_graphcut; legacy: poisson)",
+    )
+    ap.add_argument(
+        "--mesh-target-faces",
+        type=int,
+        default=3500000,
+        help="Target triangle count for OpenMVS Delaunay Graph-Cut ReconstructMesh (default: 3500000)",
+    )
+    ap.add_argument(
+        "--mesh-min-point-distance",
+        type=float,
+        default=2.5,
+        help="OpenMVS ReconstructMesh --min-point-distance (default: 2.5)",
+    )
+    ap.add_argument(
+        "--mesh-smooth",
+        type=int,
+        default=1,
+        help="OpenMVS ReconstructMesh --smooth iterations (default: 1)",
+    )
+    ap.add_argument(
+        "--refine-mesh",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Run GPU OpenMVS RefineMesh (--resolution-level 1) after Graph-Cut ReconstructMesh (default: True)",
+    )
+    ap.add_argument(
+        "--trim-outer-skirt",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Apply hole-free full-footprint outer-skirt & underground-plunge trim to 3D mesh (default: True)",
+    )
+    ap.add_argument(
+        "--custom-texrecon-datacost",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Build GPU Face-ID Z-Buffer + Photometric Consensus .spt datacost (-D) for 3D texrecon (default: True)",
+    )
+    ap.add_argument(
+        "--texrecon-max-angle-deg",
+        type=float,
+        default=85.0,
+        help="Maximum incidence angle (deg) admitted by custom texrecon datacost (default: 85.0)",
+    )
+    ap.add_argument(
+        "--texturing-skip-global-seam-leveling",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Pass --skip_global_seam_leveling to 3D texrecon (default: True)",
+    )
     ap.add_argument(
         "--texturing-keep-unseen-faces",
         action=argparse.BooleanOptionalAction,
@@ -1119,10 +1288,16 @@ def main(argv: Sequence[str] | None = None):
         save_timings(workspace, timings)
 
     # =========================================================================
-    # STAGE 8: ODM FILTERPOINTS -> MESHING (12T) -> TEXTURING/GEOREF/ORTHO (6T)
+    # STAGE 8: FILTERPOINTS -> 3D MESHING (OPENMVS / POISSON) -> 3D TEXTURING -> 2.5D/GEOREF/ORTHO
     # =========================================================================
     if should_run("mesh_ortho"):
-        print(f"\n[{ts()}] ==================== STAGE 8: MESHING, TEXTURING & ORTHO ====================", flush=True)
+        print(
+            f"\n[{ts()}] ==================== STAGE 8: MESHING, TEXTURING & ORTHO "
+            f"(mesh_method={args.mesh_method}) ====================",
+            flush=True,
+        )
+        from . import openmvs_mesh
+
         common_odm_flags = [
             "--project-path", "/datasets",
             "odm_input",
@@ -1140,38 +1315,138 @@ def main(argv: Sequence[str] | None = None):
             "--skip-report",
         ]
 
-        # 7a: odm_filterpoints -> odm_meshing at 12 threads
-        t0 = time.time()
-        docker_run(
-            args.docker_image,
-            workspace,
-            common_odm_flags + [
-                "--rerun-from", "odm_filterpoints",
-                "--end-with", "odm_meshing",
-                "--max-concurrency", str(args.mvs_threads),
-            ],
-            gpus=True,
-            memory=args.docker_memory,
-            log_path=os.path.join(workspace, "odm_mesh_m20.log"),
-        )
-        timings["7a_filter_and_mesh"] = round(time.time() - t0, 2)
-        save_timings(workspace, timings)
+        if args.mesh_method == "openmvs_graphcut":
+            # 8a: ODM odm_filterpoints -> odm_meshing with --skip-3dmodel (skip wasted PoissonRecon)
+            t0 = time.time()
+            docker_run(
+                args.docker_image,
+                workspace,
+                common_odm_flags + [
+                    "--skip-3dmodel",
+                    "--rerun-from", "odm_filterpoints",
+                    "--end-with", "odm_meshing",
+                    "--max-concurrency", str(args.mvs_threads),
+                ],
+                gpus=True,
+                memory=args.docker_memory,
+                log_path=os.path.join(workspace, "odm_mesh_m20.log"),
+            )
+            timings["7a1_filter_and_25dmesh"] = round(time.time() - t0, 2)
+            save_timings(workspace, timings)
 
-        # 7b: mvs_texturing -> odm_georeferencing -> odm_dem -> odm_orthophoto at 6 threads (OOM-safe on 60 GiB RAM)
-        t1 = time.time()
-        docker_run(
-            args.docker_image,
-            workspace,
-            common_odm_flags + [
-                "--rerun-from", "mvs_texturing",
-                "--max-concurrency", str(args.tex_threads),
-            ],
-            gpus=True,
-            memory=args.docker_memory,
-            log_path=os.path.join(workspace, "odm_tex_ortho_m20.log"),
-        )
-        timings["7b_tex_georef_ortho"] = round(time.time() - t1, 2)
-        save_timings(workspace, timings)
+            # 8b: OpenMVS Delaunay Graph-Cut ReconstructMesh -> optional GPU RefineMesh -> optional skirt trim
+            t_mvs = time.time()
+            openmvs_mesh.build_openmvs_mesh(
+                workspace,
+                docker_image=args.docker_image,
+                docker_memory=args.docker_memory,
+                threads=args.mvs_threads,
+                number_views_fuse=args.number_views_fuse,
+                target_faces=args.mesh_target_faces,
+                min_point_distance=args.mesh_min_point_distance,
+                smooth=args.mesh_smooth,
+                refine_mesh=bool(args.refine_mesh),
+                trim_outer_skirt=bool(args.trim_outer_skirt),
+                log_path=os.path.join(workspace, "openmvs_3d_mesh.log"),
+                docker_exec=docker_run,
+            )
+            timings["7a2_openmvs_3d_mesh"] = round(time.time() - t_mvs, 2)
+            save_timings(workspace, timings)
+
+            # 8c: 3D texturing (GPU custom datacost -D .spt + stock texrecon + legacy .mtl copy)
+            t_tex3d = time.time()
+            _run_custom_3d_texturing(
+                workspace=workspace,
+                odm_input=odm_input,
+                args=args,
+            )
+            timings["7b1_3d_texturing"] = round(time.time() - t_tex3d, 2)
+            save_timings(workspace, timings)
+
+            # 8d: ODM 2.5D texturing -> odm_georeferencing (LAZ) -> odm_dem -> 5cm odm_orthophoto
+            # Verified in ODM 3.6.1: --skip-3dmodel never touches odm_texturing/odm_textured_model_geo.obj.
+            t1 = time.time()
+            docker_run(
+                args.docker_image,
+                workspace,
+                common_odm_flags + [
+                    "--skip-3dmodel",
+                    "--rerun-from", "mvs_texturing",
+                    "--max-concurrency", str(args.tex_threads),
+                ],
+                gpus=True,
+                memory=args.docker_memory,
+                log_path=os.path.join(workspace, "odm_tex_ortho_m20.log"),
+            )
+            timings["7b2_25d_georef_ortho"] = round(time.time() - t1, 2)
+            save_timings(workspace, timings)
+        else:
+            # Legacy --mesh-method poisson path (with optional outer-skirt trim & custom datacost)
+            t0 = time.time()
+            docker_run(
+                args.docker_image,
+                workspace,
+                common_odm_flags + [
+                    "--rerun-from", "odm_filterpoints",
+                    "--end-with", "odm_meshing",
+                    "--max-concurrency", str(args.mvs_threads),
+                ],
+                gpus=True,
+                memory=args.docker_memory,
+                log_path=os.path.join(workspace, "odm_mesh_m20.log"),
+            )
+            if args.trim_outer_skirt:
+                mesh_ply = Path(odm_input) / "odm_meshing" / "odm_mesh.ply"
+                pc_ply = Path(odm_input) / "odm_filterpoints" / "point_cloud.ply"
+                tmp_trimmed = mesh_ply.with_suffix(".trimmed.tmp.ply")
+                openmvs_mesh.trim_mesh_outer_skirt(mesh_ply, pc_ply, tmp_trimmed)
+                os.replace(tmp_trimmed, mesh_ply)
+            timings["7a_filter_and_mesh"] = round(time.time() - t0, 2)
+            save_timings(workspace, timings)
+
+            if args.custom_texrecon_datacost:
+                t_tex3d = time.time()
+                _run_custom_3d_texturing(
+                    workspace=workspace,
+                    odm_input=odm_input,
+                    args=args,
+                )
+                timings["7b1_3d_texturing"] = round(time.time() - t_tex3d, 2)
+                save_timings(workspace, timings)
+
+                t1 = time.time()
+                docker_run(
+                    args.docker_image,
+                    workspace,
+                    common_odm_flags + [
+                        "--skip-3dmodel",
+                        "--rerun-from", "mvs_texturing",
+                        "--max-concurrency", str(args.tex_threads),
+                    ],
+                    gpus=True,
+                    memory=args.docker_memory,
+                    log_path=os.path.join(workspace, "odm_tex_ortho_m20.log"),
+                )
+                timings["7b2_25d_georef_ortho"] = round(time.time() - t1, 2)
+                save_timings(workspace, timings)
+            else:
+                t1 = time.time()
+                poisson_tex_flags = list(common_odm_flags)
+                if args.texturing_skip_global_seam_leveling:
+                    poisson_tex_flags.append("--texturing-skip-global-seam-leveling")
+                docker_run(
+                    args.docker_image,
+                    workspace,
+                    poisson_tex_flags + [
+                        "--rerun-from", "mvs_texturing",
+                        "--max-concurrency", str(args.tex_threads),
+                    ],
+                    gpus=True,
+                    memory=args.docker_memory,
+                    log_path=os.path.join(workspace, "odm_tex_ortho_m20.log"),
+                )
+                timings["7b_tex_georef_ortho"] = round(time.time() - t1, 2)
+                save_timings(workspace, timings)
 
     # =========================================================================
     # STAGE 9: CALIBRATED CAMERA ARTIFACTS & PER-FRAME GT VISUAL LOCALIZATION
@@ -1400,6 +1675,21 @@ def main(argv: Sequence[str] | None = None):
                 f"p1={cam_conv['p1']:.5f}, p2={cam_conv['p2']:.5f})."
             )
 
+        mesh_tag = (
+            f"openmvs-gc{args.mesh_target_faces // 1000}k"
+            + ("-refL1" if args.refine_mesh else "")
+            if args.mesh_method == "openmvs_graphcut"
+            else f"poisson-d{args.mesh_octree_depth}"
+        )
+        openmvs_mesh_sum: dict[str, Any] = {}
+        omvs_sum_path = os.path.join(workspace, "openmvs_mesh_summary.json")
+        if os.path.isfile(omvs_sum_path):
+            openmvs_mesh_sum = json.load(open(omvs_sum_path))
+        datacost_sum: dict[str, Any] = {}
+        dc_sum_path = os.path.join(odm_input, "odm_texturing", "custom_datacost.stats.json")
+        if os.path.isfile(dc_sum_path):
+            datacost_sum = json.load(open(dc_sum_path))
+
         provenance = {
             "site": args.site,
             "source_run": workspace,
@@ -1412,6 +1702,10 @@ def main(argv: Sequence[str] | None = None):
             "cloud_role": (
                 f"odm-repaired-openmvs-{args.depthmap_resolution}-nvf{args.number_views_fuse}"
                 f"-f{args.openmvs_filter_th}-fpc{args.pc_filter:g}"
+                f"-{mesh_tag}"
+                + ("-skirttrim" if args.trim_outer_skirt else "")
+                + ("-datacostv3" if args.custom_texrecon_datacost else "")
+                + ("-nogsl" if args.texturing_skip_global_seam_leveling else "")
                 + ("-keepunseen" if args.texturing_keep_unseen_faces else "")
             ),
             "fast_mode": fast_mode,
@@ -1421,8 +1715,17 @@ def main(argv: Sequence[str] | None = None):
                 "number_views_fuse": args.number_views_fuse,
                 "openmvs_filter_th": args.openmvs_filter_th,
                 "pc_filter": args.pc_filter,
+                "mesh_method": args.mesh_method,
+                "mesh_target_faces": args.mesh_target_faces,
+                "mesh_min_point_distance": args.mesh_min_point_distance,
+                "mesh_smooth": args.mesh_smooth,
+                "refine_mesh": bool(args.refine_mesh),
+                "trim_outer_skirt": bool(args.trim_outer_skirt),
                 "mesh_octree_depth": args.mesh_octree_depth,
                 "mesh_size": args.mesh_size,
+                "custom_texrecon_datacost": bool(args.custom_texrecon_datacost),
+                "texrecon_max_angle_deg": float(args.texrecon_max_angle_deg),
+                "texturing_skip_global_seam_leveling": bool(args.texturing_skip_global_seam_leveling),
                 "texturing_keep_unseen_faces": bool(args.texturing_keep_unseen_faces),
             },
             "camera_calibration": {
@@ -1436,6 +1739,10 @@ def main(argv: Sequence[str] | None = None):
             "geolock_4dof": geolock_prov,
             "calibrated_camera": cal_prov,
         }
+        if openmvs_mesh_sum:
+            provenance["openmvs_mesh_summary"] = openmvs_mesh_sum
+        if datacost_sum:
+            provenance["texrecon_datacost_summary"] = datacost_sum
         prov_path = os.path.join(odm_input, "provenance.json")
         with open(prov_path, "w") as f:
             json.dump(provenance, f, indent=2)

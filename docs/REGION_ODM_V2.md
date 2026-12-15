@@ -102,8 +102,9 @@ prep -> sparse -> selfcal -> gate -> geolock -> undistort -> dense -> mesh_ortho
 - **Stage 9 CUDA GPU + C++17 OpenMP acceleration (`fast_lk_engine.py`, 2026-12-15):**
   - Warp-per-point CUDA GPU 4-level pyramidal Lucas-Kanade (`22×22` shared-memory tile, automatic C++17 OpenMP CPU fallback) tracking 100% of verified OpenSfM tracks, C++17 O(N) hash-table correspondence merger (`merge_fwd_bwd_fast`), C++17 binary `tracks.csv` parser (`parse_tracks_v102_fast`) hoisted once per site in `runner.py`, LPT bracket scheduling with zero H.264 backward seeks, coarse-to-fine strided RootSIFT probing + GPU LK propagation, vectorized VI polish & CSV export.
   - Verified on full flights (NVIDIA L4 + 16 vCPU): **Dvira F1** (`AvatarS0054`, 16,394 rows) **1,526.1 s → 91.4 s (`16.7×`)**, lock `87.40% → 87.69%`, med reproj `0.673 → 0.660 px`, med pose delta `0.015 m / 0.006°`; **Eitan F1** (`AvatarS0093`, 13,856 rows) **599.5 s → 76.2 s (`7.9×`)**, lock `99.34% → 99.38%`, med reproj `0.788 → 0.788 px`, med pose delta `0.027 m / 0.011°`.
-- **Dense / Mesh / Texturing Defaults & 3D Quality Metrics (`run_openmvs_dense.py`, `mesh_quality.py`, `flythrough_quality.py`):**
-  - Default Stage 7–8 recipe uses 3-view OpenMVS fusion (`--number-views-fuse 3`), skips the destructive per-tile `-20` visibility filter (`--openmvs-filter-th 0`) in favor of ODM `FPCFilter --pc-filter 3.0`, and enables `--texturing-keep-unseen-faces` in Stage 8 (cuts treetop erosion 8.8× and eliminates low-altitude unseen-face holes).
+- **Dense / Mesh / Texturing Defaults & 3D Quality Metrics (`run_openmvs_dense.py`, `openmvs_mesh.py`, `texrecon_datacost.py`, `mesh_quality.py`, `flythrough_quality.py`):**
+  - Default Stage 7 uses 3-view OpenMVS fusion (`--number-views-fuse 3`) and skips the destructive per-tile `-20` visibility filter (`--openmvs-filter-th 0`) in favor of ODM `FPCFilter --pc-filter 3.0`.
+  - Default Stage 8 (`--mesh-method openmvs_graphcut`) runs ODM `--skip-3dmodel` for `odm_filterpoints` + `odm_25dmesh`, builds the 3D surface via OpenMVS cached-depthmap fusion + Delaunay Graph-Cut `ReconstructMesh` (`--min-point-distance 2.5 --smooth 1 --target-face-num 3500000`) + GPU `RefineMesh` (`--resolution-level 1`, `--refine-mesh`) + hole-free full-footprint outer-skirt trim (`--trim-outer-skirt`), textures it via GPU ModernGL Face-ID Z-Buffer custom `-D .spt` (`--custom-texrecon-datacost`, `85°` incidence, TL/TR prop & bottom-margin soft-fallback mask, 3.5σ/55-RGB photometric consensus, oblique bottom-unpenalized GSD+sharpness ranking, `--texturing-skip-global-seam-leveling`, `--texturing-keep-unseen-faces`), and runs ODM `--rerun-from mvs_texturing --skip-3dmodel` for 2.5D texturing, georeferenced LAZ, and 5 cm GeoTIFF orthophoto. Legacy `--mesh-method poisson` and `--no-custom-texrecon-datacost` remain supported.
 - Stage 10 (`provenance`) embeds `precal_intrinsics`, `geolock_4dof`, and `calibrated_camera` summaries into `odm_input/provenance.json`.
 - **Stage 11–13 Unified Quality Audit, Synthetic Flights & Direct Viewer Publish (`viewer_publish.py`):**
   - Stage 11 (`quality`): runs `mesh_quality.evaluate_workspace` + GPU `flythrough_quality.run_flythrough_probe` into `<workspace>/mesh_quality/` (skip with `--skip-mesh-quality`).
@@ -128,6 +129,15 @@ prep -> sparse -> selfcal -> gate -> geolock -> undistort -> dense -> mesh_ortho
 | `--review-dir` | `/home/ubuntu/recon-review` | WebODM review wrapper directory for Stage 13 (`publish_viewer`) |
 | `--review-variant` | `odm_v2_main` | Variant key in WebODM review catalog |
 | `--skip-publish-viewer` | `False` | Skip Stage 13 (`publish_viewer`) |
+| `--mesh-method` | `openmvs_graphcut` | 3D meshing backend (`openmvs_graphcut` or legacy `poisson`) |
+| `--mesh-target-faces` | `3500000` | Target triangle count for OpenMVS `ReconstructMesh` |
+| `--mesh-min-point-distance` | `2.5` | OpenMVS `ReconstructMesh --min-point-distance` (memory-safe on 60 GB RAM) |
+| `--mesh-smooth` | `1` | OpenMVS `ReconstructMesh --smooth` iterations |
+| `--refine-mesh` / `--no-refine-mesh` | `True` | Run GPU OpenMVS `RefineMesh --resolution-level 1` |
+| `--trim-outer-skirt` / `--no-trim-outer-skirt` | `True` | Run hole-free full-footprint outer-skirt & underground-plunge trim |
+| `--custom-texrecon-datacost` / `--no-custom-texrecon-datacost` | `True` | Build GPU Face-ID Z-Buffer + Photometric Consensus `-D .spt` for 3D `texrecon` |
+| `--texrecon-max-angle-deg` | `85.0` | Max view-to-normal incidence angle (deg) admitted in custom `-D` datacost |
+| `--texturing-skip-global-seam-leveling` | `True` | Pass `--skip_global_seam_leveling` to 3D `texrecon` |
 
 ### Verified 5-Flight Eitan E2E Integration (Stock `opendronemap/odm:3.6.1-gpu`, 2026-12-13)
 
