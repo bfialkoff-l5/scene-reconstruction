@@ -427,6 +427,7 @@ def reconstruct_mesh_cmd(
     *,
     in_dense_mvs: str = "/datasets/.tmp/openmvs_mesh/scene_dense_full.mvs",
     out_mesh_mvs: str = "/datasets/.tmp/openmvs_mesh/graphcut.mvs",
+    working_dir: str = "/datasets/odm_input/opensfm/undistorted/openmvs/depthmaps",
     target_faces: int = 3500000,
     min_point_distance: float = 2.5,
     smooth: int = 1,
@@ -434,10 +435,15 @@ def reconstruct_mesh_cmd(
     cuda_device: int = -1,
     verbosity: int = 2,
 ) -> list[str]:
-    """Build OpenMVS Delaunay Graph-Cut `ReconstructMesh` args (`graphcut.mvs` + `graphcut.ply`)."""
+    """Build OpenMVS Delaunay Graph-Cut `ReconstructMesh` args (`graphcut.mvs` + `graphcut.ply`).
+
+    Passes the same `-w` working directory used during `DensifyPointCloud` fusion so OpenMVS
+    resolves relative `../../images/*.tif` paths stored inside `scene_dense_full.mvs`.
+    """
     return [
         "-i", in_dense_mvs,
         "-o", out_mesh_mvs,
+        "-w", working_dir,
         "--min-point-distance", str(float(min_point_distance)),
         "--constant-weight", "1",
         "--remove-spurious", "20",
@@ -457,6 +463,7 @@ def export_mesh_ply_cmd(
     *,
     in_mesh_mvs: str = "/datasets/.tmp/openmvs_mesh/graphcut.mvs",
     out_mesh_ply: str = "/datasets/.tmp/openmvs_mesh/graphcut.ply",
+    working_dir: str = "/datasets/odm_input/opensfm/undistorted/openmvs/depthmaps",
     threads: int = 12,
     cuda_device: int = -1,
 ) -> list[str]:
@@ -464,6 +471,7 @@ def export_mesh_ply_cmd(
     return [
         "-i", in_mesh_mvs,
         "-o", out_mesh_ply,
+        "-w", working_dir,
         "--archive-type", "3",
         "--remove-spurious", "0",
         "--remove-spikes", "0",
@@ -479,6 +487,7 @@ def refine_mesh_cmd(
     *,
     in_mesh_mvs: str = "/datasets/.tmp/openmvs_mesh/graphcut.mvs",
     out_refined_mvs: str = "/datasets/.tmp/openmvs_mesh/refined_L1.mvs",
+    working_dir: str = "/datasets/odm_input/opensfm/undistorted/openmvs/depthmaps",
     resolution_level: int = 1,
     min_resolution: int = 640,
     max_views: int = 8,
@@ -493,6 +502,7 @@ def refine_mesh_cmd(
     return [
         "-i", in_mesh_mvs,
         "-o", out_refined_mvs,
+        "-w", working_dir,
         "--resolution-level", str(int(resolution_level)),
         "--min-resolution", str(int(min_resolution)),
         "--max-views", str(int(max_views)),

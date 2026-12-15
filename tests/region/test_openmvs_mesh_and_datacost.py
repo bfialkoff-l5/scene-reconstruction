@@ -382,8 +382,10 @@ def test_openmvs_command_builders_exact_flags():
     assert recon_cmd[recon_cmd.index("--crop-to-roi") + 1] == "0"
     assert recon_cmd[recon_cmd.index("--archive-type") + 1] == "2"
     assert recon_cmd[recon_cmd.index("--cuda-device") + 1] == "-1"
+    assert recon_cmd[recon_cmd.index("-w") + 1] == fuse_cmd[fuse_cmd.index("-w") + 1]
 
     ref_cmd = openmvs_mesh.refine_mesh_cmd(resolution_level=1)
+    assert ref_cmd[ref_cmd.index("-w") + 1] == fuse_cmd[fuse_cmd.index("-w") + 1]
     assert ref_cmd[ref_cmd.index("--resolution-level") + 1] == "1"
     assert ref_cmd[ref_cmd.index("--min-resolution") + 1] == "640"
     assert ref_cmd[ref_cmd.index("--max-views") + 1] == "8"
