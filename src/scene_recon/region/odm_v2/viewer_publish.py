@@ -331,24 +331,29 @@ def publish_workspace_to_review_viewer(
         spec_path.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
 
         # Run inside recon-review webapp container (creates project if new site, else imports into existing)
-        inline_script = (
-            "import json, os; from pathlib import Path; "
-            "from django.conf import settings; from app.models import Project; "
-            "sp = Path(os.environ['REVIEW_IMPORT_SPEC']); spec = json.loads(sp.read_text()); "
-            "cat = Path(settings.MEDIA_ROOT)/'review-sites'; cat.mkdir(parents=True, exist_ok=True); "
-            "rec = cat/(spec['site']+'.json'); "
-            "if not spec.get('project'): "
-            "  p, _ = Project.objects.get_or_create(name=spec['site_label']); "
-            "  spec['project'] = p.pk; sp.write_text(json.dumps(spec)); "
-            "  if not rec.exists(): "
-            "    rec.write_text(json.dumps({'site': spec['site'], 'label': spec['site_label'], 'project': p.pk, 'tasks': {}})); "
-            "exec(open('/review-scripts/import_experiment.py').read()); "
-            "base = ['eitan','bislah','dvira']; "
-            "extra = sorted(p.stem for p in cat.glob('*.json') if p.stem not in base and p.stem != 'sites' and not p.stem.endswith('-videos')); "
-            "recs = [json.loads((cat/(n+'.json')).read_text()) for n in base + extra if (cat/(n+'.json')).exists()]; "
-            "(cat/'sites.json.tmp').write_text(json.dumps({'sites': recs}, indent=2)); "
-            "(cat/'sites.json.tmp').replace(cat/'sites.json')"
-        )
+        inline_script = "\n".join([
+            "import json, os",
+            "from pathlib import Path",
+            "from django.conf import settings",
+            "from app.models import Project",
+            "sp = Path(os.environ['REVIEW_IMPORT_SPEC'])",
+            "spec = json.loads(sp.read_text())",
+            "cat = Path(settings.MEDIA_ROOT) / 'review-sites'",
+            "cat.mkdir(parents=True, exist_ok=True)",
+            "rec = cat / (spec['site'] + '.json')",
+            "if not spec.get('project'):",
+            "    p, _ = Project.objects.get_or_create(name=spec['site_label'])",
+            "    spec['project'] = p.pk",
+            "    sp.write_text(json.dumps(spec))",
+            "    if not rec.exists():",
+            "        rec.write_text(json.dumps({'site': spec['site'], 'label': spec['site_label'], 'project': p.pk, 'tasks': {}}))",
+            "exec(open('/review-scripts/import_experiment.py').read())",
+            "base = ['eitan', 'bislah', 'dvira']",
+            "extra = sorted(p.stem for p in cat.glob('*.json') if p.stem not in base and p.stem != 'sites' and not p.stem.endswith('-videos'))",
+            "recs = [json.loads((cat / (n + '.json')).read_text()) for n in base + extra if (cat / (n + '.json')).exists()]",
+            "(cat / 'sites.json.tmp').write_text(json.dumps({'sites': recs}, indent=2))",
+            "(cat / 'sites.json.tmp').replace(cat / 'sites.json')",
+        ])
         cmd = [
             "docker", "compose", "-f", str(rev_dir / "compose.yml"),
             "exec", "-T",

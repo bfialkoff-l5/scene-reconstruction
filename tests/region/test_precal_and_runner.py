@@ -501,3 +501,29 @@ def test_publish_viewer_idempotent_video_copy_and_skip_on_matching_mesh(tmp_path
     assert res["viewer_import"]["status"] == "already_imported"
     assert (rev / "data" / "media" / "review-videos" / "eitan" / "gt_original.mp4").is_file()
     assert (cat / "eitan-videos.json").is_file()
+
+
+def test_publish_viewer_inline_django_script_is_valid_python(tmp_path, monkeypatch):
+    """Ensure the inline script passed to `manage.py shell -c` compiles cleanly (no `; if` SyntaxError)."""
+    from types import SimpleNamespace
+    from scene_recon.region.odm_v2 import viewer_publish
+
+    ws = tmp_path / "ws"
+    (ws / "odm_input").mkdir(parents=True)
+    (ws / "odm_input" / "provenance.json").write_text(json.dumps({"mesh_sha256": "new_sha"}))
+    rev = tmp_path / "recon-review"
+    rev.mkdir()
+    (rev / "compose.yml").write_text("services: {}\n")
+
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = list(cmd)
+        return SimpleNamespace(returncode=0, stdout='{"status": "imported"}\n', stderr="")
+
+    monkeypatch.setattr(viewer_publish.subprocess, "run", fake_run)
+    res = viewer_publish.publish_workspace_to_review_viewer(ws, "eitan", review_dir=rev, variant="odm_v2_wave3")
+    assert res["status"] == "completed"
+    c_idx = captured["cmd"].index("-c")
+    inline_code = captured["cmd"][c_idx + 1]
+    compile(inline_code, "<viewer_publish_inline>", "exec")
