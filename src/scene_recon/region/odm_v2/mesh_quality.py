@@ -864,8 +864,9 @@ def compute_mesh_topology(
     canopy_mask: np.ndarray | None = None,
     ground_mask: np.ndarray | None = None,
     local_ground_z: np.ndarray | None = None,
+    core_mask: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Compute mesh topology, boundary (open hole) edges, balloons, and Ground vs Canopy triangle sizes."""
+    """Compute mesh topology, boundary (open hole) edges, balloons, plunges, and Ground vs Canopy triangle sizes."""
     n_v = int(len(verts))
     n_f = int(len(faces))
     if n_v == 0 or n_f == 0:
@@ -877,7 +878,12 @@ def compute_mesh_topology(
     e01 = p1 - p0
     e02 = p2 - p0
     e12 = p2 - p1
-    areas = 0.5 * np.linalg.norm(np.cross(e01, e02), axis=1).astype(np.float64)
+    cross = np.cross(e01, e02).astype(np.float64)
+    cross_norm = np.linalg.norm(cross, axis=1)
+    areas = 0.5 * cross_norm
+    total_area = max(1e-9, float(areas.sum()))
+    signed_nz = np.where(cross_norm > 1e-12, cross[:, 2] / np.maximum(cross_norm, 1e-12), 0.0)
+    proj_xy_area = 0.5 * np.abs(cross[:, 2])
     max_edge = np.maximum(
         np.maximum(np.linalg.norm(e01, axis=1), np.linalg.norm(e02, axis=1)),
         np.linalg.norm(e12, axis=1),
@@ -902,6 +908,15 @@ def compute_mesh_topology(
     b_hi = (bnd_keys & 0xFFFFFFFF).astype(np.int32)
     bnd_len_m = float(np.linalg.norm(verts[b_hi] - verts[b_lo], axis=1).sum()) if n_bnd > 0 else 0.0
 
+    down_mask = signed_nz < 0.0
+    huge_mask = max_edge > 5.0
+    edge_plunge: dict[str, Any] = {
+        "downward_normal_face_pct": round(100.0 * float(down_mask.sum()) / max(1, n_f), 3),
+        "downward_normal_area_pct": round(100.0 * float(areas[down_mask].sum()) / total_area, 3),
+        "huge_triangle_area_pct": round(100.0 * float(areas[huge_mask].sum()) / total_area, 3),
+        "max_edge_m": round(float(max_edge.max()), 3),
+    }
+
     out: dict[str, Any] = {
         "n_vertices": n_v,
         "n_faces": n_f,
@@ -921,7 +936,9 @@ def compute_mesh_topology(
             "p50": round(float(np.median(max_edge)), 4),
             "p90": round(float(np.percentile(max_edge, 90)), 4),
             "p99": round(float(np.percentile(max_edge, 99)), 3),
+            "max": round(float(max_edge.max()), 3),
         },
+        "edge_plunge": edge_plunge,
     }
 
     if grid is not None:
@@ -939,7 +956,8 @@ def compute_mesh_topology(
             vg = local_ground_z[v_iy, v_ix]
             under_v = verts[:, 2] < (vg - 5.0)
             sky_v = verts[:, 2] > (vg + 60.0)
-            fg = np.where(in_g, local_ground_z[np.clip(iy, 0, ny - 1), np.clip(ix, 0, nx - 1)], 0.0)
+            fg_clamped = local_ground_z[np.clip(iy, 0, ny - 1), np.clip(ix, 0, nx - 1)].astype(np.float64)
+            fg = np.where(in_g, fg_clamped, 0.0)
             under_f = in_g & (cz < (fg - 5.0))
             out["underground_balloon"] = {
                 "vertices": int(under_v.sum()),
@@ -949,6 +967,36 @@ def compute_mesh_topology(
                 "min_z_m": round(float(np.nanmin(verts[:, 2])), 2),
                 "sky_vertices": int(sky_v.sum()),
             }
+
+            # Downward plunges & extrapolated skirts (evaluate across all finite faces via clamped border ground Z)
+            dz_rel = cz.astype(np.float64) - fg_clamped
+            fin_dz = np.isfinite(dz_rel)
+            if np.any(fin_dz):
+                dz_fin = dz_rel[fin_dz]
+                below_5m = fin_dz & (dz_rel < -5.0)
+                below_25m = fin_dz & (dz_rel < -25.0)
+                area_below_5m = float(areas[below_5m].sum())
+                area_below_25m = float(areas[below_25m].sum())
+                edge_plunge["plunge_depth_below_ground_p01_m"] = round(float(np.percentile(dz_fin, 1)), 2)
+                edge_plunge["min_z_below_ground_m"] = round(float(np.min(dz_fin)), 2)
+                edge_plunge["faces_below_ground_5m_area_pct"] = round(100.0 * area_below_5m / total_area, 3)
+                edge_plunge["faces_below_ground_5m_area_ha"] = round(area_below_5m / 1e4, 4)
+                edge_plunge["faces_below_ground_25m_area_pct"] = round(100.0 * area_below_25m / total_area, 3)
+
+            if core_mask is not None:
+                core_area_m2 = float(core_mask.sum()) * float(res) * float(res)
+                if core_area_m2 > 0.0:
+                    in_core_f = np.zeros(n_f, dtype=bool)
+                    in_core_f[in_g] = core_mask[iy[in_g], ix[in_g]]
+                    above_gnd = fin_dz & (dz_rel >= -2.0)
+                    core_up = in_core_f & above_gnd & (signed_nz >= 0.0)
+                    core_dn = in_core_f & above_gnd & (signed_nz < 0.0)
+                    edge_plunge["double_sheet_core_upward_ratio"] = round(
+                        float(proj_xy_area[core_up].sum()) / core_area_m2, 4
+                    )
+                    edge_plunge["double_sheet_core_downward_ratio"] = round(
+                        float(proj_xy_area[core_dn].sum()) / core_area_m2, 4
+                    )
 
         if canopy_mask is not None and ground_mask is not None:
             f_canopy = np.zeros(n_f, dtype=bool)
@@ -1068,8 +1116,10 @@ def compute_uv_and_atlas_metrics(
     ground_mask: np.ndarray,
     *,
     max_atlases_for_sharpness: int = 24,
+    core_mask: np.ndarray | None = None,
+    local_ground_z: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Measure 3D-mesh UV texel density (cm/texel on Ground vs Canopy) and atlas fragmentation."""
+    """Measure 3D-mesh UV texel density (cm/texel on Ground vs Canopy), unseen shards, and atlas fragmentation."""
     verts = obj["verts"]
     vt = obj["vt"]
     fv = obj["fv"]
@@ -1097,11 +1147,14 @@ def compute_uv_and_atlas_metrics(
             total_mpix += (w * h) / 1e6
             valid_atlases.append((i, p))
 
-    # 3D triangle areas
+    # 3D triangle areas & signed vertical normal
     p0 = verts[fv[:, 0]]
     p1 = verts[fv[:, 1]]
     p2 = verts[fv[:, 2]]
-    area_3d = 0.5 * np.linalg.norm(np.cross(p1 - p0, p2 - p0), axis=1).astype(np.float64)
+    cross = np.cross(p1 - p0, p2 - p0).astype(np.float64)
+    cross_norm = np.linalg.norm(cross, axis=1)
+    area_3d = 0.5 * cross_norm
+    signed_nz = np.where(cross_norm > 1e-12, cross[:, 2] / np.maximum(cross_norm, 1e-12), 0.0)
 
     # UV triangle pixel areas
     has_uv = (mat_ids >= 0) & (ft[:, 0] >= 0) & (ft[:, 1] >= 0) & (ft[:, 2] >= 0)
@@ -1119,6 +1172,9 @@ def compute_uv_and_atlas_metrics(
         dv2 = (uv2[:, 1] - uv0[:, 1]) * h_f
         uv_area_px[has_uv] = 0.5 * np.abs(du1 * dv2 - du2 * dv1)
 
+    unseen_flat = uv_area_px <= 0.65
+    unseen_flat_face_pct = round(100.0 * float(unseen_flat.sum()) / max(1, n_f), 3)
+
     good_uv = has_uv & (area_3d > 1e-8) & (uv_area_px > 1e-4)
     cm_per_texel = np.full(n_f, np.nan, dtype=np.float64)
     cm_per_texel[good_uv] = np.sqrt(area_3d[good_uv] / uv_area_px[good_uv]) * 100.0
@@ -1127,6 +1183,7 @@ def compute_uv_and_atlas_metrics(
     x0, y0, res, nx, ny = grid["x0"], grid["y0"], grid["res"], grid["nx"], grid["ny"]
     cx = (p0[:, 0] + p1[:, 0] + p2[:, 0]) * (1.0 / 3.0)
     cy = (p0[:, 1] + p1[:, 1] + p2[:, 1]) * (1.0 / 3.0)
+    cz = (p0[:, 2] + p1[:, 2] + p2[:, 2]) * (1.0 / 3.0)
     ix = np.floor((cx - x0) / res).astype(np.int64)
     iy = np.floor((cy - y0) / res).astype(np.int64)
     in_g = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
@@ -1135,6 +1192,38 @@ def compute_uv_and_atlas_metrics(
     f_canopy = np.zeros(n_f, dtype=bool)
     f_ground[in_g] = ground_mask[iy[in_g], ix[in_g]]
     f_canopy[in_g] = canopy_mask[iy[in_g], ix[in_g]]
+
+    unseen_core_upward_face_pct: float | None = None
+    unseen_core_upward_area_ha: float | None = None
+    texel_density_seen_core_upward: dict[str, Any] | None = None
+    if core_mask is not None:
+        in_core = np.zeros(n_f, dtype=bool)
+        in_core[in_g] = core_mask[iy[in_g], ix[in_g]]
+        if local_ground_z is not None:
+            fg = np.full(n_f, np.nan, dtype=np.float64)
+            fg[in_g] = local_ground_z[iy[in_g], ix[in_g]]
+            above_gnd = np.isfinite(fg) & (cz >= (fg - 2.0))
+        else:
+            above_gnd = np.ones(n_f, dtype=bool)
+        core_upward = in_core & above_gnd & (signed_nz >= 0.0)
+        unseen_cu = core_upward & unseen_flat
+        n_cu = int(core_upward.sum())
+        unseen_core_upward_face_pct = round(100.0 * float(unseen_cu.sum()) / max(1, n_cu), 3) if n_cu > 0 else 0.0
+        unseen_core_upward_area_ha = round(float(area_3d[unseen_cu].sum()) / 1e4, 4)
+
+        seen_cu = core_upward & (~unseen_flat) & good_uv
+        if np.any(seen_cu):
+            vals_scu = cm_per_texel[seen_cu]
+            area_scu = area_3d[seen_cu]
+            a_tot = max(1e-9, float(area_scu.sum()))
+            texel_density_seen_core_upward = {
+                "n_faces": int(seen_cu.sum()),
+                "p10_cm_per_texel": round(float(np.percentile(vals_scu, 10)), 2),
+                "median_cm_per_texel": round(float(np.median(vals_scu)), 2),
+                "p90_cm_per_texel": round(float(np.percentile(vals_scu, 90)), 2),
+                "area_gt_15cm_pct": round(100.0 * float(area_scu[vals_scu > 15.0].sum()) / a_tot, 2),
+                "area_gt_25cm_pct": round(100.0 * float(area_scu[vals_scu > 25.0].sum()) / a_tot, 2),
+            }
 
     def _summ(mask: np.ndarray) -> dict[str, Any] | None:
         m = mask & good_uv
@@ -1178,6 +1267,9 @@ def compute_uv_and_atlas_metrics(
         "total_atlas_megapixels": round(total_mpix, 1),
         "mean_faces_per_atlas": round(n_f / max(1, len(valid_atlases)), 1),
         "atlas_used_texel_pct": round(100.0 * float(np.mean(fill_ratios)), 1) if fill_ratios else None,
+        "unseen_flat_face_pct": unseen_flat_face_pct,
+        "unseen_core_upward_face_pct": unseen_core_upward_face_pct,
+        "unseen_core_upward_area_ha": unseen_core_upward_area_ha,
         "atlas_sharpness_sampled": {
             "n_sampled": len(atlas_laps),
             "laplacian_var_median": round(float(np.median(atlas_laps)), 2) if atlas_laps else None,
@@ -1186,6 +1278,7 @@ def compute_uv_and_atlas_metrics(
         "texel_density_all": _summ(np.ones(n_f, dtype=bool)),
         "texel_density_ground": _summ(f_ground),
         "texel_density_canopy": _summ(f_canopy),
+        "texel_density_seen_core_upward": texel_density_seen_core_upward,
     }
 
 
@@ -1597,6 +1690,7 @@ def evaluate_workspace(
             canopy_mask=canopy_mask,
             ground_mask=ground_mask,
             local_ground_z=local_ground_z,
+            core_mask=core_mask,
         )
         untex_holes = compute_hole_census(
             untex_rast["covered"], core_mask, canopy_mask, ground_mask, grid, origin
@@ -1628,6 +1722,7 @@ def evaluate_workspace(
             canopy_mask=canopy_mask,
             ground_mask=ground_mask,
             local_ground_z=local_ground_z,
+            core_mask=core_mask,
         )
         tex_holes = compute_hole_census(
             tex_rast["covered"], core_mask, canopy_mask, ground_mask, grid, origin
@@ -1737,7 +1832,14 @@ def evaluate_workspace(
     uv_atlas: dict[str, Any] = {}
     if tex_obj_data is not None:
         print("[mesh_quality] Computing UV texel density & texture atlas stats...", flush=True)
-        uv_atlas = compute_uv_and_atlas_metrics(tex_obj_data, grid, canopy_mask, ground_mask)
+        uv_atlas = compute_uv_and_atlas_metrics(
+            tex_obj_data,
+            grid,
+            canopy_mask,
+            ground_mask,
+            core_mask=core_mask,
+            local_ground_z=local_ground_z,
+        )
 
     ortho_sharp: dict[str, Any] = {"available": False}
     if present["ortho"]:
@@ -1851,19 +1953,39 @@ def format_markdown_report(
         ("Textured 3D boundary edge ratio (%)", "meshes.textured_3d.topology.boundary_edge_ratio_pct", "lower"),
         ("Textured 3D boundary edge length (m)", "meshes.textured_3d.topology.boundary_edge_length_m", "lower"),
         ("Textured 3D underground balloon faces (%)", "meshes.textured_3d.topology.underground_balloon.face_pct", "lower"),
+        ("Textured 3D plunge depth p01 below ground (m)", "meshes.textured_3d.topology.edge_plunge.plunge_depth_below_ground_p01_m", "higher"),
+        ("Textured 3D min Z below ground (m)", "meshes.textured_3d.topology.edge_plunge.min_z_below_ground_m", "higher"),
+        ("Textured 3D faces >5m below ground area (%)", "meshes.textured_3d.topology.edge_plunge.faces_below_ground_5m_area_pct", "lower"),
+        ("Textured 3D faces >5m below ground area (ha)", "meshes.textured_3d.topology.edge_plunge.faces_below_ground_5m_area_ha", "lower"),
+        ("Textured 3D faces >25m below ground area (%)", "meshes.textured_3d.topology.edge_plunge.faces_below_ground_25m_area_pct", "lower"),
+        ("Textured 3D downward-normal faces (%)", "meshes.textured_3d.topology.edge_plunge.downward_normal_face_pct", "lower"),
+        ("Textured 3D downward-normal area (%)", "meshes.textured_3d.topology.edge_plunge.downward_normal_area_pct", "lower"),
+        ("Textured 3D core double-sheet upward ratio", "meshes.textured_3d.topology.edge_plunge.double_sheet_core_upward_ratio", "lower"),
+        ("Textured 3D core double-sheet downward ratio", "meshes.textured_3d.topology.edge_plunge.double_sheet_core_downward_ratio", "lower"),
+        ("Textured 3D huge triangles >5m area (%)", "meshes.textured_3d.topology.edge_plunge.huge_triangle_area_pct", "lower"),
+        ("Textured 3D max triangle edge (m)", "meshes.textured_3d.topology.edge_plunge.max_edge_m", "lower"),
         ("2.5D mesh interior holes (%)", "meshes.mesh_25d.holes.total_hole_pct", "lower"),
         ("Canopy thickness p90-p10 raw (m med)", "canopy_structure.raw_dense.thickness_p90_p10_m.median", "info"),
         ("Canopy thickness p90-p10 after -20 (m med)", "canopy_structure.filt_m20.thickness_p90_p10_m.median", "higher"),
         ("Treetop height delta mesh - raw p95 (m med)", "canopy_structure.treetop_height_delta_mesh_minus_raw_p95_m.median", "higher"),
         ("Canopy triangle max-edge median (m)", "meshes.textured_3d.topology.triangle_max_edge_canopy_m.p50", "lower"),
         ("Texture atlases (count)", "texture_uv_atlas.n_atlases", "info"),
+        ("UV unseen flat faces <=0.65 px² (%)", "texture_uv_atlas.unseen_flat_face_pct", "lower"),
+        ("UV in-core upward unseen faces (%)", "texture_uv_atlas.unseen_core_upward_face_pct", "lower"),
+        ("UV in-core upward unseen area (ha)", "texture_uv_atlas.unseen_core_upward_area_ha", "lower"),
         ("UV texel density — ground (cm/texel med)", "texture_uv_atlas.texel_density_ground.median_cm_per_texel", "lower"),
         ("UV texel density — canopy (cm/texel med)", "texture_uv_atlas.texel_density_canopy.median_cm_per_texel", "lower"),
+        ("UV seen core upward density (cm/texel med)", "texture_uv_atlas.texel_density_seen_core_upward.median_cm_per_texel", "lower"),
+        ("UV seen core upward density (cm/texel p90)", "texture_uv_atlas.texel_density_seen_core_upward.p90_cm_per_texel", "lower"),
+        ("UV seen core upward area >15 cm/texel (%)", "texture_uv_atlas.texel_density_seen_core_upward.area_gt_15cm_pct", "lower"),
+        ("UV seen core upward area >25 cm/texel (%)", "texture_uv_atlas.texel_density_seen_core_upward.area_gt_25cm_pct", "lower"),
         ("Ortho sharpness — ground (Lap var med)", "ortho_sharpness.ground.laplacian_var_median", "higher"),
         ("Ortho sharpness — canopy (Lap var med)", "ortho_sharpness.canopy.laplacian_var_median", "higher"),
         ("Ortho sharpness — green trees (Lap var med)", "ortho_sharpness.canopy_trees_green.laplacian_var_median", "higher"),
         ("Ortho canopy / ground sharpness ratio", "ortho_sharpness.canopy_to_ground_lap_ratio", "higher"),
         ("Flythrough keyframe interior holes (% mean)", "flythrough.keyframes_real_vs_rendered.interior_hole_pct_mean", "lower"),
+        ("Flythrough keyframe visible unseen pixels (% mean)", "flythrough.keyframes_real_vs_rendered.visible_unseen_pixel_pct_mean", "lower"),
+        ("Flythrough keyframe visible unseen pixels (% max)", "flythrough.keyframes_real_vs_rendered.visible_unseen_pixel_pct_max", "lower"),
         ("Flythrough keyframe PSNR vs real (dB med)", "flythrough.keyframes_real_vs_rendered.psnr_db_median", "higher"),
         ("Flythrough keyframe ground NCC vs real", "flythrough.keyframes_real_vs_rendered.ground_ncc_median", "higher"),
         ("Flythrough keyframe canopy NCC vs real", "flythrough.keyframes_real_vs_rendered.canopy_ncc_median", "higher"),
@@ -1874,6 +1996,8 @@ def format_markdown_report(
         ("Flythrough low-alt interior holes (% mean)", "flythrough.low_alt_oblique.interior_hole_pct_mean", "lower"),
         ("Flythrough low-alt worst-frame holes (%)", "flythrough.low_alt_oblique.interior_hole_pct_max", "lower"),
         ("Flythrough low-alt frames >1% holes (%)", "flythrough.low_alt_oblique.frames_gt_1pct_holes_pct", "lower"),
+        ("Flythrough low-alt visible unseen pixels (% mean)", "flythrough.low_alt_oblique.visible_unseen_pixel_pct_mean", "lower"),
+        ("Flythrough low-alt visible unseen pixels (% max)", "flythrough.low_alt_oblique.visible_unseen_pixel_pct_max", "lower"),
         ("Flythrough low-alt canopy Lap var med", "flythrough.low_alt_oblique.canopy_lap_median", "higher"),
         ("Flythrough low-alt canopy/ground Lap ratio", "flythrough.low_alt_oblique.canopy_to_ground_lap_ratio", "higher"),
     ]

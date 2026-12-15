@@ -31,11 +31,12 @@ if task.partial:
     for name in ['images.json', 'cameras.json']:
         dst = Path(task.assets_path(name))
         if not dst.exists(): shutil.copyfile(native/name, dst)
+    max_texture_size = int(spec.get('max_texture_size', 4096))
     for src in (native/'odm_texturing').glob('*.png'):
         with Image.open(src) as image:
-            if max(image.size)>2048:
-                image.thumbnail((2048,2048),Image.Resampling.LANCZOS)
-                image.save(task.assets_path('odm_texturing',src.name),compress_level=3)
+            if max_texture_size > 0 and max(image.size) > max_texture_size:
+                image.thumbnail((max_texture_size, max_texture_size), Image.Resampling.LANCZOS)
+                image.save(task.assets_path('odm_texturing', src.name), compress_level=3)
     for src in (native/'images').iterdir():
         dst = Path(task.task_path(src.name))
         if not dst.exists(): dst.symlink_to(src)

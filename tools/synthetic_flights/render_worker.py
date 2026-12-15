@@ -21,7 +21,10 @@ import time
 from typing import Any
 
 import cv2
-import moderngl
+try:
+    import moderngl
+except ImportError:  # pragma: no cover - host unit tests for CPU helpers
+    moderngl = None  # type: ignore[assignment]
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage
@@ -92,6 +95,137 @@ def parse_undistorted_camera(odm_dir: Path) -> dict[str, Any]:
         "height": int(cam["height"]),
         "focal": float(cam["focal"]),
     }
+
+
+def parse_brown_camera(odm_dir: Path) -> dict[str, Any] | None:
+    """Read refined Brown (or perspective) camera from cameras.json or opensfm/reconstruction.json.
+
+    Returns normalized OpenSfM parameters (width, height, focal_x, focal_y, c_x, c_y,
+    k1, k2, p1, p2, k3), or None if unavailable.
+    """
+    for path in (
+        odm_dir / "cameras.json",
+        odm_dir / "opensfm" / "reconstruction.json",
+    ):
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, list):
+            comp = data[0] if data else {}
+            cameras = comp.get("cameras", {}) if isinstance(comp, dict) else {}
+        elif isinstance(data, dict):
+            cameras = data["cameras"] if isinstance(data.get("cameras"), dict) else data
+        else:
+            continue
+        for cam in cameras.values():
+            if not isinstance(cam, dict):
+                continue
+            ptype = cam.get("projection_type", "")
+            if "width" not in cam or "height" not in cam:
+                continue
+            if ptype == "brown":
+                fx = float(cam.get("focal_x", cam.get("focal", 0.0)))
+                fy = float(cam.get("focal_y", fx))
+                if fx <= 0.0 or fy <= 0.0:
+                    continue
+                return {
+                    "projection_type": "brown",
+                    "width": int(cam["width"]),
+                    "height": int(cam["height"]),
+                    "focal_x": fx,
+                    "focal_y": fy,
+                    "c_x": float(cam.get("c_x", 0.0)),
+                    "c_y": float(cam.get("c_y", 0.0)),
+                    "k1": float(cam.get("k1", 0.0)),
+                    "k2": float(cam.get("k2", 0.0)),
+                    "p1": float(cam.get("p1", 0.0)),
+                    "p2": float(cam.get("p2", 0.0)),
+                    "k3": float(cam.get("k3", 0.0)),
+                }
+            if ptype == "perspective" and "focal" in cam:
+                f = float(cam["focal"])
+                if f <= 0.0:
+                    continue
+                return {
+                    "projection_type": "perspective",
+                    "width": int(cam["width"]),
+                    "height": int(cam["height"]),
+                    "focal_x": f,
+                    "focal_y": f,
+                    "c_x": float(cam.get("c_x", 0.0)),
+                    "c_y": float(cam.get("c_y", 0.0)),
+                    "k1": float(cam.get("k1", 0.0)),
+                    "k2": float(cam.get("k2", 0.0)),
+                    "p1": float(cam.get("p1", 0.0)),
+                    "p2": float(cam.get("p2", 0.0)),
+                    "k3": float(cam.get("k3", 0.0)),
+                }
+    return None
+
+
+def brown_camera_matrices(
+    brown_cam: dict[str, Any],
+    src_size: tuple[int, int] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build OpenCV (K_brown, dist_brown) matching OpenSfM's exact BrownCamera pixel convention.
+
+    OpenSfM defines normalized coordinates relative to image center (w/2, h/2) scaled by
+    norm = max(w, h):
+        fx = focal_x * norm,   cx = c_x * norm + w / 2.0
+        fy = focal_y * norm,   cy = c_y * norm + h / 2.0
+    """
+    w_cam = float(brown_cam["width"])
+    h_cam = float(brown_cam["height"])
+    norm = max(w_cam, h_cam)
+    if src_size is not None:
+        sx = float(src_size[0]) / w_cam
+        sy = float(src_size[1]) / h_cam
+    else:
+        sx = sy = 1.0
+    K_brown = np.array(
+        [
+            [float(brown_cam["focal_x"]) * norm * sx, 0.0, (float(brown_cam.get("c_x", 0.0)) * norm + w_cam / 2.0) * sx],
+            [0.0, float(brown_cam["focal_y"]) * norm * sy, (float(brown_cam.get("c_y", 0.0)) * norm + h_cam / 2.0) * sy],
+            [0.0, 0.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+    dist_brown = np.array(
+        [
+            float(brown_cam.get("k1", 0.0)),
+            float(brown_cam.get("k2", 0.0)),
+            float(brown_cam.get("p1", 0.0)),
+            float(brown_cam.get("p2", 0.0)),
+            float(brown_cam.get("k3", 0.0)),
+        ],
+        dtype=np.float64,
+    )
+    return K_brown, dist_brown
+
+
+def build_brown_to_pinhole_undistort_maps(
+    brown_cam: dict[str, Any],
+    K_target: np.ndarray,
+    out_w: int,
+    out_h: int,
+    *,
+    src_size: tuple[int, int] | None = None,
+    map_type: int = cv2.CV_16SC2,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Precompute fast OpenCV remap LUTs undistorting raw Brown frames to exact pinhole K_target."""
+    K_brown, dist_brown = brown_camera_matrices(brown_cam, src_size=src_size)
+    map1, map2 = cv2.initUndistortRectifyMap(
+        K_brown,
+        dist_brown,
+        None,
+        np.asarray(K_target, dtype=np.float64),
+        (int(out_w), int(out_h)),
+        map_type,
+    )
+    return map1, map2
 
 
 def build_intrinsics(cam: dict[str, Any], out_w: int, out_h: int) -> np.ndarray:
@@ -428,30 +562,75 @@ class LocalDSM:
 # ModernGL GPU Mesh Renderer with Physically Oriented Atmospheric Sky Backdrop
 # ---------------------------------------------------------------------------
 class MeshRenderer:
+    GL_SRGB8 = 0x8C41
+
     def __init__(self, obj_path: Path, cache_dir: Path):
+        if moderngl is None:
+            raise RuntimeError("moderngl is required for GPU MeshRenderer")
         self.ctx = moderngl.create_standalone_context(backend="egl", require=330)
         self.mesh_program = self.ctx.program(
             vertex_shader="""#version 330
                 uniform mat4 view;
                 uniform mat4 projection;
+                uniform vec3 cam_pos;
                 in vec3 position;
                 in vec2 uv;
                 out vec2 texcoord;
+                out vec3 v_world;
+                out float v_dist;
                 void main() {
                     gl_Position = projection * view * vec4(position, 1.0);
                     texcoord = uv;
+                    v_world = position;
+                    v_dist = length(position - cam_pos);
                 }
             """,
             fragment_shader="""#version 330
                 uniform sampler2D image;
+                uniform int use_srgb;
+                uniform float lod_bias;
+                uniform vec3 cam_pos;
                 in vec2 texcoord;
+                in vec3 v_world;
+                in float v_dist;
                 out vec4 color;
+                vec3 linear_to_srgb(vec3 c) {
+                    vec3 lo = 12.92 * c;
+                    vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+                    return clamp(mix(lo, hi, step(vec3(0.0031308), c)), 0.0, 1.0);
+                }
+                vec3 eval_sky_haze(vec3 r_world) {
+                    float elev = clamp(r_world.z, -1.0, 1.0);
+                    vec3 horizon = vec3(0.77, 0.83, 0.89);
+                    vec3 midsky  = vec3(0.49, 0.67, 0.86);
+                    vec3 zenith  = vec3(0.27, 0.48, 0.76);
+                    vec3 haze_dn = vec3(0.66, 0.70, 0.72);
+                    if (elev >= 0.0) {
+                        float t1 = smoothstep(0.0, 0.22, elev);
+                        float t2 = smoothstep(0.18, 0.85, elev);
+                        return mix(mix(horizon, midsky, t1), zenith, t2);
+                    } else {
+                        float td = smoothstep(0.0, -0.35, elev);
+                        return mix(horizon, haze_dn, td);
+                    }
+                }
                 void main() {
-                    color = vec4(texture(image, texcoord).rgb, 1.0);
+                    vec3 rgb = texture(image, texcoord, lod_bias).rgb;
+                    if (use_srgb == 1) {
+                        rgb = linear_to_srgb(rgb);
+                    }
+                    if (v_dist > 900.0) {
+                        float fog = smoothstep(900.0, 2000.0, v_dist) * 0.65;
+                        vec3 r_world = normalize(v_world - cam_pos);
+                        rgb = mix(rgb, eval_sky_haze(r_world), fog);
+                    }
+                    color = vec4(rgb, 1.0);
                 }
             """,
         )
         self.mesh_program["image"].value = 0
+        self.mesh_program["use_srgb"].value = 0
+        self.mesh_program["lod_bias"].value = -0.35
 
         # Fullscreen sky backdrop shader: writes alpha = 0.0 so mesh alpha = 1.0
         # preserves exact pixel-level mesh coverage measurement with zero CPU blend cost!
@@ -511,8 +690,9 @@ class MeshRenderer:
                     textures[cur] = obj_path.parent / line.split(maxsplit=1)[1].strip()
 
         max_aniso = float(getattr(self.ctx, "max_anisotropy", 1.0) or 1.0)
-        aniso = min(8.0, max_aniso)
+        aniso = min(16.0, max_aniso)
         self.draws = []
+        srgb_active = 0
         v = self.arrays["v"]
         vt = self.arrays["vt"]
         fv = self.arrays["fv"]
@@ -527,7 +707,15 @@ class MeshRenderer:
             vao = self.ctx.vertex_array(self.mesh_program, [(vbo, "3f 2f", "position", "uv")])
             with Image.open(textures[mat_name]) as im:
                 im = im.convert("RGB").transpose(Image.Transpose.FLIP_TOP_BOTTOM)
-                tex = self.ctx.texture(im.size, 3, im.tobytes())
+                im_size = im.size
+                raw_bytes = im.tobytes()
+            try:
+                tex = self.ctx.texture(im_size, 3, raw_bytes, internal_format=self.GL_SRGB8)
+                tex_srgb = 1
+                srgb_active += 1
+            except Exception:
+                tex = self.ctx.texture(im_size, 3, raw_bytes)
+                tex_srgb = 0
             tex.repeat_x = False
             tex.repeat_y = False
             tex.build_mipmaps()
@@ -537,12 +725,13 @@ class MeshRenderer:
                     tex.anisotropy = aniso
                 except Exception:
                     pass
-            self.draws.append((tex, vao, vbo))
+            self.draws.append((tex, vao, vbo, tex_srgb))
 
         self.fbo = None
         print(
             f"GPU Renderer ready in {time.monotonic() - t0:.1f}s: "
-            f"{self.ctx.info['GL_RENDERER']} | {len(self.draws)} materials | aniso={aniso:.0f}x",
+            f"{self.ctx.info['GL_RENDERER']} | {len(self.draws)} materials "
+            f"| aniso={aniso:.0f}x | srgb={srgb_active}/{len(self.draws)} | lod_bias=-0.35",
             flush=True,
         )
 
@@ -582,7 +771,9 @@ class MeshRenderer:
         view[:3, 3] = (-R_w2c @ C).astype(np.float32)
         self.mesh_program["view"].write(view.T.tobytes())
         self.mesh_program["projection"].write(P.T.tobytes())
-        for tex, vao, _ in self.draws:
+        self.mesh_program["cam_pos"].value = (float(C[0]), float(C[1]), float(C[2]))
+        for tex, vao, _, tex_srgb in self.draws:
+            self.mesh_program["use_srgb"].value = tex_srgb
             tex.use(0)
             vao.render(moderngl.TRIANGLES)
 
@@ -1045,9 +1236,22 @@ class TelemetryHUD:
 
 
 class RawVideoSegmentReader:
-    """Sequential frame-exact reader for a contiguous raw drone video segment."""
+    """Sequential frame-exact reader for a contiguous raw drone video segment.
 
-    def __init__(self, video_path: Path, start_s: float):
+    When `brown_cam` and `K_synth` are provided, undistorts each decoded frame using a
+    precomputed `cv2.initUndistortRectifyMap` / `cv2.remap` LUT into the exact pinhole
+    `K_synth` used by `MeshRenderer` (removing both principal-point shift and Brown lens
+    distortion so side-by-side panels align to sub-pixel accuracy).
+    """
+
+    def __init__(
+        self,
+        video_path: Path,
+        start_s: float,
+        *,
+        brown_cam: dict[str, Any] | None = None,
+        K_synth: np.ndarray | None = None,
+    ):
         self.path = video_path
         self.cap = cv2.VideoCapture(str(video_path))
         if not self.cap.isOpened():
@@ -1059,6 +1263,51 @@ class RawVideoSegmentReader:
         self.cap.set(cv2.CAP_PROP_POS_FRAMES, self.start_frame)
         self.next_frame_idx = self.start_frame
         self._last_bgr: np.ndarray | None = None
+        self.brown_cam = brown_cam
+        self.K_synth = np.asarray(K_synth, dtype=np.float64) if K_synth is not None else None
+        self._remap_key: tuple[int, int, int, int] | None = None
+        self._remap_maps: tuple[np.ndarray, np.ndarray] | None = None
+        self._remap_at_native: bool = False
+
+    def _undistort_and_resize(self, bgr: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
+        src_h, src_w = bgr.shape[:2]
+        if self.brown_cam is not None and self.K_synth is not None:
+            key = (src_w, src_h, target_w, target_h)
+            if self._remap_key != key:
+                # Undistort at native resolution before INTER_AREA downscale when shrinking
+                # so anti-aliasing & sub-pixel center match OpenSfM undistort exactly.
+                if src_w >= target_w and src_h >= target_h and (src_w != target_w or src_h != target_h):
+                    sx = src_w / float(target_w)
+                    sy = src_h / float(target_h)
+                    K_native = np.array(
+                        [
+                            [self.K_synth[0, 0] * sx, 0.0, self.K_synth[0, 2] * sx],
+                            [0.0, self.K_synth[1, 1] * sy, self.K_synth[1, 2] * sy],
+                            [0.0, 0.0, 1.0],
+                        ],
+                        dtype=np.float64,
+                    )
+                    self._remap_maps = build_brown_to_pinhole_undistort_maps(
+                        self.brown_cam, K_native, src_w, src_h, src_size=(src_w, src_h)
+                    )
+                    self._remap_at_native = True
+                else:
+                    self._remap_maps = build_brown_to_pinhole_undistort_maps(
+                        self.brown_cam, self.K_synth, target_w, target_h, src_size=(src_w, src_h)
+                    )
+                    self._remap_at_native = False
+                self._remap_key = key
+
+            assert self._remap_maps is not None
+            m1, m2 = self._remap_maps
+            bgr = cv2.remap(bgr, m1, m2, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+            if self._remap_at_native and (bgr.shape[1] != target_w or bgr.shape[0] != target_h):
+                bgr = cv2.resize(bgr, (target_w, target_h), interpolation=cv2.INTER_AREA)
+            return bgr
+
+        if src_w != target_w or src_h != target_h:
+            bgr = cv2.resize(bgr, (target_w, target_h), interpolation=cv2.INTER_AREA)
+        return bgr
 
     def read_at_offset(self, dt_s: float, target_w: int, target_h: int) -> np.ndarray:
         target_idx = int(round((self.start_s + dt_s) * self.src_fps))
@@ -1080,10 +1329,8 @@ class RawVideoSegmentReader:
             elif self._last_bgr is not None:
                 bgr = self._last_bgr
             else:
-                bgr = np.zeros((target_h, target_w, 3), dtype=np.uint8)
-        if bgr.shape[1] != target_w or bgr.shape[0] != target_h:
-            bgr = cv2.resize(bgr, (target_w, target_h), interpolation=cv2.INTER_AREA)
-        return bgr
+                return np.zeros((target_h, target_w, 3), dtype=np.uint8)
+        return self._undistort_and_resize(bgr, target_w, target_h)
 
     def close(self) -> None:
         self.cap.release()
@@ -1106,6 +1353,7 @@ def render_clip(
     hud: TelemetryHUD,
     gt_video_path: Path | None = None,
     gt_start_s: float | None = None,
+    brown_cam: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     n_frames = len(traj["t"])
     R_c2w = camera_rotations(traj["roll"], traj["pitch"], traj["yaw"])
@@ -1114,7 +1362,11 @@ def render_clip(
     side_by_side = gt_video_path is not None and gt_start_s is not None
     out_w = width * 2 if side_by_side else width
     out_h = height
-    raw_reader = RawVideoSegmentReader(gt_video_path, float(gt_start_s)) if side_by_side else None
+    raw_reader = (
+        RawVideoSegmentReader(gt_video_path, float(gt_start_s), brown_cam=brown_cam, K_synth=K)
+        if side_by_side
+        else None
+    )
     panel_hud = TelemetryHUD(out_h) if side_by_side else hud
 
     mp4_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1304,6 +1556,17 @@ def main() -> None:
 
     origin, crs = parse_geo_origin(odm_dir)
     cam = parse_undistorted_camera(odm_dir)
+    brown_cam = parse_brown_camera(odm_dir)
+    if brown_cam is not None:
+        print(
+            f"Loaded refined {brown_cam['projection_type']} camera for raw-video undistortion: "
+            f"fx={brown_cam['focal_x']:.5f}, fy={brown_cam['focal_y']:.5f}, "
+            f"cx={brown_cam['c_x']:+.5f}, cy={brown_cam['c_y']:+.5f}, "
+            f"k1={brown_cam['k1']:+.5f}, k2={brown_cam['k2']:+.5f}",
+            flush=True,
+        )
+    else:
+        print("No cameras.json / opensfm/reconstruction.json found; raw video will not be undistorted.", flush=True)
     K = build_intrinsics(cam, width, height)
     hfov_deg = round(math.degrees(2.0 * math.atan((width / 2.0) / K[0, 0])), 1)
 
@@ -1457,6 +1720,7 @@ def main() -> None:
             hud=hud,
             gt_video_path=gt_video_path,
             gt_start_s=gt_start_s,
+            brown_cam=brown_cam,
         )
         contact_rows.append((
             f"{clip_id}  |  {title}  |  AGL {stats['agl_min_m']:.0f}-{stats['agl_max_m']:.0f}m "
@@ -1499,6 +1763,7 @@ def main() -> None:
             "fps": fps,
             "focal_norm": round(float(cam["focal"]), 6),
             "hfov_deg": hfov_deg,
+            "brown_camera_undistort": brown_cam is not None,
         },
         "footprint": {
             "bounds_local": [round(float(v), 1) for v in dsm.bounds_local],

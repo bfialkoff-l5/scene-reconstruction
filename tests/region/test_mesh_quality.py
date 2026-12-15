@@ -296,3 +296,224 @@ def test_flythrough_helpers_nvm_and_look_at(tmp_path):
     assert np.linalg.det(R) == pytest.approx(1.0, abs=1e-9)
     # Forward axis (row 2) points +X and -Z
     assert R[2, 0] > 0.5 and R[2, 2] < -0.5
+
+
+def test_topology_edge_plunge_double_sheet_and_huge_triangles():
+    """Verify edge_plunge catches downward plunges, flipped normals, buried core double-sheets, and >5m triangles."""
+    # Base 20m x 20m flat upward-facing ground at z=100 (CCW winding -> +Z normal)
+    verts, faces = _make_grid_mesh(20, 20, 1.0, lambda x, y: np.full_like(x, 100.0))
+    n0 = len(verts)
+
+    extra_v = []
+    extra_f = []
+
+    # 1. Buried internal double-sheet inside core [4..16, 4..16] at z=99.0 (cz >= ground - 2m):
+    #    a 3m x 3m downward-facing sheet (CW winding -> -Z normal, projected XY area = 9 m², max_edge = 4.24m <= 5m)
+    #    plus an extra 2m x 2m upward-facing sheet (projected XY area = 4 m², max_edge = 2.83m <= 5m)
+    base = n0
+    extra_v.extend([
+        [6.0, 6.0, 99.0], [9.0, 6.0, 99.0], [9.0, 9.0, 99.0], [6.0, 9.0, 99.0],
+    ])
+    # Downward normals: (0, 2, 1) and (0, 3, 2)
+    extra_f.extend([(base, base + 2, base + 1), (base, base + 3, base + 2)])
+    base += 4
+    extra_v.extend([
+        [11.0, 6.0, 99.5], [13.0, 6.0, 99.5], [13.0, 8.0, 99.5], [11.0, 8.0, 99.5],
+    ])
+    extra_f.extend([(base, base + 1, base + 2), (base, base + 2, base + 3)])
+    base += 4
+
+    # 2. Deep extrapolated skirt plunging 40m below ground (z=60) with a huge >5m triangle (8m x 8m)
+    extra_v.extend([
+        [0.0, 0.0, 60.0], [8.0, 0.0, 60.0], [0.0, 8.0, 60.0],
+    ])
+    extra_f.append((base, base + 1, base + 2))
+    base += 3
+
+    # 3. Medium underground triangle 10m below ground (z=90), 2m x 2m
+    extra_v.extend([
+        [1.0, 1.0, 90.0], [3.0, 1.0, 90.0], [1.0, 3.0, 90.0],
+    ])
+    extra_f.append((base, base + 1, base + 2))
+
+    all_v = np.vstack([verts, np.asarray(extra_v, dtype=np.float32)])
+    all_f = np.vstack([faces, np.asarray(extra_f, dtype=np.int32)])
+
+    grid = {"x0": 0.0, "y0": 0.0, "res": 0.5, "nx": 40, "ny": 40}
+    local_ground = np.full((40, 40), 100.0, dtype=np.float32)
+    core_mask = np.zeros((40, 40), dtype=bool)
+    core_mask[8:32, 8:32] = True  # [4m..16m] -> 12m x 12m = 144 m²
+
+    topo = mq.compute_mesh_topology(
+        all_v, all_f, grid=grid, local_ground_z=local_ground, core_mask=core_mask
+    )
+    ep = topo["edge_plunge"]
+
+    # Deepest face is at z=60 -> min_z_below_ground_m == -40.0
+    assert ep["min_z_below_ground_m"] == pytest.approx(-40.0, abs=0.05)
+    assert ep["plunge_depth_below_ground_p01_m"] <= 0.0
+
+    # Below-5m faces: 32 m² (at z=60) + 2 m² (at z=90) = 34 m² = 0.0034 ha
+    total_area = 400.0 + 9.0 + 4.0 + 32.0 + 2.0
+    assert ep["faces_below_ground_5m_area_ha"] == pytest.approx(34.0 / 1e4, abs=1e-4)
+    assert ep["faces_below_ground_5m_area_pct"] == pytest.approx(100.0 * 34.0 / total_area, abs=0.05)
+    # Below-25m face: only the 32 m² triangle at z=60
+    assert ep["faces_below_ground_25m_area_pct"] == pytest.approx(100.0 * 32.0 / total_area, abs=0.05)
+
+    # Downward-normal faces: exactly 2 faces (total 9 m²)
+    assert ep["downward_normal_face_pct"] == pytest.approx(100.0 * 2.0 / len(all_f), abs=0.01)
+    assert ep["downward_normal_area_pct"] == pytest.approx(100.0 * 9.0 / total_area, abs=0.05)
+
+    # Core double-sheet ratios over 144 m² core:
+    # Upward: 144 m² base + 4 m² extra = 148 / 144 ≈ 1.0278
+    # Downward: 9 m² buried sheet / 144 == 0.0625
+    assert ep["double_sheet_core_upward_ratio"] == pytest.approx(148.0 / 144.0, abs=0.01)
+    assert ep["double_sheet_core_downward_ratio"] == pytest.approx(9.0 / 144.0, abs=0.01)
+
+    # Huge triangle (>5m max edge): only the 8m x 8m right triangle (hypotenuse = 8*sqrt(2) ≈ 11.314m, area = 32 m²)
+    assert ep["huge_triangle_area_pct"] == pytest.approx(100.0 * 32.0 / total_area, abs=0.05)
+    assert ep["max_edge_m"] == pytest.approx(8.0 * np.sqrt(2.0), abs=0.01)
+
+    # Backward compatibility: existing underground_balloon keys remain intact
+    assert topo["underground_balloon"]["faces"] == 2
+    assert "vertex_pct" in topo["underground_balloon"]
+
+
+def test_uv_unseen_core_upward_shards_and_seen_texel_density(tmp_path):
+    """Verify unseen flat 0.5 px² shard detection and seen-core-upward texel density (>15cm / >25cm area %)."""
+    tex_path = tmp_path / "atlas0.png"
+    rng = np.random.default_rng(11)
+    cv2.imwrite(str(tex_path), rng.integers(40, 220, size=(1000, 1000, 3), dtype=np.uint8))
+
+    # Build 5 synthetic triangles on a 20m x 20m grid (core = [4..16, 4..16], ground z=100):
+    # T0: in-core, upward, z=100, 3D area=1.0 m², UV area=100 px² -> 10.0 cm/texel (seen, crisp)
+    # T1: in-core, upward, z=100, 3D area=2.0 m², UV area=50 px²  -> 20.0 cm/texel (seen, >15cm, <=25cm)
+    # T2: in-core, upward, z=100, 3D area=1.0 m², UV area=11.111 px² -> 30.0 cm/texel (seen, >25cm)
+    # T3: in-core, upward, z=100, 3D area=4.0 m², UV area=0.5 px² -> UNSEEN flat shard!
+    # T4: in-core, DOWNWARD, z=100, 3D area=4.0 m², UV area=0.5 px² -> unseen, NOT upward (excluded from unseen_core_upward)
+    # T5: in-core, upward, z=90 (below ground-2m), 3D area=4.0 m², UV area=0.5 px² -> unseen, below ground (excluded from unseen_core_upward)
+    verts = np.array([
+        # T0 (area = 0.5 * 2 * 1 = 1.0 m²)
+        [6.0, 6.0, 100.0], [8.0, 6.0, 100.0], [6.0, 7.0, 100.0],
+        # T1 (area = 0.5 * 2 * 2 = 2.0 m²)
+        [8.0, 6.0, 100.0], [10.0, 6.0, 100.0], [8.0, 8.0, 100.0],
+        # T2 (area = 0.5 * 2 * 1 = 1.0 m²)
+        [10.0, 6.0, 100.0], [12.0, 6.0, 100.0], [10.0, 7.0, 100.0],
+        # T3 (area = 0.5 * 4 * 2 = 4.0 m²)
+        [6.0, 10.0, 100.0], [10.0, 10.0, 100.0], [6.0, 12.0, 100.0],
+        # T4 (downward, area = 4.0 m²)
+        [6.0, 10.0, 100.0], [6.0, 12.0, 100.0], [10.0, 10.0, 100.0],
+        # T5 (below ground at z=90, area = 4.0 m²)
+        [10.0, 10.0, 90.0], [14.0, 10.0, 90.0], [10.0, 12.0, 90.0],
+    ], dtype=np.float32)
+
+    # Atlas is 1000x1000, so UV triangle (0,0)-(a/1000,0)-(0,b/1000) has pixel area 0.5*a*b
+    vt = np.array([
+        # T0: 0.5 * 20 * 10 = 100 px²
+        [0.0, 0.0], [0.020, 0.0], [0.0, 0.010],
+        # T1: 0.5 * 10 * 10 = 50 px²
+        [0.1, 0.0], [0.110, 0.0], [0.1, 0.010],
+        # T2: 0.5 * (20/3) * (10/3) = 11.1111 px² -> sqrt(1 / 11.1111)*100 = 30.0 cm/texel
+        [0.2, 0.0], [0.2 + 20.0 / 3000.0, 0.0], [0.2, 10.0 / 3000.0],
+        # T3..T5: 0.5 * 1 * 1 = 0.5 px² (flat unseen patch)
+        [0.3, 0.0], [0.301, 0.0], [0.3, 0.001],
+    ], dtype=np.float32)
+
+    fv = np.arange(18, dtype=np.int32).reshape(6, 3)
+    ft = np.array([
+        [0, 1, 2],
+        [3, 4, 5],
+        [6, 7, 8],
+        [9, 10, 11],
+        [9, 10, 11],
+        [9, 10, 11],
+    ], dtype=np.int32)
+    mat_ids = np.zeros(6, dtype=np.int32)
+    obj = {
+        "verts": verts,
+        "vt": vt,
+        "fv": fv,
+        "ft": ft,
+        "mat_ids": mat_ids,
+        "materials": ["mat0"],
+        "mat_textures": {"mat0": tex_path},
+    }
+
+    grid = {"x0": 0.0, "y0": 0.0, "res": 0.5, "nx": 40, "ny": 40}
+    core_mask = np.zeros((40, 40), dtype=bool)
+    core_mask[8:32, 8:32] = True
+    ground_mask = core_mask.copy()
+    canopy_mask = np.zeros((40, 40), dtype=bool)
+    local_ground = np.full((40, 40), 100.0, dtype=np.float32)
+
+    uv = mq.compute_uv_and_atlas_metrics(
+        obj, grid, canopy_mask, ground_mask, core_mask=core_mask, local_ground_z=local_ground
+    )
+    # 3 of 6 total faces have uv_area_px == 0.5 <= 0.65 -> 50.0%
+    assert uv["unseen_flat_face_pct"] == pytest.approx(50.0, abs=0.01)
+    # In-core upward above ground-2m faces: T0, T1, T2, T3 (4 faces); only T3 is unseen -> 25.0%, area = 4 m² = 0.0004 ha
+    assert uv["unseen_core_upward_face_pct"] == pytest.approx(25.0, abs=0.01)
+    assert uv["unseen_core_upward_area_ha"] == pytest.approx(0.0004, abs=1e-5)
+
+    # Seen core upward: T0 (1m², 10cm), T1 (2m², 20cm), T2 (1m², 30cm) -> total 4 m²
+    scu = uv["texel_density_seen_core_upward"]
+    assert scu["n_faces"] == 3
+    assert scu["median_cm_per_texel"] == pytest.approx(20.0, abs=0.05)
+    assert scu["area_gt_15cm_pct"] == pytest.approx(75.0, abs=0.1)  # (2 + 1) / 4
+    assert scu["area_gt_25cm_pct"] == pytest.approx(25.0, abs=0.1)  # 1 / 4
+
+    # Backward-compatible call without core_mask / local_ground_z still works
+    uv_legacy = mq.compute_uv_and_atlas_metrics(obj, grid, canopy_mask, ground_mask)
+    assert uv_legacy["unseen_flat_face_pct"] == pytest.approx(50.0, abs=0.01)
+    assert uv_legacy["unseen_core_upward_face_pct"] is None
+    assert uv_legacy["texel_density_seen_core_upward"] is None
+
+    # Markdown formatter surfaces the new headline rows
+    fake_rep = {
+        "site_name": "test",
+        "workspace": str(tmp_path),
+        "runtime_sec": 0.1,
+        "strata_summary": {
+            "core_area_ha": 1.0,
+            "ground_area_ha": 1.0,
+            "canopy_area_ha": 0.0,
+            "canopy_share_of_core_pct": 0.0,
+        },
+        "meshes": {
+            "textured_3d": {
+                "topology": {
+                    "edge_plunge": {
+                        "plunge_depth_below_ground_p01_m": -12.3,
+                        "min_z_below_ground_m": -40.0,
+                        "faces_below_ground_5m_area_pct": 3.2,
+                        "faces_below_ground_5m_area_ha": 0.12,
+                        "faces_below_ground_25m_area_pct": 1.1,
+                        "downward_normal_face_pct": 2.5,
+                        "downward_normal_area_pct": 3.0,
+                        "double_sheet_core_upward_ratio": 1.03,
+                        "double_sheet_core_downward_ratio": 0.11,
+                        "huge_triangle_area_pct": 4.2,
+                        "max_edge_m": 11.31,
+                    }
+                }
+            }
+        },
+        "texture_uv_atlas": uv,
+        "flythrough": {
+            "keyframes_real_vs_rendered": {
+                "visible_unseen_pixel_pct_mean": 0.42,
+                "visible_unseen_pixel_pct_max": 1.85,
+            },
+            "low_alt_oblique": {
+                "visible_unseen_pixel_pct_mean": 0.91,
+                "visible_unseen_pixel_pct_max": 3.12,
+            },
+        },
+    }
+    md = mq.format_markdown_report(fake_rep)
+    assert "plunge depth p01 below ground" in md
+    assert "core double-sheet downward ratio" in md
+    assert "UV in-core upward unseen faces (%)" in md
+    assert "UV seen core upward area >15 cm/texel (%)" in md
+    assert "Flythrough low-alt visible unseen pixels (% mean)" in md
+

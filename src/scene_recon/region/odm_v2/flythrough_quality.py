@@ -320,7 +320,9 @@ def _compute_ray_in_core_mask(
 
 
 class _MRTRenderer:
-    """EGL ModernGL 3.3 Core renderer outputting BOTH RGBA color and world-space (X, Y, Z) hit."""
+    """EGL ModernGL 3.3 Core renderer outputting RGBA color and world-space (X, Y, Z, is_unseen)."""
+
+    GL_SRGB8 = 0x8C41
 
     def __init__(self, obj_path: Path, cache_dir: Path):
         import moderngl
@@ -333,27 +335,42 @@ class _MRTRenderer:
                 uniform mat4 projection;
                 in vec3 position;
                 in vec2 uv;
+                in float is_unseen;
                 out vec2 v_uv;
                 out vec3 v_world;
+                flat out float v_unseen;
                 void main() {
                     gl_Position = projection * view * vec4(position, 1.0);
                     v_uv = uv;
                     v_world = position;
+                    v_unseen = is_unseen;
                 }
             """,
             fragment_shader="""#version 330
                 uniform sampler2D image;
+                uniform int use_srgb;
                 in vec2 v_uv;
                 in vec3 v_world;
+                flat in float v_unseen;
                 layout(location = 0) out vec4 out_color;
                 layout(location = 1) out vec4 out_world;
+                vec3 linear_to_srgb(vec3 c) {
+                    vec3 lo = 12.92 * c;
+                    vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+                    return clamp(mix(lo, hi, step(vec3(0.0031308), c)), 0.0, 1.0);
+                }
                 void main() {
-                    out_color = vec4(texture(image, v_uv).rgb, 1.0);
-                    out_world = vec4(v_world, 1.0);
+                    vec3 rgb = texture(image, v_uv).rgb;
+                    if (use_srgb == 1) {
+                        rgb = linear_to_srgb(rgb);
+                    }
+                    out_color = vec4(rgb, 1.0);
+                    out_world = vec4(v_world, v_unseen);
                 }
             """,
         )
         self.prog["image"].value = 0
+        self.prog["use_srgb"].value = 0
 
         self.meta, self.arrs = _load_or_cache_obj(obj_path, cache_dir)
         textures: dict[str, Path] = {}
@@ -370,13 +387,14 @@ class _MRTRenderer:
 
         t0 = time.monotonic()
         max_aniso = float(getattr(self.ctx, "max_anisotropy", 1.0) or 1.0)
-        aniso = min(8.0, max_aniso)
+        aniso = min(16.0, max_aniso)
         v = self.arrs["v"]
         vt = self.arrs["vt"]
         fv = self.arrs["fv"]
         ft = self.arrs["ft"]
         mat = self.arrs["mat"]
         self.draws = []
+        srgb_active = 0
         for i, mname in enumerate(self.meta["materials"]):
             ids = np.flatnonzero(mat == i)
             if len(ids) == 0 or mname not in textures:
@@ -384,12 +402,17 @@ class _MRTRenderer:
             tp = textures[mname]
             if not tp.is_file():
                 continue
-            data = np.concatenate([v[fv[ids]], vt[ft[ids]]], axis=2).astype(np.float32)
-            vbo = self.ctx.buffer(data.tobytes())
-            vao = self.ctx.vertex_array(self.prog, [(vbo, "3f 2f", "position", "uv")])
             with Image.open(tp) as im:
                 im = im.convert("RGB").transpose(Image.Transpose.FLIP_TOP_BOTTOM)
-                tex = self.ctx.texture(im.size, 3, im.tobytes())
+                tw, th = im.size
+                raw_bytes = im.tobytes()
+            try:
+                tex = self.ctx.texture((tw, th), 3, raw_bytes, internal_format=self.GL_SRGB8)
+                tex_srgb = 1
+                srgb_active += 1
+            except Exception:
+                tex = self.ctx.texture((tw, th), 3, raw_bytes)
+                tex_srgb = 0
             tex.repeat_x = False
             tex.repeat_y = False
             tex.build_mipmaps()
@@ -399,7 +422,19 @@ class _MRTRenderer:
                     tex.anisotropy = aniso
                 except Exception:
                     pass
-            self.draws.append((tex, vao, vbo))
+
+            uv_tri = vt[ft[ids]]
+            du1 = (uv_tri[:, 1, 0] - uv_tri[:, 0, 0]) * float(tw)
+            dv1 = (uv_tri[:, 1, 1] - uv_tri[:, 0, 1]) * float(th)
+            du2 = (uv_tri[:, 2, 0] - uv_tri[:, 0, 0]) * float(tw)
+            dv2 = (uv_tri[:, 2, 1] - uv_tri[:, 0, 1]) * float(th)
+            uv_area_px = 0.5 * np.abs(du1 * dv2 - du2 * dv1)
+            unseen_f = (uv_area_px <= 0.65).astype(np.float32)
+            unseen_v = np.broadcast_to(unseen_f[:, None, None], (len(ids), 3, 1))
+            data = np.concatenate([v[fv[ids]], uv_tri, unseen_v], axis=2).astype(np.float32)
+            vbo = self.ctx.buffer(data.tobytes())
+            vao = self.ctx.vertex_array(self.prog, [(vbo, "3f 2f 1f", "position", "uv", "is_unseen")])
+            self.draws.append((tex, vao, vbo, tex_srgb))
 
         self.fbo = None
         self.col_tex = None
@@ -408,7 +443,8 @@ class _MRTRenderer:
         self._size = (0, 0)
         print(
             f"[flythrough] GPU MRT Renderer ready in {time.monotonic() - t0:.1f}s: "
-            f"{self.ctx.info['GL_RENDERER']} | {len(self.draws)} materials",
+            f"{self.ctx.info['GL_RENDERER']} | {len(self.draws)} materials "
+            f"| aniso={aniso:.0f}x | srgb={srgb_active}/{len(self.draws)}",
             flush=True,
         )
 
@@ -446,7 +482,8 @@ class _MRTRenderer:
         self.prog["view"].write(view.T.tobytes())
         self.prog["projection"].write(P.T.tobytes())
 
-        for tex, vao, _ in self.draws:
+        for tex, vao, _, tex_srgb in self.draws:
+            self.prog["use_srgb"].value = tex_srgb
             tex.use(0)
             vao.render(self.mgl.TRIANGLES)
 
@@ -595,6 +632,7 @@ def run_worker(args: argparse.Namespace) -> None:
             print(f"[flythrough] Rendering {len(picked)} Real-vs-Rendered keyframes at {w_img}x{h_img}...", flush=True)
 
             hole_pcts = []
+            unseen_pcts = []
             g_lap_real, g_lap_rend, g_ten_real, g_ten_rend = [], [], [], []
             c_lap_real, c_lap_rend, c_ten_real, c_ten_rend = [], [], [], []
             g_nccs, c_nccs, g_enccs, c_enccs, psnrs = [], [], [], [], []
@@ -613,6 +651,8 @@ def run_worker(args: argparse.Namespace) -> None:
                 int_holes = in_core & (~hit)
                 hp = 100.0 * float(int_holes.sum()) / n_core_px
                 hole_pcts.append(hp)
+                vis_unseen = in_core & hit & (wld[:, :, 3] > 0.5)
+                unseen_pcts.append(100.0 * float(vis_unseen.sum()) / n_core_px)
 
                 real_bgr = cv2.imread(str(im_p), cv2.IMREAD_COLOR)
                 if real_bgr is None or real_bgr.shape[:2] != (h_img, w_img):
@@ -691,6 +731,8 @@ def run_worker(args: argparse.Namespace) -> None:
                 "interior_hole_pct_mean": round(float(np.mean(hole_pcts)), 4) if hole_pcts else None,
                 "interior_hole_pct_p90": round(float(np.percentile(hole_pcts, 90)), 4) if hole_pcts else None,
                 "interior_hole_pct_max": round(float(np.max(hole_pcts)), 4) if hole_pcts else None,
+                "visible_unseen_pixel_pct_mean": round(float(np.mean(unseen_pcts)), 4) if unseen_pcts else None,
+                "visible_unseen_pixel_pct_max": round(float(np.max(unseen_pcts)), 4) if unseen_pcts else None,
                 "psnr_db_median": _med_finite(psnrs),
                 "ground_lap_real_median": _med_finite(g_lap_real),
                 "ground_lap_rendered_median": _med_finite(g_lap_rend),
@@ -716,6 +758,7 @@ def run_worker(args: argparse.Namespace) -> None:
     K_la = np.array([[focal_px, 0.0, w_img / 2.0], [0.0, focal_px, h_img / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
 
     la_holes: list[float] = []
+    la_unseen: list[float] = []
     la_g_laps: list[float] = []
     la_c_laps: list[float] = []
     la_g_tens: list[float] = []
@@ -751,6 +794,8 @@ def run_worker(args: argparse.Namespace) -> None:
         int_holes = in_core & (~hit)
         hp = 100.0 * float(int_holes.sum()) / n_core_px
         la_holes.append(hp)
+        vis_unseen = in_core & hit & (wld[:, :, 3] > 0.5)
+        la_unseen.append(100.0 * float(vis_unseen.sum()) / n_core_px)
 
         rend_rgb = rgba[:, :, :3]
         rend_gray = cv2.cvtColor(rend_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
@@ -780,6 +825,8 @@ def run_worker(args: argparse.Namespace) -> None:
         "interior_hole_pct_max": round(float(np.max(la_holes)), 4) if la_holes else None,
         "frames_gt_1pct_holes_pct": round(100.0 * float(np.mean(np.asarray(la_holes) > 1.0)), 1) if la_holes else None,
         "frames_gt_5pct_holes_pct": round(100.0 * float(np.mean(np.asarray(la_holes) > 5.0)), 1) if la_holes else None,
+        "visible_unseen_pixel_pct_mean": round(float(np.mean(la_unseen)), 4) if la_unseen else None,
+        "visible_unseen_pixel_pct_max": round(float(np.max(la_unseen)), 4) if la_unseen else None,
         "ground_lap_median": round(la_g_med, 2) if la_g_med is not None else None,
         "canopy_lap_median": round(la_c_med, 2) if la_c_med is not None else None,
         "canopy_to_ground_lap_ratio": round(la_c_med / la_g_med, 3) if (la_g_med and la_c_med) else None,
