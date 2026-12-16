@@ -471,6 +471,8 @@ def fuse_dense_mvs_cmd(
     depthmaps_dir: str = "/datasets/odm_input/opensfm/undistorted/openmvs/depthmaps",
     dense_config_file: str = "/datasets/odm_input/opensfm/undistorted/openmvs/subscene-config.ini",
     number_views_fuse: int = 3,
+    resolution_level: int | None = None,
+    max_resolution: int | None = None,
     threads: int = 12,
     cuda_device: int = -1,
     verbosity: int = 2,
@@ -480,7 +482,7 @@ def fuse_dense_mvs_cmd(
     Explicitly omits `--fusion-mode` so OpenMVS 2.2.0 reuses cached depthmaps and writes a
     single unified MVS archive (`--archive-type 2`) suitable for `ReconstructMesh`.
     """
-    return [
+    cmd = [
         "-i", scene_mvs,
         "-o", out_dense_mvs,
         "-w", depthmaps_dir,
@@ -493,6 +495,11 @@ def fuse_dense_mvs_cmd(
         "--cuda-device", str(int(cuda_device)),
         "-v", str(int(verbosity)),
     ]
+    if resolution_level is not None:
+        cmd += ["--resolution-level", str(int(resolution_level))]
+    if max_resolution is not None:
+        cmd += ["--max-resolution", str(int(max_resolution))]
+    return cmd
 
 
 def reconstruct_mesh_cmd(
@@ -634,21 +641,37 @@ def _default_docker_exec(
         subprocess.run(cmd, check=True)
 
 
+def _resolve_dense_res_args(depthmap_resolution: int, max_dim: int = 1920) -> tuple[int | None, int | None]:
+    """Return `(resolution_level, max_resolution)` for OpenMVS `DensifyPointCloud` fusion."""
+    dres = int(depthmap_resolution)
+    if dres <= 0:
+        return None, None
+    if dres >= max_dim:
+        return 0, int(max_dim)
+    ratio = float(max_dim) / float(dres)
+    log2_r = math.log2(ratio)
+    if abs(log2_r - round(log2_r)) < 0.05:
+        return int(round(log2_r)), int(max_dim)
+    return 0, dres
+
+
 def build_openmvs_mesh(
     workspace: Path | str,
     *,
     docker_image: str = DEFAULT_DOCKER_IMAGE,
-    docker_memory: str = "54g",
+    docker_memory: str = "110g",
     threads: int = 12,
+    depthmap_resolution: int = 1280,
     number_views_fuse: int = 3,
-    target_faces: int = 3500000,
-    min_point_distance: float = 2.5,
+    target_faces: int = 4000000,
+    min_point_distance: float = 2.8,
     smooth: int = 0,
     close_holes: int = 60,
     taubin_iters: int = 2,
     taubin_lam: float = 0.50,
     taubin_mu: float = -0.56,
     refine_mesh: bool = True,
+    refine_mode: str = "l1",
     refine_resolution_level: int = 1,
     refine_scales: int = 1,
     refine_regularity_weight: float = 0.035,
@@ -693,14 +716,20 @@ def build_openmvs_mesh(
 
     # Step 1: Fuse cached .dmap -> scene_dense_full.mvs
     t0 = time.monotonic()
+    fuse_res_lvl, fuse_max_res = _resolve_dense_res_args(depthmap_resolution)
     if not (dense_mvs_host.is_file() and dense_mvs_host.stat().st_size > 0):
-        print("[openmvs-mesh] Step 1/3: Fusing cached depthmaps -> scene_dense_full.mvs", flush=True)
+        print(
+            f"[openmvs-mesh] Step 1/3: Fusing cached depthmaps (depthmap_res={depthmap_resolution}) -> scene_dense_full.mvs",
+            flush=True,
+        )
         run_fn(
             docker_image,
             str(ws),
             fuse_dense_mvs_cmd(
                 out_dense_mvs=dense_mvs_ctr,
                 number_views_fuse=number_views_fuse,
+                resolution_level=fuse_res_lvl,
+                max_resolution=fuse_max_res,
                 threads=threads,
                 cuda_device=cuda_device,
             ),
@@ -711,10 +740,10 @@ def build_openmvs_mesh(
         )
     fuse_sec = round(time.monotonic() - t0, 2)
 
-    # Step 2: OpenMVS Delaunay Graph-Cut ReconstructMesh (with fine-step OOM-safe mpd retry ladder)
+    # Step 2: OpenMVS Delaunay Graph-Cut ReconstructMesh (with OOM + 32-bit IBFS truncation mpd retry ladder)
     t1 = time.monotonic()
     mpd_candidates: list[float] = [float(min_point_distance)]
-    for bump in (0.3, 0.5, 0.7, 1.0, 1.5):
+    for bump in (0.3, 0.5, 0.8, 1.2, 1.6):
         nxt = round(float(min_point_distance) + bump, 2)
         if nxt not in mpd_candidates:
             mpd_candidates.append(nxt)
@@ -746,6 +775,28 @@ def build_openmvs_mesh(
                 memory=docker_memory,
                 log_path=log_str,
             )
+            # Guard against OpenMVS 32-bit IBFS graph-cut overflow (>~180M Delaunay cells truncating mesh)
+            if (
+                graphcut_ply_host.is_file()
+                and int(target_faces) >= 1_000_000
+                and (attempt_idx + 1) < len(mpd_candidates)
+            ):
+                try:
+                    _vc, _fc = read_ply_mesh(graphcut_ply_host)
+                    if 0 < len(_fc) < int(0.45 * int(target_faces)):
+                        next_mpd = mpd_candidates[attempt_idx + 1]
+                        print(
+                            f"[openmvs-mesh] WARNING: ReconstructMesh produced only {len(_fc):,} faces "
+                            f"(< 45% of target {target_faces:,}) at mpd={mpd_try} (possible 32-bit IBFS "
+                            f"overflow); retrying with mpd={next_mpd}...",
+                            flush=True,
+                        )
+                        for stale in (graphcut_mvs_host, graphcut_ply_host):
+                            if stale.is_file():
+                                stale.unlink()
+                        continue
+                except Exception:
+                    pass
             effective_mpd = mpd_try
             break
         except subprocess.CalledProcessError as exc:
@@ -796,9 +847,33 @@ def build_openmvs_mesh(
         taubin_ply_ctr = f"{work_ctr}/graphcut_taubin.ply"
     taubin_sec = round(time.monotonic() - t_tb, 2)
 
-    # Step 3: Optional GPU RefineMesh (--resolution-level 1 -> refined_L1.mvs + refined_L1.ply)
+    # Step 3: Optional GPU RefineMesh (monolithic L1 or tiled native 1920x1080 L0)
     t2 = time.monotonic()
-    if refine_mesh:
+    tiled_refine_summary: dict[str, Any] | None = None
+    if refine_mesh and str(refine_mode).lower() == "tiled_l0":
+        from . import tiled_refine
+
+        in_for_tile = taubin_ply_host if taubin_ply_ctr is not None else graphcut_ply_host
+        raw_mesh_ply = work_host / "refined_L0_tiled.ply"
+        print(
+            f"[openmvs-mesh] Step 3/3: Tiled Native 1920x1080 GPU RefineMesh L0 -> {raw_mesh_ply.name}",
+            flush=True,
+        )
+        tiled_refine_summary = tiled_refine.run_tiled_refine_mesh(
+            ws,
+            in_for_tile,
+            raw_mesh_ply,
+            docker_image=docker_image,
+            docker_memory=docker_memory,
+            threads=threads,
+            resolution_level=0,
+            scales=refine_scales,
+            regularity_weight=refine_regularity_weight,
+            cuda_device=cuda_device,
+            log_path=log_str,
+            docker_exec=run_fn,
+        )
+    elif refine_mesh:
         ref_stem = f"refined_L{int(refine_resolution_level)}"
         ref_mvs_ctr = f"{work_ctr}/{ref_stem}.mvs"
         raw_mesh_ply = work_host / f"{ref_stem}.ply"
@@ -857,6 +932,7 @@ def build_openmvs_mesh(
     summary: dict[str, Any] = {
         "mesh_method": "openmvs_graphcut",
         "out_mesh": str(out_mesh_ply),
+        "depthmap_resolution": int(depthmap_resolution),
         "target_faces": int(target_faces),
         "min_point_distance": float(min_point_distance),
         "effective_min_point_distance": float(effective_mpd),
@@ -864,9 +940,11 @@ def build_openmvs_mesh(
         "close_holes": int(close_holes),
         "taubin_iters": int(taubin_iters),
         "refine_mesh": bool(refine_mesh),
-        "refine_resolution_level": int(refine_resolution_level) if refine_mesh else None,
+        "refine_mode": str(refine_mode) if refine_mesh else None,
+        "refine_resolution_level": (0 if str(refine_mode).lower() == "tiled_l0" else int(refine_resolution_level)) if refine_mesh else None,
         "refine_scales": int(refine_scales) if refine_mesh else None,
         "refine_regularity_weight": float(refine_regularity_weight) if refine_mesh else None,
+        "tiled_refine_summary": tiled_refine_summary,
         "trim_outer_skirt": bool(trim_outer_skirt),
         "trim_summary": trim_summary,
         "timings_sec": {
@@ -902,15 +980,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # Full OpenMVS build args
     ap.add_argument("--workspace", type=Path, help="Pipeline workspace directory (full build mode)")
     ap.add_argument("--docker-image", default=DEFAULT_DOCKER_IMAGE)
-    ap.add_argument("--docker-memory", default="54g")
+    ap.add_argument("--docker-memory", default="110g")
     ap.add_argument("--threads", type=int, default=12)
+    ap.add_argument("--depthmap-resolution", type=int, default=1280)
     ap.add_argument("--number-views-fuse", type=int, default=3)
-    ap.add_argument("--target-faces", type=int, default=3500000)
-    ap.add_argument("--min-point-distance", type=float, default=2.5)
+    ap.add_argument("--target-faces", type=int, default=4000000)
+    ap.add_argument("--min-point-distance", type=float, default=2.8)
     ap.add_argument("--smooth", type=int, default=0)
     ap.add_argument("--close-holes", type=int, default=60)
     ap.add_argument("--taubin-iters", type=int, default=2)
     ap.add_argument("--refine-mesh", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--refine-mode", choices=("l1", "tiled_l0"), default="l1")
     ap.add_argument("--refine-scales", type=int, default=1)
     ap.add_argument("--refine-regularity-weight", type=float, default=0.035)
     ap.add_argument("--trim-outer-skirt", action=argparse.BooleanOptionalAction, default=True)
@@ -947,6 +1027,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         docker_image=args.docker_image,
         docker_memory=args.docker_memory,
         threads=args.threads,
+        depthmap_resolution=args.depthmap_resolution,
         number_views_fuse=args.number_views_fuse,
         target_faces=args.target_faces,
         min_point_distance=args.min_point_distance,
@@ -954,6 +1035,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         close_holes=args.close_holes,
         taubin_iters=args.taubin_iters,
         refine_mesh=args.refine_mesh,
+        refine_mode=args.refine_mode,
         refine_scales=args.refine_scales,
         refine_regularity_weight=args.refine_regularity_weight,
         trim_outer_skirt=args.trim_outer_skirt,

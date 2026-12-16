@@ -413,7 +413,7 @@ def test_runner_best_effort_dense_mesh_texturing_defaults():
             "--cameras-json", "/tmp/cam.json",
         ]
     )
-    assert args.depthmap_resolution == 960
+    assert args.depthmap_resolution == 1280
     assert args.number_views_fuse == 3
     assert args.openmvs_filter_th == 0
     assert args.pc_filter == pytest.approx(3.0)

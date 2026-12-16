@@ -486,6 +486,7 @@ def test_build_openmvs_mesh_orchestration_and_cleanup(tmp_path: Path):
 
     summary = openmvs_mesh.build_openmvs_mesh(
         ws,
+        target_faces=1000,
         refine_mesh=True,
         trim_outer_skirt=True,
         cleanup_intermediates=True,
@@ -500,7 +501,7 @@ def test_build_openmvs_mesh_orchestration_and_cleanup(tmp_path: Path):
     assert (ws / "openmvs_mesh_summary.json").is_file()
     assert not (ws / ".tmp" / "openmvs_mesh").exists()  # multi-GB intermediates cleaned up
     assert summary["trim_summary"]["out_faces"] == 24 * 24 * 2
-    assert summary["effective_min_point_distance"] == pytest.approx(2.5)
+    assert summary["effective_min_point_distance"] == pytest.approx(2.8)
 
 
 def test_build_openmvs_mesh_oom_retries_higher_min_point_distance(tmp_path: Path):
@@ -530,6 +531,7 @@ def test_build_openmvs_mesh_oom_retries_higher_min_point_distance(tmp_path: Path
 
     summary = openmvs_mesh.build_openmvs_mesh(
         ws,
+        target_faces=100,
         min_point_distance=2.5,
         refine_mesh=False,
         trim_outer_skirt=False,
@@ -553,15 +555,20 @@ def test_runner_wave3a_cli_defaults_and_texrecon_cmd():
     ]
     args = ap.parse_args(base)
     assert args.mesh_method == "openmvs_graphcut"
-    assert args.mesh_target_faces == 3500000
-    assert args.mesh_min_point_distance == pytest.approx(2.5)
+    assert args.depthmap_resolution == 1280
+    assert args.mesh_target_faces == 4000000
+    assert args.mesh_min_point_distance == pytest.approx(2.8)
     assert args.mesh_smooth == 0
     assert args.mesh_close_holes == 60
     assert args.mesh_taubin_iters == 2
     assert args.refine_mesh is True
+    assert args.refine_mode == "l1"
     assert args.refine_scales == 1
     assert args.refine_regularity_weight == pytest.approx(0.035)
     assert args.trim_outer_skirt is True
+    assert args.radiometric_norm is True
+    assert args.repack_atlases is True
+    assert args.atlas_size == 4096
     assert args.custom_texrecon_datacost is True
     assert args.texrecon_max_angle_deg == pytest.approx(85.0)
     assert args.texrecon_cost_scale == pytest.approx(0.90)
@@ -648,11 +655,25 @@ def test_runner_stage8_and_stage10_openmvs_flow_and_provenance(tmp_path: Path, m
         out_p.with_suffix(".stats.json").write_text(json.dumps(stats))
         return stats
 
+    def fake_radnorm(odm_input, mesh_ply, out_dir, **kwargs):
+        out_d = Path(out_dir)
+        out_d.mkdir(parents=True, exist_ok=True)
+        (out_d / "reconstruction.nvm").write_text("NVM_V3\n\n0\n")
+        rep = {"active_views": 10, "cross_view_consistency_after": {"mae_srgb": 4.2}}
+        if kwargs.get("summary_json"):
+            Path(kwargs["summary_json"]).write_text(json.dumps(rep))
+        return rep
+
+    def fake_repack(obj_path, **kwargs):
+        return {"orig_atlases": 400, "repacked_atlases": 20, "atlas_reduction_factor": 20.0}
+
     monkeypatch.setattr(runner, "docker_run", fake_docker_run)
     monkeypatch.setattr(runner, "host_gpu_available", lambda: True)
     monkeypatch.setattr(openmvs_mesh, "build_openmvs_mesh", fake_build_openmvs_mesh)
     monkeypatch.setattr(texrecon_datacost, "build_texrecon_datacost_in_docker", fake_datacost)
-    from scene_recon.region.odm_v2 import viewer_publish
+    from scene_recon.region.odm_v2 import atlas_repack, radiometric_norm, viewer_publish
+    monkeypatch.setattr(radiometric_norm, "run_radiometric_norm_in_docker", fake_radnorm)
+    monkeypatch.setattr(atlas_repack, "repack_textured_obj_atlases", fake_repack)
     monkeypatch.setattr(viewer_publish, "docker_image_exists", lambda img: True)
 
     runner.main(
@@ -697,15 +718,24 @@ def test_runner_stage8_and_stage10_openmvs_flow_and_provenance(tmp_path: Path, m
     prov = json.loads((odm_in / "provenance.json").read_text())
     rec = prov["dense_mesh_recipe"]
     assert rec["mesh_method"] == "openmvs_graphcut"
-    assert rec["mesh_target_faces"] == 3500000
+    assert rec["mesh_target_faces"] == 4000000
+    assert rec["depthmap_resolution"] == 1280
     assert rec["refine_mesh"] is True
+    assert rec["refine_mode"] == "l1"
     assert rec["trim_outer_skirt"] is True
+    assert rec["radiometric_norm"] is True
+    assert rec["repack_atlases"] is True
+    assert rec["atlas_size"] == 4096
     assert rec["custom_texrecon_datacost"] is True
     assert rec["texrecon_max_angle_deg"] == pytest.approx(85.0)
     assert rec["texturing_skip_global_seam_leveling"] is True
-    assert "openmvs-gc3500k-refL1" in prov["cloud_role"]
+    assert "openmvs-gc4000k-refL1" in prov["cloud_role"]
     assert "skirttrim" in prov["cloud_role"]
+    assert "radnorm" in prov["cloud_role"]
     assert "datacostv3" in prov["cloud_role"]
     assert "nogsl" in prov["cloud_role"]
+    assert "repack4096" in prov["cloud_role"]
     assert prov["openmvs_mesh_summary"]["mesh_method"] == "openmvs_graphcut"
     assert prov["texrecon_datacost_summary"]["nnz"] == 123
+    assert prov["radiometric_norm_summary"]["active_views"] == 10
+    assert prov["atlas_repack_summary"]["repacked_atlases"] == 20

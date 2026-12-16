@@ -55,19 +55,27 @@ def main():
     os.makedirs(depthmaps_dir, exist_ok=True)
 
     densify_bin = context.omvs_densify_path
-    if args.max_resolution <= args.depthmap_resolution:
+    if args.depthmap_resolution >= args.max_resolution:
         res_level = 0
+        eff_max_res = args.max_resolution
     else:
-        res_level = int(round(math.log(args.max_resolution / float(args.depthmap_resolution)) / math.log(2.0)))
+        ratio = float(args.max_resolution) / float(args.depthmap_resolution)
+        log2_r = math.log2(ratio)
+        if abs(log2_r - round(log2_r)) < 0.05:
+            res_level = int(round(log2_r))
+            eff_max_res = args.max_resolution
+        else:
+            res_level = 0
+            eff_max_res = args.depthmap_resolution
 
     # Step 1: GPU depth-maps (fusion-mode 1 = estimate + save depthmaps only)
     t_dmaps0 = time.time()
-    print(f"[{ts()}] Step 1: GPU depth-maps (max_res={args.max_resolution}, res_level={res_level} -> ~{args.depthmap_resolution}px, fusion-mode 1)", flush=True)
+    print(f"[{ts()}] Step 1: GPU depth-maps (eff_max_res={eff_max_res}, res_level={res_level} -> ~{args.depthmap_resolution}px, fusion-mode 1)", flush=True)
     run_cmd([
         densify_bin,
         scene_mvs,
         "--resolution-level", str(res_level),
-        "--max-resolution", str(args.max_resolution),
+        "--max-resolution", str(eff_max_res),
         "--min-resolution", str(args.min_resolution),
         "--max-threads", str(args.threads),
         "--number-views-fuse", str(args.number_views_fuse),
@@ -133,7 +141,7 @@ def main():
                 densify_bin,
                 sf,
                 "--resolution-level", str(res_level),
-                "--max-resolution", str(args.max_resolution),
+                "--max-resolution", str(eff_max_res),
                 "--sub-resolution-levels", "2",
                 "--dense-config-file", subscene_ini,
                 "--number-views-fuse", str(args.number_views_fuse),

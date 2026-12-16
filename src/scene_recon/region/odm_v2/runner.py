@@ -635,8 +635,8 @@ def _run_custom_3d_texturing(
     odm_input: str,
     args: argparse.Namespace,
 ) -> dict[str, Any]:
-    """Run optional GPU v3 custom datacost (-D .spt) + stock 3D texrecon + legacy .mtl copy."""
-    from . import texrecon_datacost, viewer_publish
+    """Run Tier 2 3D texturing: optional radiometric norm -> GPU datacost (-D .spt) -> stock texrecon -> lossless 4K atlas repack."""
+    from . import atlas_repack, radiometric_norm, texrecon_datacost, viewer_publish
 
     tex_dir = Path(odm_input) / "odm_texturing"
     # Clean stale texture atlases/OBJ/MTL from prior runs so no orphaned PNGs remain
@@ -648,55 +648,89 @@ def _run_custom_3d_texturing(
     spt_host = tex_dir / "custom_datacost.spt"
     spt_ctr: str | None = None
     datacost_stats: dict[str, Any] | None = None
+    radnorm_stats: dict[str, Any] | None = None
+    repack_stats: dict[str, Any] | None = None
 
-    if args.custom_texrecon_datacost:
-        gpu_ok = host_gpu_available()
-        img_ok = viewer_publish.docker_image_exists(texrecon_datacost.DEFAULT_RENDER_IMAGE)
+    gpu_ok = host_gpu_available()
+    img_ok = viewer_publish.docker_image_exists(texrecon_datacost.DEFAULT_RENDER_IMAGE)
+
+    # Tier 2A: Cross-flight Lambertian & flight-coherent linear-light radiometric normalization
+    rad_dir = Path(workspace) / ".tmp" / "radnorm"
+    nvm_host_for_tex: Path | None = None
+    nvm_ctr_for_tex = "/datasets/odm_input/opensfm/undistorted/reconstruction.nvm"
+    if getattr(args, "radiometric_norm", True):
         if gpu_ok and img_ok:
-            print(
-                f"[{ts()}] Building GPU custom texrecon datacost (max_angle_deg={args.texrecon_max_angle_deg}) -> {spt_host}",
-                flush=True,
-            )
-            datacost_stats = texrecon_datacost.build_texrecon_datacost_in_docker(
+            print(f"[{ts()}] Running Tier 2A cross-flight radiometric normalization -> {rad_dir}", flush=True)
+            radnorm_stats = radiometric_norm.run_radiometric_norm_in_docker(
                 odm_input=odm_input,
                 mesh_ply=mesh_ply,
-                out_spt=spt_host,
+                out_dir=rad_dir,
+                summary_json=Path(workspace) / "radiometric_norm_summary.json",
                 docker_image=texrecon_datacost.DEFAULT_RENDER_IMAGE,
                 memory=args.docker_memory,
-                max_angle_deg=args.texrecon_max_angle_deg,
-                angle_power=args.texrecon_angle_power,
-                sharpness_weight=args.texrecon_sharpness_weight,
-                cost_scale=args.texrecon_cost_scale,
-                cost_gamma=args.texrecon_cost_gamma,
-                min_ratio=args.texrecon_min_ratio,
-                min_keep_views=args.texrecon_min_keep_views,
-                log_path=os.path.join(workspace, "texrecon_datacost.log"),
+                log_path=os.path.join(workspace, "radiometric_norm.log"),
             )
-            spt_ctr = "/datasets/odm_input/odm_texturing/custom_datacost.spt"
+            nvm_host_for_tex = rad_dir / "reconstruction.nvm"
+            nvm_ctr_for_tex = "/datasets/.tmp/radnorm/reconstruction.nvm"
         else:
             print(
-                f"[{ts()}] WARNING: --custom-texrecon-datacost requested but skipped "
-                f"(gpu_available={gpu_ok}, render_image_present={img_ok}); "
-                f"falling back to stock texrecon -d gmi -o gauss_clamping.",
+                f"[{ts()}] WARNING: --radiometric-norm requested but skipped "
+                f"(gpu_available={gpu_ok}, render_image_present={img_ok}).",
                 flush=True,
             )
 
-    tex_cmd = build_texrecon_3d_cmd(
-        datacost_spt_ctr=spt_ctr,
-        keep_unseen_faces=bool(args.texturing_keep_unseen_faces),
-        skip_global_seam_leveling=bool(args.texturing_skip_global_seam_leveling),
-        tex_threads=int(args.tex_threads),
-        max_texture_size=8192,
-    )
-    docker_run(
-        args.docker_image,
-        workspace,
-        tex_cmd,
-        entrypoint="/code/SuperBuild/install/bin/texrecon",
-        gpus=False,
-        memory=args.docker_memory,
-        log_path=os.path.join(workspace, "odm_tex3d.log"),
-    )
+    try:
+        if args.custom_texrecon_datacost:
+            if gpu_ok and img_ok:
+                print(
+                    f"[{ts()}] Building GPU custom texrecon datacost (max_angle_deg={args.texrecon_max_angle_deg}) -> {spt_host}",
+                    flush=True,
+                )
+                datacost_stats = texrecon_datacost.build_texrecon_datacost_in_docker(
+                    odm_input=odm_input,
+                    mesh_ply=mesh_ply,
+                    out_spt=spt_host,
+                    nvm_path=nvm_host_for_tex,
+                    docker_image=texrecon_datacost.DEFAULT_RENDER_IMAGE,
+                    memory=args.docker_memory,
+                    max_angle_deg=args.texrecon_max_angle_deg,
+                    angle_power=args.texrecon_angle_power,
+                    sharpness_weight=args.texrecon_sharpness_weight,
+                    cost_scale=args.texrecon_cost_scale,
+                    cost_gamma=args.texrecon_cost_gamma,
+                    min_ratio=args.texrecon_min_ratio,
+                    min_keep_views=args.texrecon_min_keep_views,
+                    log_path=os.path.join(workspace, "texrecon_datacost.log"),
+                )
+                spt_ctr = "/datasets/odm_input/odm_texturing/custom_datacost.spt"
+            else:
+                print(
+                    f"[{ts()}] WARNING: --custom-texrecon-datacost requested but skipped "
+                    f"(gpu_available={gpu_ok}, render_image_present={img_ok}); "
+                    f"falling back to stock texrecon -d gmi -o gauss_clamping.",
+                    flush=True,
+                )
+
+        tex_cmd = build_texrecon_3d_cmd(
+            nvm_ctr=nvm_ctr_for_tex,
+            datacost_spt_ctr=spt_ctr,
+            keep_unseen_faces=bool(args.texturing_keep_unseen_faces),
+            skip_global_seam_leveling=bool(args.texturing_skip_global_seam_leveling),
+            tex_threads=int(args.tex_threads),
+            max_texture_size=8192,
+        )
+        docker_run(
+            args.docker_image,
+            workspace,
+            tex_cmd,
+            entrypoint="/code/SuperBuild/install/bin/texrecon",
+            gpus=False,
+            memory=args.docker_memory,
+            log_path=os.path.join(workspace, "odm_tex3d.log"),
+        )
+    finally:
+        if rad_dir.exists():
+            shutil.rmtree(rad_dir, ignore_errors=True)
 
     # Match ODM mvstex.py compatibility contract: copy odm_textured_model_geo.mtl -> odm_textured_model.mtl
     geo_mtl = tex_dir / "odm_textured_model_geo.mtl"
@@ -711,9 +745,27 @@ def _run_custom_3d_texturing(
         except OSError:
             pass
 
+    # Tier 2C: Lossless 4K UV atlas repacking (eliminates 160-500 fragmented small PNGs with 0.00 metric loss)
+    if getattr(args, "repack_atlases", True) and geo_obj.is_file():
+        repack_stats = atlas_repack.repack_textured_obj_atlases(
+            geo_obj,
+            atlas_size=int(getattr(args, "atlas_size", 4096)),
+            pad_px=2,
+            bleed_iters=4,
+            shrink_last_sheet=True,
+            io_threads=min(int(args.threads), 8),
+        )
+        (Path(workspace) / "atlas_repack_summary.json").write_text(
+            json.dumps(repack_stats, indent=2) + "\n", encoding="utf-8"
+        )
+
     return {
+        "used_radiometric_norm": radnorm_stats is not None,
+        "radiometric_norm_stats": radnorm_stats,
         "used_custom_datacost": spt_ctr is not None,
         "datacost_stats": datacost_stats,
+        "repacked_atlases": repack_stats is not None,
+        "atlas_repack_stats": repack_stats,
     }
 
 
@@ -796,14 +848,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=DEFAULT_DOCKER_IMAGE,
         help=f"Docker image (default stock {DEFAULT_DOCKER_IMAGE}; 3.6.0-gpu never published)",
     )
-    ap.add_argument("--docker-memory", default="54g")
+    ap.add_argument("--docker-memory", default="110g")
     ap.add_argument("--gps-accuracy-init", type=float, default=3.5)
     ap.add_argument("--gps-sd-stage1", type=float, default=1.5)
     ap.add_argument("--local-bundle-radius", type=int, default=3)
     ap.add_argument("--threads", type=int, default=16)
-    ap.add_argument("--mvs-threads", type=int, default=12)
-    ap.add_argument("--tex-threads", type=int, default=6)
-    ap.add_argument("--depthmap-resolution", type=int, default=960)
+    ap.add_argument("--mvs-threads", type=int, default=14)
+    ap.add_argument("--tex-threads", type=int, default=8)
+    ap.add_argument("--depthmap-resolution", type=int, default=1280)
     ap.add_argument("--number-views-fuse", type=int, default=3)
     ap.add_argument("--openmvs-filter-th", type=int, default=0, help="OpenMVS --filter-point-cloud threshold (0 = skip -20 canopy-loss filter)")
     ap.add_argument("--pc-filter", type=float, default=3.0, help="ODM FPCFilter --std threshold")
@@ -816,14 +868,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--mesh-target-faces",
         type=int,
-        default=3500000,
-        help="Target triangle count for OpenMVS Delaunay Graph-Cut ReconstructMesh (default: 3500000)",
+        default=4000000,
+        help="Target triangle count for OpenMVS Delaunay Graph-Cut ReconstructMesh (default: 4000000)",
     )
     ap.add_argument(
         "--mesh-min-point-distance",
         type=float,
-        default=2.5,
-        help="OpenMVS ReconstructMesh --min-point-distance (default: 2.5)",
+        default=2.8,
+        help="OpenMVS ReconstructMesh --min-point-distance (default: 2.8 for 1280px dense)",
     )
     ap.add_argument(
         "--mesh-smooth",
@@ -847,7 +899,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--refine-mesh",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Run GPU OpenMVS RefineMesh (--resolution-level 1) after Graph-Cut ReconstructMesh (default: True)",
+        help="Run GPU OpenMVS RefineMesh after Graph-Cut ReconstructMesh (default: True)",
+    )
+    ap.add_argument(
+        "--refine-mode",
+        choices=("l1", "tiled_l0"),
+        default="l1",
+        help="RefineMesh mode: fast monolithic L1 (default) or tiled native 1920x1080 L0 (tiled_l0)",
     )
     ap.add_argument(
         "--refine-scales",
@@ -926,6 +984,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Keep unseen faces in texrecon (prevents interior hole punching in 3D flythroughs)",
+    )
+    ap.add_argument(
+        "--radiometric-norm",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Run Tier 2A cross-flight linear-light radiometric exposure & white-balance normalization before 3D texturing (default: True)",
+    )
+    ap.add_argument(
+        "--repack-atlases",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Run Tier 2C lossless 4K UV atlas repacker after 3D texrecon (default: True)",
+    )
+    ap.add_argument(
+        "--atlas-size",
+        type=int,
+        default=4096,
+        help="Target sheet dimension for Tier 2C lossless UV atlas repacking (default: 4096)",
     )
     ap.add_argument("--sub-scene-area", type=int, default=120000)
     ap.add_argument("--mesh-octree-depth", type=int, default=12)
@@ -1407,6 +1483,7 @@ def main(argv: Sequence[str] | None = None):
                 docker_image=args.docker_image,
                 docker_memory=args.docker_memory,
                 threads=args.mvs_threads,
+                depthmap_resolution=args.depthmap_resolution,
                 number_views_fuse=args.number_views_fuse,
                 target_faces=args.mesh_target_faces,
                 min_point_distance=args.mesh_min_point_distance,
@@ -1414,6 +1491,7 @@ def main(argv: Sequence[str] | None = None):
                 close_holes=args.mesh_close_holes,
                 taubin_iters=args.mesh_taubin_iters,
                 refine_mesh=bool(args.refine_mesh),
+                refine_mode=args.refine_mode,
                 refine_scales=args.refine_scales,
                 refine_regularity_weight=args.refine_regularity_weight,
                 trim_outer_skirt=bool(args.trim_outer_skirt),
@@ -1747,7 +1825,7 @@ def main(argv: Sequence[str] | None = None):
 
         mesh_tag = (
             f"openmvs-gc{args.mesh_target_faces // 1000}k"
-            + ("-refL1" if args.refine_mesh else "")
+            + (f"-ref{'L0tiled' if args.refine_mode == 'tiled_l0' else 'L1'}" if args.refine_mesh else "")
             if args.mesh_method == "openmvs_graphcut"
             else f"poisson-d{args.mesh_octree_depth}"
         )
@@ -1759,6 +1837,14 @@ def main(argv: Sequence[str] | None = None):
         dc_sum_path = os.path.join(odm_input, "odm_texturing", "custom_datacost.stats.json")
         if os.path.isfile(dc_sum_path):
             datacost_sum = json.load(open(dc_sum_path))
+        radnorm_sum: dict[str, Any] = {}
+        rn_sum_path = os.path.join(workspace, "radiometric_norm_summary.json")
+        if os.path.isfile(rn_sum_path):
+            radnorm_sum = json.load(open(rn_sum_path))
+        repack_sum: dict[str, Any] = {}
+        rp_sum_path = os.path.join(workspace, "atlas_repack_summary.json")
+        if os.path.isfile(rp_sum_path):
+            repack_sum = json.load(open(rp_sum_path))
 
         provenance = {
             "site": args.site,
@@ -1774,9 +1860,11 @@ def main(argv: Sequence[str] | None = None):
                 f"-f{args.openmvs_filter_th}-fpc{args.pc_filter:g}"
                 f"-{mesh_tag}"
                 + ("-skirttrim" if args.trim_outer_skirt else "")
+                + ("-radnorm" if args.radiometric_norm else "")
                 + ("-datacostv3" if args.custom_texrecon_datacost else "")
                 + ("-nogsl" if args.texturing_skip_global_seam_leveling else "")
                 + ("-keepunseen" if args.texturing_keep_unseen_faces else "")
+                + (f"-repack{args.atlas_size}" if args.repack_atlases else "")
             ),
             "fast_mode": fast_mode,
             "mesh_to_global_utm_translation": [e0, n0, 0.0],
@@ -1792,11 +1880,13 @@ def main(argv: Sequence[str] | None = None):
                 "mesh_close_holes": args.mesh_close_holes,
                 "mesh_taubin_iters": args.mesh_taubin_iters,
                 "refine_mesh": bool(args.refine_mesh),
+                "refine_mode": args.refine_mode,
                 "refine_scales": args.refine_scales,
                 "refine_regularity_weight": float(args.refine_regularity_weight),
                 "trim_outer_skirt": bool(args.trim_outer_skirt),
                 "mesh_octree_depth": args.mesh_octree_depth,
                 "mesh_size": args.mesh_size,
+                "radiometric_norm": bool(args.radiometric_norm),
                 "custom_texrecon_datacost": bool(args.custom_texrecon_datacost),
                 "texrecon_max_angle_deg": float(args.texrecon_max_angle_deg),
                 "texrecon_cost_scale": float(args.texrecon_cost_scale),
@@ -1807,6 +1897,8 @@ def main(argv: Sequence[str] | None = None):
                 "texrecon_angle_power": float(args.texrecon_angle_power),
                 "texturing_skip_global_seam_leveling": bool(args.texturing_skip_global_seam_leveling),
                 "texturing_keep_unseen_faces": bool(args.texturing_keep_unseen_faces),
+                "repack_atlases": bool(args.repack_atlases),
+                "atlas_size": int(args.atlas_size),
             },
             "camera_calibration": {
                 "note": note,
@@ -1823,6 +1915,10 @@ def main(argv: Sequence[str] | None = None):
             provenance["openmvs_mesh_summary"] = openmvs_mesh_sum
         if datacost_sum:
             provenance["texrecon_datacost_summary"] = datacost_sum
+        if radnorm_sum:
+            provenance["radiometric_norm_summary"] = radnorm_sum
+        if repack_sum:
+            provenance["atlas_repack_summary"] = repack_sum
         prov_path = os.path.join(odm_input, "provenance.json")
         with open(prov_path, "w") as f:
             json.dump(provenance, f, indent=2)
