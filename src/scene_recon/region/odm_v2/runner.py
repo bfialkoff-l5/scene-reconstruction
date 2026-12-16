@@ -664,6 +664,12 @@ def _run_custom_3d_texturing(
                 docker_image=texrecon_datacost.DEFAULT_RENDER_IMAGE,
                 memory=args.docker_memory,
                 max_angle_deg=args.texrecon_max_angle_deg,
+                angle_power=args.texrecon_angle_power,
+                sharpness_weight=args.texrecon_sharpness_weight,
+                cost_scale=args.texrecon_cost_scale,
+                cost_gamma=args.texrecon_cost_gamma,
+                min_ratio=args.texrecon_min_ratio,
+                min_keep_views=args.texrecon_min_keep_views,
                 log_path=os.path.join(workspace, "texrecon_datacost.log"),
             )
             spt_ctr = "/datasets/odm_input/odm_texturing/custom_datacost.spt"
@@ -822,14 +828,38 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--mesh-smooth",
         type=int,
-        default=1,
-        help="OpenMVS ReconstructMesh --smooth iterations (default: 1)",
+        default=0,
+        help="OpenMVS ReconstructMesh --smooth iterations (default: 0; volume-preserving Taubin replaces Laplacian smoothing)",
+    )
+    ap.add_argument(
+        "--mesh-close-holes",
+        type=int,
+        default=60,
+        help="OpenMVS ReconstructMesh / RefineMesh --close-holes max edge loop size (default: 60)",
+    )
+    ap.add_argument(
+        "--mesh-taubin-iters",
+        type=int,
+        default=2,
+        help="Volume-preserving Taubin lambda/mu smoothing iterations before RefineMesh (default: 2)",
     )
     ap.add_argument(
         "--refine-mesh",
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Run GPU OpenMVS RefineMesh (--resolution-level 1) after Graph-Cut ReconstructMesh (default: True)",
+    )
+    ap.add_argument(
+        "--refine-scales",
+        type=int,
+        default=1,
+        help="OpenMVS RefineMesh --scales multi-scale iterations (default: 1)",
+    )
+    ap.add_argument(
+        "--refine-regularity-weight",
+        type=float,
+        default=0.035,
+        help="OpenMVS RefineMesh --regularity-weight smoothness vs photo-consistency balance (default: 0.035)",
     )
     ap.add_argument(
         "--trim-outer-skirt",
@@ -848,6 +878,42 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=float,
         default=85.0,
         help="Maximum incidence angle (deg) admitted by custom texrecon datacost (default: 85.0)",
+    )
+    ap.add_argument(
+        "--texrecon-cost-scale",
+        type=float,
+        default=0.90,
+        help="Potts MRF unary cost contrast scale for custom texrecon datacost (default: 0.90)",
+    )
+    ap.add_argument(
+        "--texrecon-cost-gamma",
+        type=float,
+        default=1.10,
+        help="Potts MRF unary cost gamma exponent for custom texrecon datacost (default: 1.10)",
+    )
+    ap.add_argument(
+        "--texrecon-min-ratio",
+        type=float,
+        default=0.50,
+        help="Minimum relative GSD quality ratio admitted per face in custom texrecon datacost (default: 0.50)",
+    )
+    ap.add_argument(
+        "--texrecon-min-keep-views",
+        type=int,
+        default=2,
+        help="Minimum top-ranked unmasked views kept per face in custom texrecon datacost (default: 2)",
+    )
+    ap.add_argument(
+        "--texrecon-sharpness-weight",
+        type=float,
+        default=0.40,
+        help="Local Sobel sharpness weight in custom texrecon datacost (default: 0.40)",
+    )
+    ap.add_argument(
+        "--texrecon-angle-power",
+        type=float,
+        default=1.40,
+        help="Cosine incidence angle exponent in custom texrecon datacost (default: 1.40)",
     )
     ap.add_argument(
         "--texturing-skip-global-seam-leveling",
@@ -1345,7 +1411,11 @@ def main(argv: Sequence[str] | None = None):
                 target_faces=args.mesh_target_faces,
                 min_point_distance=args.mesh_min_point_distance,
                 smooth=args.mesh_smooth,
+                close_holes=args.mesh_close_holes,
+                taubin_iters=args.mesh_taubin_iters,
                 refine_mesh=bool(args.refine_mesh),
+                refine_scales=args.refine_scales,
+                refine_regularity_weight=args.refine_regularity_weight,
                 trim_outer_skirt=bool(args.trim_outer_skirt),
                 log_path=os.path.join(workspace, "openmvs_3d_mesh.log"),
                 docker_exec=docker_run,
@@ -1719,12 +1789,22 @@ def main(argv: Sequence[str] | None = None):
                 "mesh_target_faces": args.mesh_target_faces,
                 "mesh_min_point_distance": args.mesh_min_point_distance,
                 "mesh_smooth": args.mesh_smooth,
+                "mesh_close_holes": args.mesh_close_holes,
+                "mesh_taubin_iters": args.mesh_taubin_iters,
                 "refine_mesh": bool(args.refine_mesh),
+                "refine_scales": args.refine_scales,
+                "refine_regularity_weight": float(args.refine_regularity_weight),
                 "trim_outer_skirt": bool(args.trim_outer_skirt),
                 "mesh_octree_depth": args.mesh_octree_depth,
                 "mesh_size": args.mesh_size,
                 "custom_texrecon_datacost": bool(args.custom_texrecon_datacost),
                 "texrecon_max_angle_deg": float(args.texrecon_max_angle_deg),
+                "texrecon_cost_scale": float(args.texrecon_cost_scale),
+                "texrecon_cost_gamma": float(args.texrecon_cost_gamma),
+                "texrecon_min_ratio": float(args.texrecon_min_ratio),
+                "texrecon_min_keep_views": int(args.texrecon_min_keep_views),
+                "texrecon_sharpness_weight": float(args.texrecon_sharpness_weight),
+                "texrecon_angle_power": float(args.texrecon_angle_power),
                 "texturing_skip_global_seam_leveling": bool(args.texturing_skip_global_seam_leveling),
                 "texturing_keep_unseen_faces": bool(args.texturing_keep_unseen_faces),
             },

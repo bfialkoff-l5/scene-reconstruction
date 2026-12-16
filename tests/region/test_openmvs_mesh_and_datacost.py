@@ -139,6 +139,54 @@ def test_trim_mesh_outer_skirt_removes_plunge_huge_tris_and_islands_without_inte
     assert int(in_pocket_faces.sum()) == 50  # 5x5 cells * 2 tris/cell = 50 intact triangles
 
 
+def test_trim_mesh_outer_skirt_preserves_ground_under_wide_tall_canopy_grove(tmp_path: Path):
+    """Canopy-proof z_min + 60m opening must NOT punch bare ground underneath a 36 m wide, 12 m tall grove."""
+    px, py = np.meshgrid(
+        np.arange(0.0, 141.0, 2.0, dtype=np.float32),
+        np.arange(0.0, 141.0, 2.0, dtype=np.float32),
+    )
+    in_grove = (px >= 52.0) & (px <= 88.0) & (py >= 52.0) & (py <= 88.0)
+    z_pc = np.where(in_grove, 112.0, 100.0).astype(np.float32)
+    pc_xyz = np.stack([px.ravel(), py.ravel(), z_pc.ravel()], axis=1)
+    pc_ply = tmp_path / "grove_pc.ply"
+    _write_binary_ply_points(pc_ply, pc_xyz)
+
+    # Mesh represents true bare ground (z=100 m) everywhere including underneath the 36 m wide tall grove
+    verts, faces = _build_grid_mesh(36, 36, x0=0.0, y0=0.0, step=4.0, z_base=100.0)
+    in_mesh = tmp_path / "grove_mesh.ply"
+    out_mesh = tmp_path / "grove_trimmed.ply"
+    openmvs_mesh.write_binary_ply_mesh(in_mesh, verts, faces)
+
+    summary = openmvs_mesh.trim_mesh_outer_skirt(in_mesh, pc_ply, out_mesh)
+    assert summary["out_faces"] == len(faces)
+    assert summary["trimmed_by_footprint_or_z_faces"] == 0
+
+
+def test_taubin_smooth_mesh_locks_boundary_and_preserves_peak():
+    # 7x7 grid with a smooth 5-cell Gaussian mound in the center (boundary locked at z=0)
+    verts, faces = _build_grid_mesh(7, 7, x0=0.0, y0=0.0, step=1.0, z_base=0.0)
+    xx = verts[:, 0] - 3.0
+    yy = verts[:, 1] - 3.0
+    verts[:, 2] = (5.0 * np.exp(-(xx * xx + yy * yy) / 4.0)).astype(np.float32)
+    # Add alternating checkerboard noise to one interior ring
+    verts_noisy = verts.copy()
+    verts_noisy[2 * 7 + 2, 2] += 0.4
+    verts_noisy[2 * 7 + 4, 2] -= 0.4
+
+    out = openmvs_mesh.taubin_smooth_mesh(verts_noisy, faces, iters=2, lam=0.50, mu=-0.56)
+    # Compare against pure Laplacian smoothing (mu=0.0) of the same iteration count
+    out_lap = openmvs_mesh.taubin_smooth_mesh(verts_noisy, faces, iters=2, lam=0.50, mu=0.0)
+    # Boundary vertices must remain bit-exact
+    bnd = (verts[:, 0] == 0.0) | (verts[:, 0] == 6.0) | (verts[:, 1] == 0.0) | (verts[:, 1] == 6.0)
+    np.testing.assert_allclose(out[bnd], verts_noisy[bnd], atol=1e-6)
+    # Center peak height must remain far better preserved than Laplacian smoothing
+    peak_idx = 3 * 7 + 3
+    assert out[peak_idx, 2] > verts[peak_idx, 2] - 0.25
+    assert out[peak_idx, 2] > out_lap[peak_idx, 2] + 0.50
+    # High-frequency spike at (2, 2) must be damped
+    assert abs(out[2 * 7 + 2, 2] - verts[2 * 7 + 2, 2]) < 0.35
+
+
 def test_openmvs_mesh_cli_trim_only(tmp_path: Path):
     pc_xyz = np.stack(
         list(
@@ -371,27 +419,30 @@ def test_openmvs_command_builders_exact_flags():
     assert "--cuda-device" in fuse_cmd and fuse_cmd[fuse_cmd.index("--cuda-device") + 1] == "-1"
     assert any("subscene-config.ini" in a for a in fuse_cmd)
 
-    recon_cmd = openmvs_mesh.reconstruct_mesh_cmd(target_faces=3500000, min_point_distance=2.5, smooth=1)
+    recon_cmd = openmvs_mesh.reconstruct_mesh_cmd(target_faces=3500000, min_point_distance=2.5)
     assert recon_cmd[recon_cmd.index("--min-point-distance") + 1] == "2.5"
     assert recon_cmd[recon_cmd.index("--constant-weight") + 1] == "1"
     assert recon_cmd[recon_cmd.index("--remove-spurious") + 1] == "20"
     assert recon_cmd[recon_cmd.index("--remove-spikes") + 1] == "1"
-    assert recon_cmd[recon_cmd.index("--close-holes") + 1] == "30"
-    assert recon_cmd[recon_cmd.index("--smooth") + 1] == "1"
+    assert recon_cmd[recon_cmd.index("--close-holes") + 1] == "60"
+    assert recon_cmd[recon_cmd.index("--smooth") + 1] == "0"
     assert recon_cmd[recon_cmd.index("--target-face-num") + 1] == "3500000"
     assert recon_cmd[recon_cmd.index("--crop-to-roi") + 1] == "0"
     assert recon_cmd[recon_cmd.index("--archive-type") + 1] == "2"
     assert recon_cmd[recon_cmd.index("--cuda-device") + 1] == "-1"
     assert recon_cmd[recon_cmd.index("-w") + 1] == fuse_cmd[fuse_cmd.index("-w") + 1]
 
-    ref_cmd = openmvs_mesh.refine_mesh_cmd(resolution_level=1)
+    ref_cmd = openmvs_mesh.refine_mesh_cmd(resolution_level=1, in_mesh_ply="/datasets/.tmp/openmvs_mesh/graphcut_taubin.ply")
     assert ref_cmd[ref_cmd.index("-w") + 1] == fuse_cmd[fuse_cmd.index("-w") + 1]
+    assert ref_cmd[ref_cmd.index("-m") + 1] == "/datasets/.tmp/openmvs_mesh/graphcut_taubin.ply"
     assert ref_cmd[ref_cmd.index("--resolution-level") + 1] == "1"
     assert ref_cmd[ref_cmd.index("--min-resolution") + 1] == "640"
     assert ref_cmd[ref_cmd.index("--max-views") + 1] == "8"
-    assert ref_cmd[ref_cmd.index("--scales") + 1] == "2"
+    assert ref_cmd[ref_cmd.index("--scales") + 1] == "1"
     assert ref_cmd[ref_cmd.index("--decimate") + 1] == "1"
     assert ref_cmd[ref_cmd.index("--max-face-area") + 1] == "32"
+    assert ref_cmd[ref_cmd.index("--close-holes") + 1] == "60"
+    assert ref_cmd[ref_cmd.index("--regularity-weight") + 1] == "0.035"
     assert ref_cmd[ref_cmd.index("--reduce-memory") + 1] == "1"
     assert ref_cmd[ref_cmd.index("--archive-type") + 1] == "3"
     assert ref_cmd[ref_cmd.index("--cuda-device") + 1] == "-1"
@@ -485,9 +536,9 @@ def test_build_openmvs_mesh_oom_retries_higher_min_point_distance(tmp_path: Path
         cleanup_intermediates=True,
         docker_exec=fake_docker,
     )
-    assert mpd_tried == ["2.5", "3.5"]
+    assert mpd_tried == ["2.5", "2.8", "3.0"]
     assert summary["min_point_distance"] == pytest.approx(2.5)
-    assert summary["effective_min_point_distance"] == pytest.approx(3.5)
+    assert summary["effective_min_point_distance"] == pytest.approx(3.0)
     assert (ws / "odm_input" / "odm_meshing" / "odm_mesh.ply").is_file()
 
 
@@ -504,11 +555,21 @@ def test_runner_wave3a_cli_defaults_and_texrecon_cmd():
     assert args.mesh_method == "openmvs_graphcut"
     assert args.mesh_target_faces == 3500000
     assert args.mesh_min_point_distance == pytest.approx(2.5)
-    assert args.mesh_smooth == 1
+    assert args.mesh_smooth == 0
+    assert args.mesh_close_holes == 60
+    assert args.mesh_taubin_iters == 2
     assert args.refine_mesh is True
+    assert args.refine_scales == 1
+    assert args.refine_regularity_weight == pytest.approx(0.035)
     assert args.trim_outer_skirt is True
     assert args.custom_texrecon_datacost is True
     assert args.texrecon_max_angle_deg == pytest.approx(85.0)
+    assert args.texrecon_cost_scale == pytest.approx(0.90)
+    assert args.texrecon_cost_gamma == pytest.approx(1.10)
+    assert args.texrecon_min_ratio == pytest.approx(0.50)
+    assert args.texrecon_min_keep_views == 2
+    assert args.texrecon_sharpness_weight == pytest.approx(0.40)
+    assert args.texrecon_angle_power == pytest.approx(1.40)
     assert args.texturing_skip_global_seam_leveling is True
     assert args.texturing_keep_unseen_faces is True
 

@@ -285,9 +285,9 @@ def compute_oblique_gsd_quality(
     dist2: np.ndarray,
     *,
     gmag_vals: np.ndarray | None = None,
-    angle_power: float = 1.05,
+    angle_power: float = 1.40,
     vignette_strength: float = 0.10,
-    sharpness_weight: float = 0.15,
+    sharpness_weight: float = 0.40,
 ) -> np.ndarray:
     """Compute oblique-camera exact GSD quality (bottom unpenalized) + bounded sharpness boost."""
     u_arr = np.asarray(u, dtype=np.float32)
@@ -386,10 +386,10 @@ def normalize_potts_costs(
     fb_q: np.ndarray,
     fb_v: np.ndarray,
     *,
-    min_ratio: float = 0.25,
-    min_keep_views: int = 4,
-    cost_scale: float = 0.35,
-    cost_gamma: float = 0.80,
+    min_ratio: float = 0.50,
+    min_keep_views: int = 2,
+    cost_scale: float = 0.90,
+    cost_gamma: float = 1.10,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, int]]:
     """Normalize per-face top-K qualities into SPT arrays with soft-fallback for masked-only faces.
 
@@ -1099,12 +1099,12 @@ def build_texrecon_datacost_in_docker(
     docker_image: str = DEFAULT_RENDER_IMAGE,
     memory: str = "54g",
     max_angle_deg: float = 85.0,
-    angle_power: float = 1.05,
-    sharpness_weight: float = 0.15,
-    cost_scale: float = 0.35,
-    cost_gamma: float = 0.80,
-    min_ratio: float = 0.25,
-    min_keep_views: int = 4,
+    angle_power: float = 1.40,
+    sharpness_weight: float = 0.40,
+    cost_scale: float = 0.90,
+    cost_gamma: float = 1.10,
+    min_ratio: float = 0.50,
+    min_keep_views: int = 2,
     top_k: int = 14,
     photo_outlier_sigma: float = 3.5,
     photo_min_rgb_thresh: float = 55.0,
@@ -1189,12 +1189,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--docker-image", default=DEFAULT_RENDER_IMAGE)
     ap.add_argument("--docker-memory", default="54g")
     ap.add_argument("--max-angle-deg", type=float, default=85.0)
-    ap.add_argument("--angle-power", type=float, default=1.05)
-    ap.add_argument("--sharpness-weight", type=float, default=0.15)
-    ap.add_argument("--cost-scale", type=float, default=0.35)
-    ap.add_argument("--cost-gamma", type=float, default=0.80)
-    ap.add_argument("--min-ratio", type=float, default=0.25)
-    ap.add_argument("--min-keep-views", type=int, default=4)
+    ap.add_argument("--angle-power", type=float, default=1.40)
+    ap.add_argument("--sharpness-weight", type=float, default=0.40)
+    ap.add_argument("--cost-scale", type=float, default=0.90)
+    ap.add_argument("--cost-gamma", type=float, default=1.10)
+    ap.add_argument("--min-ratio", type=float, default=0.50)
+    ap.add_argument("--min-keep-views", type=int, default=2)
     ap.add_argument("--top-k", type=int, default=14)
     ap.add_argument("--photo-outlier-sigma", type=float, default=3.5)
     ap.add_argument("--photo-min-rgb-thresh", type=float, default=55.0)

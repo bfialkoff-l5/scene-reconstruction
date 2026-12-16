@@ -77,13 +77,16 @@ def estimate_ground_and_footprint(
     *,
     grid_res: float = 2.0,
     close_radius_m: float = 16.0,
+    ground_open_m: float = 60.0,
 ) -> dict[str, Any]:
     """Stream a binary PLY point cloud to build a hole-free XY footprint, ground Z, and Z-max envelope.
 
     Uses a hole-free full-footprint mask (`cnt >= 1`, morphological closing with radius
     `close_radius_m`, `binary_fill_holes`, largest connected component) so distance to the
     footprint is 0.0 everywhere inside the survey core and interior sparse fields or canopy
-    pockets are NEVER punched.
+    pockets are NEVER punched. Bare-earth ground Z is estimated from 3x3 median-filtered
+    per-cell `z_min` followed by a wide `ground_open_m` (default 60 m) grey morphological
+    opening so tall dense tree groves never bias `ground_z` upward into the canopy.
     """
     pc_path = Path(point_cloud_ply).resolve()
     t0 = time.monotonic()
@@ -117,7 +120,7 @@ def estimate_ground_and_footprint(
     ny = max(8, int(math.ceil((float(y_hi) + 20.0 - y0) / res)))
 
     cnt = np.zeros(nx * ny, dtype=np.int32)
-    z_sum = np.zeros(nx * ny, dtype=np.float64)
+    z_min = np.full(nx * ny, np.inf, dtype=np.float32)
     z_max = np.full(nx * ny, -np.inf, dtype=np.float32)
 
     for ch in iter_ply_vertex_chunks(pc_path, chunk_size=4_000_000):
@@ -132,7 +135,7 @@ def estimate_ground_and_footprint(
         flat = iy[ok] * nx + ix[ok]
         zk = np.asarray(z[ok], dtype=np.float32)
         cnt += np.bincount(flat, minlength=nx * ny).astype(np.int32)
-        z_sum += np.bincount(flat, weights=zk.astype(np.float64), minlength=nx * ny)
+        np.minimum.at(z_min, flat, zk)
         np.maximum.at(z_max, flat, zk)
 
     cnt2 = cnt.reshape(ny, nx)
@@ -140,7 +143,7 @@ def estimate_ground_and_footprint(
     if not np.any(valid):
         raise ValueError(f"No valid point-cloud cells fell inside XY grid for {pc_path}")
 
-    z_mean2 = np.where(valid, z_sum.reshape(ny, nx) / np.maximum(cnt2, 1), np.nan).astype(np.float32)
+    z_min2 = np.where(valid, z_min.reshape(ny, nx), np.nan).astype(np.float32)
     z_max2 = np.where(valid, z_max.reshape(ny, nx), np.nan).astype(np.float32)
 
     # Hole-free full-footprint mask: cnt >= 1, close r=close_radius_m, fill interior holes, largest component
@@ -167,19 +170,20 @@ def estimate_ground_and_footprint(
         occ_main = valid
     dist_to_footprint_m = (ndimage.distance_transform_edt(~main_comp) * res).astype(np.float32)
 
-    # Smooth bare-earth ground surface via 22 m grey morphological opening on z_mean
+    # Smooth bare-earth ground surface via 3x3 median-filtered per-cell z_min + wide grey opening
     _, nearest = ndimage.distance_transform_edt(~occ_main, return_indices=True)
-    z_fill = z_mean2[nearest[0], nearest[1]].astype(np.float32)
+    z_min_fill = z_min2[nearest[0], nearest[1]].astype(np.float32)
+    z_min_med = ndimage.median_filter(z_min_fill, size=3).astype(np.float32)
     z_max_fill = z_max2[nearest[0], nearest[1]].astype(np.float32)
     # Dilate z_max by 1 cell so steep treetop edges never get clipped
     z_max_dil = ndimage.maximum_filter(z_max_fill, size=3).astype(np.float32)
 
-    open_px = max(3, int(round(22.0 / res)) | 1)
+    open_px = max(3, int(round(float(ground_open_m) / res)) | 1)
     yk, xk = np.ogrid[-open_px // 2 : open_px // 2 + 1, -open_px // 2 : open_px // 2 + 1]
     disk = (xk * xk + yk * yk) <= (open_px / 2.0) ** 2
-    trend = ndimage.gaussian_filter(z_fill, sigma=max(1.0, 30.0 / res))
+    trend = ndimage.gaussian_filter(z_min_med, sigma=max(1.0, 30.0 / res))
     g_resid = ndimage.gaussian_filter(
-        ndimage.grey_opening(z_fill - trend, footprint=disk).astype(np.float32),
+        ndimage.grey_opening(z_min_med - trend, footprint=disk).astype(np.float32),
         sigma=2.0,
     )
     ground_z = (trend + g_resid).astype(np.float32)
@@ -207,6 +211,69 @@ def estimate_ground_and_footprint(
     }
 
 
+def taubin_smooth_mesh(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    *,
+    iters: int = 2,
+    lam: float = 0.50,
+    mu: float = -0.56,
+) -> np.ndarray:
+    """Volume-preserving Taubin (1995) lambda/mu smoothing with boundary vertices locked.
+
+    Unfolds high-frequency Delaunay tetrahedral staircase facets from `ReconstructMesh --smooth 0`
+    while preserving convex treetop crown heights (zero Laplacian peak shrinkage).
+    """
+    if iters <= 0 or len(verts) == 0 or len(faces) == 0:
+        return np.asarray(verts, dtype=np.float32).copy()
+
+    t0 = time.monotonic()
+    v = np.asarray(verts, dtype=np.float64).copy()
+    f = np.asarray(faces, dtype=np.int64)
+    n_v = len(v)
+    n64 = np.uint64(n_v)
+
+    e0 = np.concatenate([f[:, 0], f[:, 1], f[:, 2]])
+    e1 = np.concatenate([f[:, 1], f[:, 2], f[:, 0]])
+    fwd = e0.astype(np.uint64) * n64 + e1.astype(np.uint64)
+    rev = e1.astype(np.uint64) * n64 + e0.astype(np.uint64)
+    is_int = np.isin(fwd, rev)
+    bnd_v = np.zeros(n_v, dtype=bool)
+    bnd_v[e0[~is_int]] = True
+    bnd_v[e1[~is_int]] = True
+
+    u = np.minimum(e0, e1)
+    w = np.maximum(e0, e1)
+    _, uniq_idx = np.unique(u.astype(np.uint64) * n64 + w.astype(np.uint64), return_index=True)
+    u, w = u[uniq_idx], w[uniq_idx]
+    src = np.concatenate([u, w])
+    dst = np.concatenate([w, u])
+    deg = np.bincount(src, minlength=n_v).astype(np.float64)
+    valid = (deg > 0) & (~bnd_v)
+    inv_deg = np.where(valid, 1.0 / np.maximum(deg, 1.0), 0.0)
+
+    def _lap_step(arr: np.ndarray, factor: float) -> np.ndarray:
+        sx = np.bincount(src, weights=arr[dst, 0], minlength=n_v) * inv_deg
+        sy = np.bincount(src, weights=arr[dst, 1], minlength=n_v) * inv_deg
+        sz = np.bincount(src, weights=arr[dst, 2], minlength=n_v) * inv_deg
+        out = arr.copy()
+        out[valid, 0] += factor * (sx[valid] - arr[valid, 0])
+        out[valid, 1] += factor * (sy[valid] - arr[valid, 1])
+        out[valid, 2] += factor * (sz[valid] - arr[valid, 2])
+        return out
+
+    for _ in range(int(iters)):
+        v = _lap_step(v, float(lam))
+        v = _lap_step(v, float(mu))
+
+    print(
+        f"[openmvs-taubin] {iters} iters (lam={lam}, mu={mu}) on {n_v:,} verts "
+        f"({int(bnd_v.sum()):,} boundary locked) in {time.monotonic() - t0:.2f}s",
+        flush=True,
+    )
+    return v.astype(np.float32)
+
+
 def trim_mesh_outer_skirt(
     in_mesh_ply: Path | str,
     point_cloud_ply: Path | str,
@@ -214,17 +281,20 @@ def trim_mesh_outer_skirt(
     *,
     grid_res: float = 2.0,
     close_radius_m: float = 16.0,
+    ground_open_m: float = 60.0,
     max_footprint_dist_m: float = 12.0,
     below_ground_m: float = 6.0,
     above_max_m: float = 15.0,
-    max_edge_m: float = 20.0,
+    max_edge_m: float = 35.0,
     min_component_faces: int = 500,
 ) -> dict[str, Any]:
     """Remove outer Delaunay skirts, underground plunges, huge triangles, and tiny islands.
 
     Uses a hole-free full-footprint mask (`cnt >= 1`, closing radius `close_radius_m`,
-    `binary_fill_holes`, largest component) so interior sparse fields and canopy pockets
-    are never punched while outer plunges and far-field spanning triangles are cleanly removed.
+    `binary_fill_holes`, largest component) and a canopy-proof bare-earth ground estimator
+    (3x3 median-filtered per-cell `z_min` + `ground_open_m` grey opening) so interior sparse
+    fields and tall tree-grove floors are never punched while outer plunges and far-field
+    spanning triangles are cleanly removed.
     """
     t0 = time.monotonic()
     in_path = Path(in_mesh_ply).resolve()
@@ -235,6 +305,7 @@ def trim_mesh_outer_skirt(
         pc_path,
         grid_res=grid_res,
         close_radius_m=close_radius_m,
+        ground_open_m=ground_open_m,
     )
     verts, faces = read_ply_mesh(in_path)
     n_v0, n_f0 = int(len(verts)), int(len(faces))
@@ -369,6 +440,7 @@ def trim_mesh_outer_skirt(
         "params": {
             "grid_res": float(grid_res),
             "close_radius_m": float(close_radius_m),
+            "ground_open_m": float(ground_open_m),
             "max_footprint_dist_m": float(max_footprint_dist_m),
             "below_ground_m": float(below_ground_m),
             "above_max_m": float(above_max_m),
@@ -430,7 +502,8 @@ def reconstruct_mesh_cmd(
     working_dir: str = "/datasets/odm_input/opensfm/undistorted/openmvs/depthmaps",
     target_faces: int = 3500000,
     min_point_distance: float = 2.5,
-    smooth: int = 1,
+    smooth: int = 0,
+    close_holes: int = 60,
     threads: int = 12,
     cuda_device: int = -1,
     verbosity: int = 2,
@@ -448,7 +521,7 @@ def reconstruct_mesh_cmd(
         "--constant-weight", "1",
         "--remove-spurious", "20",
         "--remove-spikes", "1",
-        "--close-holes", "30",
+        "--close-holes", str(int(close_holes)),
         "--smooth", str(int(smooth)),
         "--target-face-num", str(int(target_faces)),
         "--crop-to-roi", "0",
@@ -488,19 +561,24 @@ def refine_mesh_cmd(
     in_mesh_mvs: str = "/datasets/.tmp/openmvs_mesh/graphcut.mvs",
     out_refined_mvs: str = "/datasets/.tmp/openmvs_mesh/refined_L1.mvs",
     working_dir: str = "/datasets/odm_input/opensfm/undistorted/openmvs/depthmaps",
+    in_mesh_ply: str | None = None,
     resolution_level: int = 1,
     min_resolution: int = 640,
     max_views: int = 8,
-    scales: int = 2,
+    scales: int = 1,
     decimate: int = 1,
     max_face_area: int = 32,
+    close_holes: int = 60,
+    regularity_weight: float = 0.035,
     threads: int = 12,
     cuda_device: int = -1,
     verbosity: int = 2,
 ) -> list[str]:
     """Build GPU OpenMVS `RefineMesh` args (`refined_L1.mvs` + `refined_L1.ply` via `--archive-type 3`)."""
-    return [
-        "-i", in_mesh_mvs,
+    cmd = ["-i", in_mesh_mvs]
+    if in_mesh_ply:
+        cmd += ["-m", in_mesh_ply]
+    cmd += [
         "-o", out_refined_mvs,
         "-w", working_dir,
         "--resolution-level", str(int(resolution_level)),
@@ -509,12 +587,15 @@ def refine_mesh_cmd(
         "--scales", str(int(scales)),
         "--decimate", str(int(decimate)),
         "--max-face-area", str(int(max_face_area)),
+        "--close-holes", str(int(close_holes)),
+        "--regularity-weight", str(float(regularity_weight)),
         "--reduce-memory", "1",
         "--archive-type", "3",
         "--max-threads", str(int(threads)),
         "--cuda-device", str(int(cuda_device)),
         "-v", str(int(verbosity)),
     ]
+    return cmd
 
 
 def _default_docker_exec(
@@ -562,16 +643,22 @@ def build_openmvs_mesh(
     number_views_fuse: int = 3,
     target_faces: int = 3500000,
     min_point_distance: float = 2.5,
-    smooth: int = 1,
+    smooth: int = 0,
+    close_holes: int = 60,
+    taubin_iters: int = 2,
+    taubin_lam: float = 0.50,
+    taubin_mu: float = -0.56,
     refine_mesh: bool = True,
     refine_resolution_level: int = 1,
+    refine_scales: int = 1,
+    refine_regularity_weight: float = 0.035,
     trim_outer_skirt: bool = True,
     cuda_device: int = -1,
     cleanup_intermediates: bool = True,
     log_path: Path | str | None = None,
     docker_exec: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
-    """Execute full OpenMVS 3D meshing (fuse -> ReconstructMesh -> optional RefineMesh -> optional skirt trim).
+    """Execute full OpenMVS 3D meshing (fuse -> ReconstructMesh -> optional Taubin -> optional RefineMesh -> skirt trim).
 
     Writes the final 3D mesh to `<workspace>/odm_input/odm_meshing/odm_mesh.ply` and a JSON
     summary to `<workspace>/openmvs_mesh_summary.json`.
@@ -624,10 +711,10 @@ def build_openmvs_mesh(
         )
     fuse_sec = round(time.monotonic() - t0, 2)
 
-    # Step 2: OpenMVS Delaunay Graph-Cut ReconstructMesh (with automatic OOM-safe mpd retry ladder)
+    # Step 2: OpenMVS Delaunay Graph-Cut ReconstructMesh (with fine-step OOM-safe mpd retry ladder)
     t1 = time.monotonic()
     mpd_candidates: list[float] = [float(min_point_distance)]
-    for bump in (1.0, 2.0):
+    for bump in (0.3, 0.5, 0.7, 1.0, 1.5):
         nxt = round(float(min_point_distance) + bump, 2)
         if nxt not in mpd_candidates:
             mpd_candidates.append(nxt)
@@ -636,7 +723,8 @@ def build_openmvs_mesh(
     for attempt_idx, mpd_try in enumerate(mpd_candidates):
         print(
             f"[openmvs-mesh] Step 2/3: ReconstructMesh (target_faces={target_faces:,}, "
-            f"min_pt_dist={mpd_try}, smooth={smooth}, attempt={attempt_idx + 1}/{len(mpd_candidates)})",
+            f"min_pt_dist={mpd_try}, smooth={smooth}, close_holes={close_holes}, "
+            f"attempt={attempt_idx + 1}/{len(mpd_candidates)})",
             flush=True,
         )
         try:
@@ -649,6 +737,7 @@ def build_openmvs_mesh(
                     target_faces=target_faces,
                     min_point_distance=mpd_try,
                     smooth=smooth,
+                    close_holes=close_holes,
                     threads=threads,
                     cuda_device=cuda_device,
                 ),
@@ -672,7 +761,7 @@ def build_openmvs_mesh(
                         stale.unlink()
                 continue
             raise
-    if not refine_mesh and not graphcut_ply_host.is_file():
+    if (not refine_mesh or int(taubin_iters) > 0) and not graphcut_ply_host.is_file():
         run_fn(
             docker_image,
             str(ws),
@@ -689,6 +778,24 @@ def build_openmvs_mesh(
         )
     reconstruct_sec = round(time.monotonic() - t1, 2)
 
+    # Step 2b: Optional volume-preserving Taubin lambda/mu pre-smoothing (unfolds staircase facets
+    # from --smooth 0 without shrinking convex tree crowns before RefineMesh photometric optimization)
+    t_tb = time.monotonic()
+    taubin_ply_host = work_host / "graphcut_taubin.ply"
+    taubin_ply_ctr: str | None = None
+    if int(taubin_iters) > 0 and graphcut_ply_host.is_file():
+        v_gc, f_gc = read_ply_mesh(graphcut_ply_host)
+        v_tb = taubin_smooth_mesh(
+            v_gc,
+            f_gc,
+            iters=int(taubin_iters),
+            lam=float(taubin_lam),
+            mu=float(taubin_mu),
+        )
+        write_binary_ply_mesh(taubin_ply_host, v_tb, f_gc)
+        taubin_ply_ctr = f"{work_ctr}/graphcut_taubin.ply"
+    taubin_sec = round(time.monotonic() - t_tb, 2)
+
     # Step 3: Optional GPU RefineMesh (--resolution-level 1 -> refined_L1.mvs + refined_L1.ply)
     t2 = time.monotonic()
     if refine_mesh:
@@ -696,7 +803,8 @@ def build_openmvs_mesh(
         ref_mvs_ctr = f"{work_ctr}/{ref_stem}.mvs"
         raw_mesh_ply = work_host / f"{ref_stem}.ply"
         print(
-            f"[openmvs-mesh] Step 3/3: GPU RefineMesh (resolution-level={refine_resolution_level}) -> {raw_mesh_ply.name}",
+            f"[openmvs-mesh] Step 3/3: GPU RefineMesh (resolution-level={refine_resolution_level}, "
+            f"scales={refine_scales}, reg_w={refine_regularity_weight}) -> {raw_mesh_ply.name}",
             flush=True,
         )
         run_fn(
@@ -704,8 +812,12 @@ def build_openmvs_mesh(
             str(ws),
             refine_mesh_cmd(
                 in_mesh_mvs=graphcut_mvs_ctr,
+                in_mesh_ply=taubin_ply_ctr,
                 out_refined_mvs=ref_mvs_ctr,
                 resolution_level=refine_resolution_level,
+                scales=refine_scales,
+                close_holes=close_holes,
+                regularity_weight=refine_regularity_weight,
                 threads=threads,
                 cuda_device=cuda_device,
             ),
@@ -715,7 +827,7 @@ def build_openmvs_mesh(
             log_path=log_str,
         )
     else:
-        raw_mesh_ply = graphcut_ply_host
+        raw_mesh_ply = taubin_ply_host if taubin_ply_ctr is not None else graphcut_ply_host
     refine_sec = round(time.monotonic() - t2, 2)
 
     if not raw_mesh_ply.is_file():
@@ -749,13 +861,18 @@ def build_openmvs_mesh(
         "min_point_distance": float(min_point_distance),
         "effective_min_point_distance": float(effective_mpd),
         "smooth": int(smooth),
+        "close_holes": int(close_holes),
+        "taubin_iters": int(taubin_iters),
         "refine_mesh": bool(refine_mesh),
         "refine_resolution_level": int(refine_resolution_level) if refine_mesh else None,
+        "refine_scales": int(refine_scales) if refine_mesh else None,
+        "refine_regularity_weight": float(refine_regularity_weight) if refine_mesh else None,
         "trim_outer_skirt": bool(trim_outer_skirt),
         "trim_summary": trim_summary,
         "timings_sec": {
             "fuse_dense_mvs": fuse_sec,
             "reconstruct_mesh": reconstruct_sec,
+            "taubin_smooth": taubin_sec,
             "refine_mesh": refine_sec,
             "trim_outer_skirt": trim_sec,
             "total": round(time.monotonic() - t_all, 2),
@@ -776,10 +893,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--out-mesh", type=Path, help="Output trimmed PLY mesh (required with --trim-only)")
     ap.add_argument("--grid-res", type=float, default=2.0)
     ap.add_argument("--close-radius-m", type=float, default=16.0)
+    ap.add_argument("--ground-open-m", type=float, default=60.0)
     ap.add_argument("--max-footprint-dist-m", type=float, default=12.0)
     ap.add_argument("--below-ground-m", type=float, default=6.0)
     ap.add_argument("--above-max-m", type=float, default=15.0)
-    ap.add_argument("--max-edge-m", type=float, default=20.0)
+    ap.add_argument("--max-edge-m", type=float, default=35.0)
     ap.add_argument("--min-component-faces", type=int, default=500)
     # Full OpenMVS build args
     ap.add_argument("--workspace", type=Path, help="Pipeline workspace directory (full build mode)")
@@ -789,8 +907,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--number-views-fuse", type=int, default=3)
     ap.add_argument("--target-faces", type=int, default=3500000)
     ap.add_argument("--min-point-distance", type=float, default=2.5)
-    ap.add_argument("--smooth", type=int, default=1)
+    ap.add_argument("--smooth", type=int, default=0)
+    ap.add_argument("--close-holes", type=int, default=60)
+    ap.add_argument("--taubin-iters", type=int, default=2)
     ap.add_argument("--refine-mesh", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--refine-scales", type=int, default=1)
+    ap.add_argument("--refine-regularity-weight", type=float, default=0.035)
     ap.add_argument("--trim-outer-skirt", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--keep-intermediates", action="store_true")
     return ap
@@ -808,6 +930,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             args.out_mesh,
             grid_res=args.grid_res,
             close_radius_m=args.close_radius_m,
+            ground_open_m=args.ground_open_m,
             max_footprint_dist_m=args.max_footprint_dist_m,
             below_ground_m=args.below_ground_m,
             above_max_m=args.above_max_m,
@@ -828,7 +951,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         target_faces=args.target_faces,
         min_point_distance=args.min_point_distance,
         smooth=args.smooth,
+        close_holes=args.close_holes,
+        taubin_iters=args.taubin_iters,
         refine_mesh=args.refine_mesh,
+        refine_scales=args.refine_scales,
+        refine_regularity_weight=args.refine_regularity_weight,
         trim_outer_skirt=args.trim_outer_skirt,
         cleanup_intermediates=not args.keep_intermediates,
     )
