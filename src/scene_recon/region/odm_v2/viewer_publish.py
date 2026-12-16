@@ -3,9 +3,10 @@
 
 Keeps `runner.py` concise while enabling a single `scene-recon-odm-v2` invocation to:
   - Stage 11 (`quality`)           : 3D mesh, dense attrition, canopy, texture, and GPU flythrough audit.
-  - Stage 12 (`synthetic_flights`) : Render 4-clip GPU video suite (frame-locked Real vs Synthetic
-                                     side-by-side using calibrated `gt_<stream>.refined.csv` +
-                                     lowered passes + novel figure-8) and `<site>-videos.json`.
+  - Stage 12 (`synthetic_flights`) : Render 2-clip GPU video suite (frame-locked Real vs Synthetic
+                                     side-by-side `gt_original` using calibrated `gt_<stream>.refined.csv` +
+                                     120 s wide multi-angle `novel_crosshatch` with Low-Med-High AGL cycling)
+                                     and `<site>-videos.json`.
   - Stage 13 (`publish_viewer`)    : Idempotently publish point cloud, 3D mesh, 5 cm ortho, and
                                      flight videos directly into a running WebODM review wrapper
                                      (default `/home/ubuntu/recon-review`) without editing `compose.yml`.
@@ -139,10 +140,11 @@ def render_workspace_synthetic_flights(
     gt_csv: Optional[str] = None,
     gt_video: Optional[str] = None,
     duration_s: float = 30.0,
+    crosshatch_duration_s: float = 120.0,
     alt_deltas: Tuple[float, float] = (-25.0, -42.0),
     render_image: str = DEFAULT_RENDER_IMAGE,
 ) -> dict[str, Any]:
-    """Render 4-clip GPU synthetic flight suite into `<workspace>/synthetic_flights/`."""
+    """Render 2-clip GPU synthetic flight suite (`gt_original` + `novel_crosshatch`) into `<workspace>/synthetic_flights/`."""
     ws = workspace.resolve()
     odm_dir = ws / "odm_input"
     out_dir = ws / "synthetic_flights"
@@ -155,6 +157,12 @@ def render_workspace_synthetic_flights(
         return {"status": "skipped", "reason": "tools/synthetic_flights/synthetic_flights.py not found"}
     if not docker_image_exists(render_image):
         return {"status": "skipped", "reason": f"render image {render_image} not available locally"}
+
+    # Clean up legacy retired clip artifacts so only the active 2-clip suite remains on disk.
+    for stale_prefix in ("gt_lower_1", "gt_lower_2", "novel_figure8"):
+        for stale in out_dir.glob(f"{stale_prefix}.*"):
+            if stale.is_file():
+                stale.unlink(missing_ok=True)
 
     chosen_csv, chosen_vid, reason = select_best_flight_for_synth(
         ws, explicit_gt_csv=gt_csv, explicit_gt_video=gt_video
@@ -171,6 +179,7 @@ def render_workspace_synthetic_flights(
         "--video-url-prefix", f"videos/{site}",
         "--contact-sheet", str(contact_sheet),
         "--duration-s", str(float(duration_s)),
+        "--crosshatch-duration-s", str(float(crosshatch_duration_s)),
         "--alt-deltas", str(float(alt_deltas[0])), str(float(alt_deltas[1])),
         "--image", render_image,
     ]
@@ -241,17 +250,39 @@ def publish_workspace_to_review_viewer(
     if publish_videos and synth_dir.is_dir():
         dst_vid_dir = videos_root / site
         dst_vid_dir.mkdir(parents=True, exist_ok=True)
+        src_cat = synth_dir / f"{site}-videos.json"
+        active_ids: set[str] = set()
+        if src_cat.is_file():
+            try:
+                cat_data = json.loads(src_cat.read_text(encoding="utf-8"))
+                for clip in cat_data.get("clips") or []:
+                    if isinstance(clip, Mapping) and clip.get("id"):
+                        active_ids.add(str(clip["id"]))
+            except Exception:
+                active_ids = set()
+
         copied_vids: list[str] = []
         for ext in ("*.mp4", "*.jpg", "*.png"):
             for src in sorted(synth_dir.glob(ext)):
                 if src.name.startswith("contact-"):
                     continue
+                if active_ids and src.stem not in active_ids:
+                    continue
                 shutil.copy2(src, dst_vid_dir / src.name)
                 copied_vids.append(src.name)
-        src_cat = synth_dir / f"{site}-videos.json"
+
+        pruned_vids: list[str] = []
+        if active_ids:
+            for ext in ("*.mp4", "*.jpg", "*.png"):
+                for dst in sorted(dst_vid_dir.glob(ext)):
+                    if dst.stem not in active_ids:
+                        dst.unlink(missing_ok=True)
+                        pruned_vids.append(dst.name)
+
         if src_cat.is_file():
             shutil.copy2(src_cat, catalog_dir / f"{site}-videos.json")
         result["videos_published"] = copied_vids
+        result["videos_pruned"] = pruned_vids
         result["video_catalog"] = str(catalog_dir / f"{site}-videos.json")
 
     # 2. Check if mesh/ortho/laz exist and publish into WebODM via staging dir

@@ -108,7 +108,7 @@ prep -> sparse -> selfcal -> gate -> geolock -> undistort -> dense -> mesh_ortho
 - Stage 10 (`provenance`) embeds `precal_intrinsics`, `geolock_4dof`, and `calibrated_camera` summaries into `odm_input/provenance.json`.
 - **Stage 11–13 Unified Quality Audit, Synthetic Flights & Direct Viewer Publish (`viewer_publish.py`):**
   - Stage 11 (`quality`): runs `mesh_quality.evaluate_workspace` + GPU `flythrough_quality.run_flythrough_probe` into `<workspace>/mesh_quality/` (skip with `--skip-mesh-quality`).
-  - Stage 12 (`synthetic_flights`): auto-selects the highest-lock refined flight (`calibrated_camera/gt_<stream>.refined.csv` + `<stream>.mp4`) and renders the 4-clip GPU video suite (`gt_original` side-by-side Real vs Synthetic, `gt_lower_1`, `gt_lower_2`, `novel_figure8`) into `<workspace>/synthetic_flights/` (skip with `--skip-synthetic-flights`).
+  - Stage 12 (`synthetic_flights`): auto-selects the highest-lock refined flight (`calibrated_camera/gt_<stream>.refined.csv` + `<stream>.mp4`) and renders the 2-clip GPU video suite (`gt_original` 30 s Brown-undistorted side-by-side Real vs Synthetic + `novel_crosshatch` 120 s 1080p full-core multi-angle 2D crosshatch with periodic Low–Med–High AGL cycling) into `<workspace>/synthetic_flights/` (skip with `--skip-synthetic-flights`).
   - Stage 13 (`publish_viewer`): idempotently publishes the orthophoto, point cloud, textured 3D mesh, and flight videos into the live WebODM review wrapper (`--review-dir /home/ubuntu/recon-review`, `--review-variant`, `--review-label`) without editing `compose.yml` or restarting containers (skip with `--skip-publish-viewer`).
 
 ### New CLI Flags

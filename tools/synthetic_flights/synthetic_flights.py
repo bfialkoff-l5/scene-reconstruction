@@ -21,10 +21,6 @@ TOOL_DIR = Path(__file__).resolve().parent
 
 
 def build_default_clips(args: argparse.Namespace) -> list[dict]:
-    deltas = args.alt_deltas
-    if len(deltas) != 2:
-        raise SystemExit("--alt-deltas expects exactly 2 negative altitude offsets in meters (e.g. -25 -42)")
-    d1, d2 = float(deltas[0]), float(deltas[1])
     start_s = "auto" if args.start_s == "auto" else float(args.start_s)
     has_gt_video = bool(args.gt_video)
     return [
@@ -45,49 +41,23 @@ def build_default_clips(args: argparse.Namespace) -> list[dict]:
             **({"gt_video": str(args.gt_video.resolve())} if has_gt_video else {}),
         },
         {
-            "id": "gt_lower_1",
-            "group": "gt_lower_1",
-            "group_label": "Lower Alt #1",
-            "title": f"Lower Alt #1 ({d1:+.0f}m · ~{{agl}}m AGL)",
-            "hud_label": f"Lower Alt {d1:+.0f}m",
-            "subtitle": f"Same GT track lowered {abs(d1):.0f}m with terrain-safe AGL clamp",
-            "mode": "gt_lower",
-            "start_s": start_s,
-            "duration_s": args.duration_s,
-            "alt_delta_m": d1,
-            "min_agl_m": args.min_agl,
-            "pitch_bias_deg": args.lower1_pitch_bias,
-        },
-        {
-            "id": "gt_lower_2",
-            "group": "gt_lower_2",
-            "group_label": "Lower Alt #2",
-            "title": f"Lower Alt #2 ({d2:+.0f}m · ~{{agl}}m AGL)",
-            "hud_label": f"Lower Alt {d2:+.0f}m",
-            "subtitle": f"Same GT track lowered {abs(d2):.0f}m with smoothed canopy clearance",
-            "mode": "gt_lower",
-            "start_s": start_s,
-            "duration_s": args.duration_s,
-            "alt_delta_m": d2,
-            "min_agl_m": args.min_agl,
-            "pitch_bias_deg": args.lower2_pitch_bias,
-        },
-        {
-            "id": "novel_figure8",
+            "id": "novel_crosshatch",
             "group": "novel",
             "group_label": "Novel Synthetic",
-            "title": "Descending Figure-8 (~{agl}m AGL)",
-            "hud_label": "Novel Figure-8",
-            "subtitle": "Banked swooping Lissajous pass centered on dense 3D core",
-            "mode": "novel_figure8",
-            "duration_s": args.duration_s,
-            "alt_high_m": args.figure8_alt_high,
-            "alt_low_m": args.figure8_alt_low,
-            "alt_end_m": args.figure8_alt_end,
+            "title": "Multi-Angle Crosshatch (Low–High AGL)",
+            "hud_label": "Crosshatch {agl}m",
+            "subtitle": "Multi-lap 4-angle crosshatch with periodic low / med / high altitude cycling",
+            "mode": "novel_crosshatch",
+            "duration_s": args.crosshatch_duration_s,
+            "n_angles": args.crosshatch_angles,
+            "legs_per_angle": args.crosshatch_legs,
+            "alt_low_m": args.crosshatch_alt_low,
+            "alt_high_m": args.crosshatch_alt_high,
+            "alt_cycles": args.crosshatch_alt_cycles,
             "min_agl_m": max(args.min_agl, 18.0),
-            "pitch_deg": args.figure8_pitch,
-            "inward_bias": args.figure8_inward_bias,
-            **({"center_xy": list(args.figure8_center)} if args.figure8_center else {}),
+            "pitch_low_deg": args.crosshatch_pitch_low,
+            "pitch_high_deg": args.crosshatch_pitch_high,
+            "inward_bias": args.crosshatch_inward_bias,
         },
     ]
 
@@ -137,22 +107,32 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--video-url-prefix", help="Relative URL prefix stored in catalog (default: videos/<site>)")
     p.add_argument("--cache-dir", type=Path, help="Reusable mesh & DSM disk cache dir (default: /opt/dlami/nvme/mesh-render-cache/<site>)")
     p.add_argument("--contact-sheet", type=Path, help="Optional PNG path for Nx3 visual verification contact sheet")
-    p.add_argument("--spec", type=Path, help="Optional JSON file with custom clips array (overrides default 4-clip suite)")
+    p.add_argument("--spec", type=Path, help="Optional JSON file with custom clips array (overrides default 2-clip suite)")
     p.add_argument("--width", type=int, default=1920)
     p.add_argument("--height", type=int, default=1080)
     p.add_argument("--fps", type=int, default=30)
     p.add_argument("--duration-s", type=float, default=30.0)
     p.add_argument("--start-s", default="auto", help="GT clip start seconds or 'auto'")
-    p.add_argument("--alt-deltas", nargs=2, type=float, default=[-25.0, -42.0], metavar=("DELTA1", "DELTA2"))
     p.add_argument("--min-agl", type=float, default=17.0, help="Minimum safe clearance above local canopy DSM (m)")
-    p.add_argument("--lower1-pitch-bias", type=float, default=0.0, help="Optional pitch bias deg for gt_lower_1")
-    p.add_argument("--lower2-pitch-bias", type=float, default=-4.0, help="Optional downward pitch bias deg for gt_lower_2")
-    p.add_argument("--figure8-alt-high", type=float, default=55.0)
-    p.add_argument("--figure8-alt-low", type=float, default=21.0)
-    p.add_argument("--figure8-alt-end", type=float, default=45.0)
-    p.add_argument("--figure8-pitch", type=float, default=-32.0)
-    p.add_argument("--figure8-inward-bias", type=float, default=0.24)
-    p.add_argument("--figure8-center", nargs=2, type=float, metavar=("X", "Y"), help="Optional local-coord center override for novel_figure8")
+    p.add_argument("--crosshatch-duration-s", type=float, default=120.0, help="Duration (s) for novel_crosshatch clip")
+    p.add_argument("--crosshatch-angles", type=int, default=4, help="Number of sweep orientations over [0, pi)")
+    p.add_argument("--crosshatch-legs", type=int, default=2, help="Parallel lawnmower legs per orientation")
+    p.add_argument("--crosshatch-alt-low", type=float, default=22.0, help="Low AGL trough (m) for crosshatch cycling")
+    p.add_argument("--crosshatch-alt-high", type=float, default=75.0, help="High AGL peak (m) for crosshatch cycling")
+    p.add_argument("--crosshatch-alt-cycles", type=float, default=5.0, help="Full High-Med-Low-Med-High AGL cycles")
+    p.add_argument("--crosshatch-pitch-low", type=float, default=-27.0, help="Camera pitch (deg) at Low AGL")
+    p.add_argument("--crosshatch-pitch-high", type=float, default=-37.0, help="Camera pitch (deg) at High AGL")
+    p.add_argument("--crosshatch-inward-bias", type=float, default=0.22, help="Gentle inward look-bias on outer turns")
+    # Deprecated legacy flags retained for backward compatibility with older callers.
+    p.add_argument("--alt-deltas", nargs="*", type=float, default=[-25.0, -42.0], help="(Deprecated) Legacy gt_lower altitude offsets")
+    p.add_argument("--lower1-pitch-bias", type=float, default=0.0, help="(Deprecated) Legacy pitch bias deg for gt_lower_1")
+    p.add_argument("--lower2-pitch-bias", type=float, default=-4.0, help="(Deprecated) Legacy pitch bias deg for gt_lower_2")
+    p.add_argument("--figure8-alt-high", type=float, default=55.0, help="(Deprecated) Legacy figure-8 high AGL")
+    p.add_argument("--figure8-alt-low", type=float, default=21.0, help="(Deprecated) Legacy figure-8 low AGL")
+    p.add_argument("--figure8-alt-end", type=float, default=45.0, help="(Deprecated) Legacy figure-8 end AGL")
+    p.add_argument("--figure8-pitch", type=float, default=-32.0, help="(Deprecated) Legacy figure-8 pitch")
+    p.add_argument("--figure8-inward-bias", type=float, default=0.24, help="(Deprecated) Legacy figure-8 inward bias")
+    p.add_argument("--figure8-center", nargs=2, type=float, metavar=("X", "Y"), help="(Deprecated) Legacy figure-8 center override")
     p.add_argument("--image", default=DEFAULT_IMAGE, help="Docker image with ModernGL + EGL + ffmpeg")
     p.add_argument("--dry-run", action="store_true", help="Print resolved job JSON and docker command without running")
     return p.parse_args(argv)

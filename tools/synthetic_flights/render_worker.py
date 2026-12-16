@@ -949,6 +949,281 @@ def parse_camera_core_center(odm_dir: Path, origin: np.ndarray) -> np.ndarray | 
     return np.median(arr, axis=0)
 
 
+def build_novel_crosshatch_trajectory(
+    dsm: LocalDSM,
+    duration_s: float = 120.0,
+    fps: int = 30,
+    n_angles: int = 4,
+    legs_per_angle: int = 2,
+    alt_low_m: float = 22.0,
+    alt_high_m: float = 75.0,
+    alt_cycles: float = 5.0,
+    min_agl_m: float = 18.0,
+    pitch_low_deg: float = -27.0,
+    pitch_high_deg: float = -37.0,
+    inward_bias: float = 0.22,
+    max_bank_deg: float = 18.0,
+    edge_margin_m: float = 45.0,
+    center_xy: tuple[float, float] | None = None,
+    core_fill: float = 0.62,
+) -> dict[str, np.ndarray]:
+    """Generate a smooth, physically banked multi-angle 2D crosshatch spanning ~68-78% of the dense core."""
+    from scipy.interpolate import CubicSpline
+
+    n_frames = max(2, int(round(duration_s * fps)))
+    t_rel = np.arange(n_frames, dtype=np.float64) / fps
+    s = t_rel / max(duration_s, 1e-6)  # [0, 1)
+    n_angles = max(1, int(n_angles))
+    legs_per_angle = max(1, int(legs_per_angle))
+
+    if center_xy is not None:
+        cx, cy = float(center_xy[0]), float(center_xy[1])
+    else:
+        cx, cy = float(dsm.core_center[0]), float(dsm.core_center[1])
+    center_margin = float(dsm.core_distance(cx, cy))
+    if center_margin <= 1.0:
+        cx, cy = float(dsm.core_center[0]), float(dsm.core_center[1])
+        center_margin = float(dsm.core_distance(cx, cy))
+    center = np.array([cx, cy], dtype=np.float64)
+
+    eff_margin = min(float(edge_margin_m), max(2.0, 0.22 * center_margin))
+    max_search = max(
+        float(dsm.core_major_m),
+        float(dsm.core_radius_m * 2.5),
+        float(np.hypot(dsm.nx * dsm.res, dsm.ny * dsm.res)),
+        120.0,
+    )
+    theta0 = float(dsm.core_axis_rad)
+    angles = [theta0 + k * (math.pi / n_angles) for k in range(n_angles)]
+    off_fracs = [0.0] if legs_per_angle == 1 else np.linspace(-0.42, 0.42, legs_per_angle).tolist()
+
+    def _safe_ray_extent(p0: np.ndarray, direction: np.ndarray, max_dist: float, margin_req: float) -> float:
+        if max_dist <= 1e-6:
+            return 0.0
+        n_steps = max(41, int(math.ceil(max_dist / max(dsm.res, 1.0))) + 1)
+        dists = np.linspace(0.0, max_dist, min(n_steps, 401))
+        px = p0[0] + dists * direction[0]
+        py = p0[1] + dists * direction[1]
+        cd = dsm.core_distance(px, py)
+        bad = np.flatnonzero(cd < margin_req)
+        if len(bad) == 0:
+            return float(max_dist)
+        idx = int(bad[0])
+        if idx == 0:
+            return 0.0
+        return float(dists[idx - 1])
+
+    def _reparam_arc_length(xs_in: np.ndarray, ys_in: np.ndarray, n_out: int) -> tuple[np.ndarray, np.ndarray, float]:
+        ds = np.hypot(np.diff(xs_in), np.diff(ys_in))
+        cum = np.concatenate([[0.0], np.cumsum(ds)])
+        total = float(cum[-1])
+        if total < 1e-6:
+            return np.full(n_out, xs_in[0], dtype=np.float64), np.full(n_out, ys_in[0], dtype=np.float64), 0.0
+        s_uni = np.linspace(0.0, total, n_out)
+        return np.interp(s_uni, cum, xs_in), np.interp(s_uni, cum, ys_in), total
+
+    def _build_xy_for_fill(fill_frac: float) -> tuple[np.ndarray, np.ndarray, float]:
+        # Straight legs stop slightly short of fill_frac of the true core boundary so wide U-turn
+        # & Bezier arcs reach ~fill_frac organically while clamping strictly inside eff_margin.
+        leg_fill = fill_frac * 0.80
+        legs: list[tuple[np.ndarray, np.ndarray]] = []
+        for k, theta in enumerate(angles):
+            u_vec = np.array([math.cos(theta), math.sin(theta)], dtype=np.float64)
+            v_vec = np.array([-math.sin(theta), math.cos(theta)], dtype=np.float64)
+            if legs_per_angle % 2 == 0:
+                k_fracs = off_fracs
+                start_sign = 1.0
+            else:
+                k_fracs = off_fracs if (k % 2 == 0) else list(reversed(off_fracs))
+                start_sign = 1.0 if (k % 2 == 0) else -1.0
+
+            perp_pos = min(
+                _safe_ray_extent(center, v_vec, max_search, 1.0) * fill_frac,
+                _safe_ray_extent(center, v_vec, max_search, eff_margin) * 0.92,
+            )
+            perp_neg = min(
+                _safe_ray_extent(center, -v_vec, max_search, 1.0) * fill_frac,
+                _safe_ray_extent(center, -v_vec, max_search, eff_margin) * 0.92,
+            )
+            safe_half_w = min(perp_pos, perp_neg)
+
+            for j, frac in enumerate(k_fracs):
+                sign = start_sign if (j % 2 == 0) else -start_sign
+                off_dist = abs(frac) * safe_half_w
+                off_dir = v_vec if frac >= 0.0 else -v_vec
+                if off_dist > 1e-3:
+                    safe_off = _safe_ray_extent(center, off_dir, off_dist, eff_margin)
+                else:
+                    safe_off = 0.0
+                p_mid = center + safe_off * off_dir
+
+                full_pos = _safe_ray_extent(p_mid, u_vec, max_search, 1.0)
+                full_neg = _safe_ray_extent(p_mid, -u_vec, max_search, 1.0)
+                safe_pos = _safe_ray_extent(p_mid, u_vec, max_search, eff_margin)
+                safe_neg = _safe_ray_extent(p_mid, -u_vec, max_search, eff_margin)
+                ext_pos = max(min(full_pos * leg_fill, safe_pos * 0.88), min(safe_pos, 10.0))
+                ext_neg = max(min(full_neg * leg_fill, safe_neg * 0.88), min(safe_neg, 10.0))
+
+                p_neg = p_mid - ext_neg * u_vec
+                p_pos = p_mid + ext_pos * u_vec
+                a_pt, b_pt = (p_neg, p_pos) if sign > 0.0 else (p_pos, p_neg)
+                legs.append((a_pt, b_pt))
+
+        wps: list[np.ndarray] = []
+        for idx, (a_pt, b_pt) in enumerate(legs):
+            for frac in (0.0, 0.25, 0.50, 0.75, 1.0):
+                wps.append(a_pt + frac * (b_pt - a_pt))
+            if idx + 1 < len(legs):
+                a_next, b_next = legs[idx + 1]
+                t0 = b_pt - a_pt
+                t0_len = float(np.linalg.norm(t0))
+                t0 = t0 / max(t0_len, 1e-6)
+                t1 = b_next - a_next
+                t1 = t1 / max(float(np.linalg.norm(t1)), 1e-6)
+                chord_vec = a_next - b_pt
+                chord = float(np.linalg.norm(chord_vec))
+                if float(np.dot(t0, t1)) < -0.90 and chord > 1e-3:
+                    # Smooth C1 semicircular / elliptical intra-angle U-turn
+                    n_perp = chord_vec / chord
+                    mid = 0.5 * (b_pt + a_next)
+                    r_nom = min(max(0.36 * chord, 18.0), 0.21 * max(t0_len, 40.0))
+                    r_safe = _safe_ray_extent(mid, t0, r_nom, eff_margin)
+                    r_bulge = min(r_nom, max(6.0, r_safe * 0.92))
+                    for phi in (0.20 * math.pi, 0.40 * math.pi, 0.60 * math.pi, 0.80 * math.pi):
+                        wps.append(mid + r_bulge * math.sin(phi) * t0 - (0.5 * chord) * math.cos(phi) * n_perp)
+                else:
+                    # Smooth C1 cubic Bezier inter-angle sweep turn
+                    h_nom = min(max(0.38 * chord, 20.0), 0.25 * max(t0_len, 40.0))
+                    h0 = min(h_nom, max(6.0, _safe_ray_extent(b_pt, t0, h_nom, eff_margin) * 0.90))
+                    h1 = min(h_nom, max(6.0, _safe_ray_extent(a_next, -t1, h_nom, eff_margin) * 0.90))
+                    p0, p1, p2, p3 = b_pt, b_pt + h0 * t0, a_next - h1 * t1, a_next
+                    for uu in (0.20, 0.40, 0.60, 0.80):
+                        om = 1.0 - uu
+                        pt = (
+                            (om ** 3) * p0
+                            + 3.0 * (om ** 2) * uu * p1
+                            + 3.0 * om * (uu ** 2) * p2
+                            + (uu ** 3) * p3
+                        )
+                        wps.append(pt)
+
+        # Deduplicate near-identical consecutive waypoints before spline fit.
+        dedup = [wps[0]]
+        for pt in wps[1:]:
+            if float(np.linalg.norm(pt - dedup[-1])) > 1e-2:
+                dedup.append(pt)
+        wp_arr = np.asarray(dedup, dtype=np.float64)
+        ds_wp = np.hypot(np.diff(wp_arr[:, 0]), np.diff(wp_arr[:, 1]))
+        u_wp = np.concatenate([[0.0], np.cumsum(ds_wp)])
+        cs_x = CubicSpline(u_wp, wp_arr[:, 0])
+        cs_y = CubicSpline(u_wp, wp_arr[:, 1])
+
+        n_dense = max(4000, n_frames * 4)
+        u_dense = np.linspace(0.0, u_wp[-1], n_dense)
+        x_dense = cs_x(u_dense)
+        y_dense = cs_y(u_dense)
+        x_uni, y_uni, _ = _reparam_arc_length(x_dense, y_dense, n_frames)
+
+        # Gentle curvature smoothing with linear tangent extrapolation at both ends to prevent end-stalling.
+        sigma_f = max(1.0, 0.35 * fps)
+        pad = min(n_frames - 1, max(4, int(round(3.0 * sigma_f))))
+        if pad >= 2 and n_frames > 4:
+            dx0, dy0 = x_uni[1] - x_uni[0], y_uni[1] - y_uni[0]
+            dx1, dy1 = x_uni[-1] - x_uni[-2], y_uni[-1] - y_uni[-2]
+            pre_idx = np.arange(-pad, 0, dtype=np.float64)
+            post_idx = np.arange(1, pad + 1, dtype=np.float64)
+            x_pad = np.concatenate([x_uni[0] + pre_idx * dx0, x_uni, x_uni[-1] + post_idx * dx1])
+            y_pad = np.concatenate([y_uni[0] + pre_idx * dy0, y_uni, y_uni[-1] + post_idx * dy1])
+            x_sm = ndimage.gaussian_filter1d(x_pad, sigma=sigma_f, mode="nearest")[pad:-pad]
+            y_sm = ndimage.gaussian_filter1d(y_pad, sigma=sigma_f, mode="nearest")[pad:-pad]
+        else:
+            x_sm, y_sm = x_uni, y_uni
+
+        # Final uniform arc-length reparameterization for steady realistic horizontal speed.
+        return _reparam_arc_length(x_sm, y_sm, n_frames)
+
+    # Expand organically to fill ~68-78% of the site's actual dense core, shrinking gently only if needed
+    # so every spline point maintains generous clearance inside core_mask.
+    fill = float(np.clip(core_fill, 0.35, 0.90))
+    x, y, total_len = _build_xy_for_fill(fill)
+    min_req = eff_margin * 0.85
+    min_margin = float(dsm.core_distance(x, y).min())
+    for _ in range(25):
+        if min_margin >= min_req or fill <= 0.35:
+            break
+        fill *= 0.93
+        x, y, total_len = _build_xy_for_fill(fill)
+        min_margin = float(dsm.core_distance(x, y).min())
+
+    span_x = float(x.max() - x.min())
+    span_y = float(y.max() - y.min())
+    core_diam = max(2.0 * dsm.core_radius_m, 1.0)
+    print(
+        f"Crosshatch core fit: center=({cx:.1f},{cy:.1f}), angles={n_angles}x{legs_per_angle}, "
+        f"fill={fill:.2f}, span={span_x:.0f}x{span_y:.0f}m ({0.5 * (span_x + span_y) / core_diam * 100:.0f}% of {core_diam:.0f}m core), "
+        f"len={total_len:.0f}m, v_horiz={total_len / max(duration_s, 1e-6):.1f}m/s, "
+        f"min_core_margin={min_margin:.1f}m",
+        flush=True,
+    )
+
+    # Periodic Low <-> Med <-> High AGL cycling (deliberately out of phase with n_angles heading laps).
+    agl_target = 0.5 * (alt_low_m + alt_high_m) + 0.5 * (alt_high_m - alt_low_m) * np.cos(
+        2.0 * np.pi * alt_cycles * s
+    )
+    ground_z = dsm.elevation(x, y)
+    canopy_z = dsm.canopy(x, y)
+    z_raw = np.maximum(ground_z + agl_target, canopy_z + min_agl_m + 0.8)
+    z = ndimage.gaussian_filter1d(z_raw, sigma=max(1.0, 1.0 * fps), mode="nearest")
+    z = np.maximum(z, canopy_z + min_agl_m - 0.5)
+    z = ndimage.gaussian_filter1d(z, sigma=max(1.0, 0.35 * fps), mode="nearest")
+    z = np.maximum(z, canopy_z + min_agl_m)
+
+    # Kinematics & physically banked attitude.
+    dt_step = 1.0 / fps
+    vx = np.gradient(x, dt_step)
+    vy = np.gradient(y, dt_step)
+    vz = np.gradient(z, dt_step)
+    v_horiz = np.hypot(vx, vy)
+    speed = np.sqrt(vx * vx + vy * vy + vz * vz)
+
+    # Compass yaw = atan2(vx, vy) (0=North/+Y, +pi/2=East/+X) + gentle inward look-bias on outer turns.
+    yaw_tangent = np.unwrap(np.arctan2(vx, vy))
+    yaw_rate = np.gradient(yaw_tangent, dt_step)
+    yaw_to_center = np.arctan2(cx - x, cy - y)
+    diff = (yaw_to_center - yaw_tangent + np.pi) % (2.0 * np.pi) - np.pi
+    r_max = max(float(np.hypot(x - cx, y - cy).max()), 1.0)
+    r_frac = np.clip(np.hypot(x - cx, y - cy) / r_max, 0.0, 1.0)
+    yaw_offset = ndimage.gaussian_filter1d(
+        inward_bias * (r_frac ** 1.4) * diff,
+        sigma=max(1.0, 0.6 * fps),
+        mode="nearest",
+    )
+    yaw = yaw_tangent + yaw_offset
+
+    # Coordinated turn bank angle: roll = atan(v * omega / g), clipped to +/- max_bank_deg.
+    a_lat = v_horiz * yaw_rate
+    roll_raw = np.clip(np.arctan2(a_lat, 9.81), -math.radians(max_bank_deg), math.radians(max_bank_deg))
+    roll = ndimage.gaussian_filter1d(roll_raw, sigma=max(1.0, 0.4 * fps), mode="nearest")
+
+    # Altitude-adaptive pitch: shallower at Low AGL for close-up 3D relief, steeper at High AGL for overview.
+    agl = z - ground_z
+    alt_norm = np.clip((agl - alt_low_m) / max(alt_high_m - alt_low_m, 1.0), 0.0, 1.0)
+    pitch_deg_arr = pitch_low_deg + (pitch_high_deg - pitch_low_deg) * alt_norm
+    pitch = np.radians(np.clip(pitch_deg_arr, -55.0, -15.0))
+
+    return {
+        "t": t_rel,
+        "x": x,
+        "y": y,
+        "z": z,
+        "roll": roll,
+        "pitch": pitch,
+        "yaw": yaw,
+        "agl": agl,
+        "speed": speed,
+    }
+
+
 def build_novel_figure8_trajectory(
     dsm: LocalDSM,
     duration_s: float,
@@ -1354,6 +1629,8 @@ def render_clip(
     gt_video_path: Path | None = None,
     gt_start_s: float | None = None,
     brown_cam: dict[str, Any] | None = None,
+    sample_indices_override: list[int] | None = None,
+    poster_idx_override: int | None = None,
 ) -> dict[str, Any]:
     n_frames = len(traj["t"])
     R_c2w = camera_rotations(traj["roll"], traj["pitch"], traj["yaw"])
@@ -1380,8 +1657,14 @@ def render_clip(
     ]
     proc = subprocess.Popen(encoder, stdin=subprocess.PIPE)
     coverages = np.empty(n_frames, dtype=np.float32)
-    sample_indices = {int(round(n_frames * 0.16)), int(round(n_frames * 0.50)), int(round(n_frames * 0.84))}
-    poster_idx = int(round(n_frames * 0.48))
+    if sample_indices_override:
+        sample_indices = {int(np.clip(idx, 0, n_frames - 1)) for idx in sample_indices_override}
+    else:
+        sample_indices = {int(round(n_frames * 0.16)), int(round(n_frames * 0.50)), int(round(n_frames * 0.84))}
+    if poster_idx_override is not None:
+        poster_idx = int(np.clip(poster_idx_override, 0, n_frames - 1))
+    else:
+        poster_idx = int(round(n_frames * 0.48))
     sampled_frames: dict[int, np.ndarray] = {}
 
     t0 = time.monotonic()
@@ -1650,6 +1933,29 @@ def main() -> None:
                     gt_video_path = Path(gv)
                     gt_start_s = start_s
                     source_window["gt_video"] = gt_video_path.name
+        elif mode == "novel_crosshatch":
+            center_xy = spec.get("center_xy")
+            if center_xy is None:
+                cam_center = parse_camera_core_center(odm_dir, origin)
+                if cam_center is not None and float(dsm.core_distance(cam_center[0], cam_center[1])) >= 90.0:
+                    center_xy = (float(cam_center[0]), float(cam_center[1]))
+            traj = build_novel_crosshatch_trajectory(
+                dsm=dsm,
+                duration_s=duration_s,
+                fps=fps,
+                n_angles=int(spec.get("n_angles", 4)),
+                legs_per_angle=int(spec.get("legs_per_angle", 2)),
+                alt_low_m=float(spec.get("alt_low_m", 22.0)),
+                alt_high_m=float(spec.get("alt_high_m", 75.0)),
+                alt_cycles=float(spec.get("alt_cycles", 5.0)),
+                min_agl_m=min_agl_m,
+                pitch_low_deg=float(spec.get("pitch_low_deg", -27.0)),
+                pitch_high_deg=float(spec.get("pitch_high_deg", -37.0)),
+                inward_bias=float(spec.get("inward_bias", 0.22)),
+                max_bank_deg=float(spec.get("max_bank_deg", 18.0)),
+                edge_margin_m=float(spec.get("edge_margin_m", 45.0)),
+                center_xy=tuple(center_xy) if center_xy is not None else None,
+            )
         elif mode == "novel_figure8":
             center_xy = spec.get("center_xy")
             if center_xy is None:
@@ -1705,6 +2011,22 @@ def main() -> None:
         render_K = K_sbs if is_sbs else K
         out_w = render_w * 2 if is_sbs else render_w
         out_h = render_h
+        sample_indices_override: list[int] | None = None
+        poster_idx_override: int | None = None
+        if mode == "novel_crosshatch":
+            n_f = len(traj["agl"])
+            agl_arr = traj["agl"]
+            agl_mid = 0.5 * (float(agl_arr.min()) + float(agl_arr.max()))
+            # Pick 3 well-spaced frames landing specifically at Low, Med, and High AGL bands.
+            lo_a, lo_b = int(round(n_f * 0.06)), max(1, int(round(n_f * 0.30)))
+            md_a, md_b = int(round(n_f * 0.34)), max(1, int(round(n_f * 0.62)))
+            hi_a, hi_b = int(round(n_f * 0.62)), max(1, int(round(n_f * 0.92)))
+            idx_low = lo_a + int(np.argmin(agl_arr[lo_a:lo_b])) if lo_b > lo_a else int(round(n_f * 0.17))
+            idx_med = md_a + int(np.argmin(np.abs(agl_arr[md_a:md_b] - agl_mid))) if md_b > md_a else int(round(n_f * 0.42))
+            idx_high = hi_a + int(np.argmax(agl_arr[hi_a:hi_b])) if hi_b > hi_a else int(round(n_f * 0.67))
+            sample_indices_override = [idx_low, idx_med, idx_high]
+            poster_idx_override = idx_med
+
         print(f"Rendering clip {site}/{clip_id} ({mode}{', side-by-side' if is_sbs else ''}) -> {mp4_path}", flush=True)
         stats = render_clip(
             renderer=renderer,
@@ -1721,6 +2043,8 @@ def main() -> None:
             gt_video_path=gt_video_path,
             gt_start_s=gt_start_s,
             brown_cam=brown_cam,
+            sample_indices_override=sample_indices_override,
+            poster_idx_override=poster_idx_override,
         )
         contact_rows.append((
             f"{clip_id}  |  {title}  |  AGL {stats['agl_min_m']:.0f}-{stats['agl_max_m']:.0f}m "
