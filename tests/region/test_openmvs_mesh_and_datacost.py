@@ -449,6 +449,46 @@ def test_build_openmvs_mesh_orchestration_and_cleanup(tmp_path: Path):
     assert (ws / "openmvs_mesh_summary.json").is_file()
     assert not (ws / ".tmp" / "openmvs_mesh").exists()  # multi-GB intermediates cleaned up
     assert summary["trim_summary"]["out_faces"] == 24 * 24 * 2
+    assert summary["effective_min_point_distance"] == pytest.approx(2.5)
+
+
+def test_build_openmvs_mesh_oom_retries_higher_min_point_distance(tmp_path: Path):
+    """When ReconstructMesh hits cgroup OOM (exit 137), automatically step up min_point_distance."""
+    import subprocess
+
+    ws = tmp_path / "ws"
+    mvs_dir = ws / "odm_input" / "opensfm" / "undistorted" / "openmvs"
+    (mvs_dir / "depthmaps").mkdir(parents=True)
+    (mvs_dir / "scene.mvs").write_bytes(b"MVS")
+    (mvs_dir / "depthmaps" / "depth0000.dmap").write_bytes(b"DMAP")
+
+    mpd_tried: list[str] = []
+
+    def fake_docker(image, workspace, inner_cmd, *, entrypoint, gpus, memory, log_path):
+        work_host = ws / ".tmp" / "openmvs_mesh"
+        if entrypoint == openmvs_mesh.OPENMVS_DENSIFY_BIN:
+            (work_host / "scene_dense_full.mvs").write_bytes(b"DENSE_MVS")
+        elif entrypoint == openmvs_mesh.OPENMVS_RECONSTRUCT_BIN:
+            mpd_val = inner_cmd[inner_cmd.index("--min-point-distance") + 1]
+            mpd_tried.append(mpd_val)
+            if float(mpd_val) < 3.0:
+                raise subprocess.CalledProcessError(137, inner_cmd)
+            (work_host / "graphcut.mvs").write_bytes(b"GC_MVS")
+            v, f = _build_grid_mesh(6, 6, x0=0.0, y0=0.0, step=2.0, z_base=50.0)
+            openmvs_mesh.write_binary_ply_mesh(work_host / "graphcut.ply", v, f)
+
+    summary = openmvs_mesh.build_openmvs_mesh(
+        ws,
+        min_point_distance=2.5,
+        refine_mesh=False,
+        trim_outer_skirt=False,
+        cleanup_intermediates=True,
+        docker_exec=fake_docker,
+    )
+    assert mpd_tried == ["2.5", "3.5"]
+    assert summary["min_point_distance"] == pytest.approx(2.5)
+    assert summary["effective_min_point_distance"] == pytest.approx(3.5)
+    assert (ws / "odm_input" / "odm_meshing" / "odm_mesh.ply").is_file()
 
 
 def test_runner_wave3a_cli_defaults_and_texrecon_cmd():

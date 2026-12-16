@@ -624,30 +624,54 @@ def build_openmvs_mesh(
         )
     fuse_sec = round(time.monotonic() - t0, 2)
 
-    # Step 2: OpenMVS Delaunay Graph-Cut ReconstructMesh
+    # Step 2: OpenMVS Delaunay Graph-Cut ReconstructMesh (with automatic OOM-safe mpd retry ladder)
     t1 = time.monotonic()
-    print(
-        f"[openmvs-mesh] Step 2/3: ReconstructMesh (target_faces={target_faces:,}, "
-        f"min_pt_dist={min_point_distance}, smooth={smooth})",
-        flush=True,
-    )
-    run_fn(
-        docker_image,
-        str(ws),
-        reconstruct_mesh_cmd(
-            in_dense_mvs=dense_mvs_ctr,
-            out_mesh_mvs=graphcut_mvs_ctr,
-            target_faces=target_faces,
-            min_point_distance=min_point_distance,
-            smooth=smooth,
-            threads=threads,
-            cuda_device=cuda_device,
-        ),
-        entrypoint=OPENMVS_RECONSTRUCT_BIN,
-        gpus=True,
-        memory=docker_memory,
-        log_path=log_str,
-    )
+    mpd_candidates: list[float] = [float(min_point_distance)]
+    for bump in (1.0, 2.0):
+        nxt = round(float(min_point_distance) + bump, 2)
+        if nxt not in mpd_candidates:
+            mpd_candidates.append(nxt)
+
+    effective_mpd = float(min_point_distance)
+    for attempt_idx, mpd_try in enumerate(mpd_candidates):
+        print(
+            f"[openmvs-mesh] Step 2/3: ReconstructMesh (target_faces={target_faces:,}, "
+            f"min_pt_dist={mpd_try}, smooth={smooth}, attempt={attempt_idx + 1}/{len(mpd_candidates)})",
+            flush=True,
+        )
+        try:
+            run_fn(
+                docker_image,
+                str(ws),
+                reconstruct_mesh_cmd(
+                    in_dense_mvs=dense_mvs_ctr,
+                    out_mesh_mvs=graphcut_mvs_ctr,
+                    target_faces=target_faces,
+                    min_point_distance=mpd_try,
+                    smooth=smooth,
+                    threads=threads,
+                    cuda_device=cuda_device,
+                ),
+                entrypoint=OPENMVS_RECONSTRUCT_BIN,
+                gpus=True,
+                memory=docker_memory,
+                log_path=log_str,
+            )
+            effective_mpd = mpd_try
+            break
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode == 137 and (attempt_idx + 1) < len(mpd_candidates):
+                next_mpd = mpd_candidates[attempt_idx + 1]
+                print(
+                    f"[openmvs-mesh] WARNING: ReconstructMesh hit memory limit (exit 137) at "
+                    f"min_point_distance={mpd_try}; retrying with min_point_distance={next_mpd}...",
+                    flush=True,
+                )
+                for stale in (graphcut_mvs_host, graphcut_ply_host):
+                    if stale.is_file():
+                        stale.unlink()
+                continue
+            raise
     if not refine_mesh and not graphcut_ply_host.is_file():
         run_fn(
             docker_image,
@@ -723,6 +747,7 @@ def build_openmvs_mesh(
         "out_mesh": str(out_mesh_ply),
         "target_faces": int(target_faces),
         "min_point_distance": float(min_point_distance),
+        "effective_min_point_distance": float(effective_mpd),
         "smooth": int(smooth),
         "refine_mesh": bool(refine_mesh),
         "refine_resolution_level": int(refine_resolution_level) if refine_mesh else None,
