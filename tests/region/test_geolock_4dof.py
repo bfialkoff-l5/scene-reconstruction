@@ -1117,4 +1117,175 @@ def test_structure_tensor_ncc_negative_control_rejects_rotated_and_mismatched_or
     assert "min_inliers" in gates_other["failed_gates"]
 
 
+def _make_macro_agricultural_map(width: int = 960, height: int = 760, seed: int = 307) -> np.ndarray:
+    """Create a synthetic agricultural plain with macro fields, dirt roads, and farmsteads."""
+    rng = np.random.default_rng(seed)
+    img = np.full((height, width, 3), (155, 118, 92), dtype=np.uint8)
+
+    # Distinct macro agricultural plots (varied orientations, shapes, and intensities)
+    for _ in range(32):
+        cx = int(rng.integers(50, width - 50))
+        cy = int(rng.integers(50, height - 50))
+        bw = int(rng.integers(90, 220))
+        bh = int(rng.integers(70, 180))
+        ang = float(rng.uniform(-40.0, 40.0))
+        color = tuple(int(c) for c in rng.integers(60, 220, size=3))
+        box = cv2.boxPoints(((cx, cy), (bw, bh), ang)).astype(np.int32)
+        cv2.fillConvexPoly(img, box, color)
+
+    # Macro dirt roads & crossroads
+    cv2.line(img, (20, 160), (width - 20, 240), (220, 210, 195), 14)
+    cv2.line(img, (20, 520), (width - 20, 460), (215, 205, 190), 12)
+    cv2.line(img, (210, 20), (270, height - 20), (225, 215, 200), 12)
+    cv2.line(img, (620, 20), (570, height - 20), (210, 200, 185), 13)
+    cv2.line(img, (120, 680), (820, 90), (200, 190, 175), 10)
+    return img
+
+
+def test_macro_structure_tensor_recovers_blurry_bare_soil_vs_crop_rows_and_rejects_negatives():
+    """Macro 0.25x + 0.5x_macro fallback recovers SE(2) on blurry ref + sharp crop-row src and rejects negatives."""
+    # Verify custom macro sigmas preserve strict polarity invariance
+    macro_base = _make_macro_agricultural_map(960, 760, seed=307)
+    g_base = cv2.cvtColor(macro_base, cv2.COLOR_RGB2GRAY)
+    c0, c1, c2 = _structure_tensor_channels(g_base, sigma_pre=3.0, sigma_post=1.5)
+    ic0, ic1, ic2 = _structure_tensor_channels((255 - g_base).astype(np.uint8), sigma_pre=3.0, sigma_post=1.5)
+    np.testing.assert_allclose(ic0[24:-24, 24:-24], c0[24:-24, 24:-24], atol=5e-4)
+    np.testing.assert_allclose(ic1[24:-24, 24:-24], c1[24:-24, 24:-24], atol=5e-4)
+    np.testing.assert_allclose(ic2[24:-24, 24:-24], c2[24:-24, 24:-24], atol=5e-4)
+
+    ref_h, ref_w = macro_base.shape[:2]
+    gsd = 0.5
+    # Moderate-contrast macro fields + heavy blur (sigma=7 px = 3.5 m) simulates KfarSaba-style
+    # low-effective-resolution bare-soil reference ortho (where sharp 1.0x fine NCC fails).
+    low_c = 128.0 + 0.45 * (macro_base.astype(np.float32) - 128.0)
+    ref_rgb = np.clip(cv2.GaussianBlur(low_c, (0, 0), 7.0), 0.0, 255.0).astype(np.uint8)
+    ref_valid = np.ones((ref_h, ref_w), dtype=bool)
+    ref_e0, ref_n1 = 683000.0, 3563300.0
+    ref_tf = Affine.translation(ref_e0, ref_n1) * Affine.scale(gsd, -gsd)
+    piv_e = ref_e0 + 0.5 * ref_w * gsd
+    piv_n = ref_n1 - 0.5 * ref_h * gsd
+
+    true_de, true_dn, true_yaw_deg = -4.8, 3.1, -0.35
+    c = math.cos(math.radians(true_yaw_deg))
+    s = math.sin(math.radians(true_yaw_deg))
+    R = np.array([[c, -s], [s, c]], dtype=np.float64)
+    A_ref_to_utm = np.array(
+        [[ref_tf.a, 0.0, ref_tf.c + 0.5 * ref_tf.a], [0.0, ref_tf.e, ref_tf.f + 0.5 * ref_tf.e], [0.0, 0.0, 1.0]]
+    )
+    A_utm_to_ref = np.linalg.inv(A_ref_to_utm)
+    M_src_to_ref_utm = np.eye(3, dtype=np.float64)
+    M_src_to_ref_utm[:2, :2] = R
+    M_src_to_ref_utm[:2, 2] = np.array([piv_e + true_de, piv_n + true_dn]) - R @ np.array([piv_e, piv_n])
+    M_px = (A_utm_to_ref @ M_src_to_ref_utm @ A_ref_to_utm)[:2, :]
+
+    warped = cv2.warpAffine(
+        low_c,
+        M_px,
+        (ref_w, ref_h),
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0.0, 0.0, 0.0),
+    )
+    src_valid = cv2.warpAffine(
+        np.full((ref_h, ref_w), 255, dtype=np.uint8),
+        M_px,
+        (ref_w, ref_h),
+        flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    ) > 127
+
+    # Contrast polarity inversion + intense high-frequency parallel winter crop rows ONLY on source
+    yy, xx = np.mgrid[0:ref_h, 0:ref_w].astype(np.float32)
+    crop_rows = 55.0 * np.sin(2.0 * math.pi * (0.85 * xx + 0.52 * yy) / 4.5)
+    rng_noise = np.random.default_rng(707).normal(0.0, 22.0, size=warped.shape).astype(np.float32)
+    src_f = (255.0 - warped) + crop_rows[:, :, None] + rng_noise
+    src_rgb = np.clip(src_f, 0.0, 255.0).astype(np.uint8)
+    src_rgb[~src_valid] = 0
+
+    se2 = estimate_rigid_se2_from_orthos(
+        src_rgb,
+        src_valid,
+        ref_tf,
+        ref_rgb,
+        ref_valid,
+        ref_tf,
+        pivot_utm_2d=(piv_e, piv_n),
+        inlier_thresh_m=1.5,
+        seed=42,
+    )
+    assert se2["scale_match_counts"].get("edge_ncc_0.25", 0) > 0
+    assert se2["scale_match_counts"].get("edge_ncc_0.5_macro", 0) > 0
+    assert se2["num_inliers"] >= 40
+    assert se2["hull_coverage_pct"] >= 15.0
+    assert abs(se2["dE_m"] - true_de) < 0.50
+    assert abs(se2["dN_m"] - true_dn) < 0.50
+    assert abs(math.degrees(se2["yaw_rad"]) - true_yaw_deg) < 0.20
+    assert se2["rmse_after_m"] <= 1.20
+
+    tf = Rigid4DOF(se2["dE_m"], se2["dN_m"], 0.0, se2["yaw_rad"], piv_e, piv_n)
+    gate_eval = evaluate_safety_gates(
+        tf,
+        num_inliers=se2["num_inliers"],
+        hull_coverage_pct=se2["hull_coverage_pct"],
+        inlier_rmse_m=se2["rmse_after_m"],
+        max_reproj_delta_px=0.0,
+        gates=GeoLockGates(),
+    )
+    assert gate_eval["passed"] is True
+    assert gate_eval["failed_gates"] == []
+
+    # Negative control 1: 180-degree rotated blurry map MUST safely fail (< 10 inliers)
+    se2_rot = estimate_rigid_se2_from_orthos(
+        src_rgb,
+        src_valid,
+        ref_tf,
+        ref_rgb[::-1, ::-1].copy(),
+        ref_valid,
+        ref_tf,
+        pivot_utm_2d=(piv_e, piv_n),
+        inlier_thresh_m=1.5,
+        seed=42,
+    )
+    assert se2_rot["num_inliers"] < 10
+    tf_rot = Rigid4DOF(se2_rot["dE_m"], se2_rot["dN_m"], 0.0, se2_rot["yaw_rad"], piv_e, piv_n)
+    gates_rot = evaluate_safety_gates(
+        tf_rot,
+        num_inliers=se2_rot["num_inliers"],
+        hull_coverage_pct=se2_rot["hull_coverage_pct"],
+        inlier_rmse_m=se2_rot["rmse_after_m"] if se2_rot["rmse_after_m"] is not None else float("nan"),
+        max_reproj_delta_px=0.0,
+        gates=GeoLockGates(),
+    )
+    assert gates_rot["passed"] is False
+    assert "min_inliers" in gates_rot["failed_gates"]
+
+    # Negative control 2: shifted +50 m blurry map MUST safely fail (< 10 inliers)
+    shifted_ref_tf = Affine.translation(ref_e0 + 50.0, ref_n1 + 50.0) * Affine.scale(gsd, -gsd)
+    se2_shift = estimate_rigid_se2_from_orthos(
+        src_rgb,
+        src_valid,
+        ref_tf,
+        ref_rgb,
+        ref_valid,
+        shifted_ref_tf,
+        pivot_utm_2d=(piv_e, piv_n),
+        inlier_thresh_m=1.5,
+        seed=42,
+    )
+    assert se2_shift["num_inliers"] < 10
+    tf_shift = Rigid4DOF(se2_shift["dE_m"], se2_shift["dN_m"], 0.0, se2_shift["yaw_rad"], piv_e, piv_n)
+    gates_shift = evaluate_safety_gates(
+        tf_shift,
+        num_inliers=se2_shift["num_inliers"],
+        hull_coverage_pct=se2_shift["hull_coverage_pct"],
+        inlier_rmse_m=se2_shift["rmse_after_m"] if se2_shift["rmse_after_m"] is not None else float("nan"),
+        max_reproj_delta_px=0.0,
+        gates=GeoLockGates(),
+    )
+    assert gates_shift["passed"] is False
+    assert "min_inliers" in gates_shift["failed_gates"]
+
+
+
 

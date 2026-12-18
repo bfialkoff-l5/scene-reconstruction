@@ -1529,6 +1529,8 @@ def _compute_ncc_metrics(
 
 def _structure_tensor_channels(
     img_u8: np.ndarray,
+    sigma_pre: float = 0.8,
+    sigma_post: float = 1.2,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compute 3-channel double-angle polarity-invariant structure-tensor features (`float32`).
 
@@ -1540,8 +1542,13 @@ def _structure_tensor_channels(
     - ``c0 = Blur(log1p(|∇I|))``
     - ``c1 = Blur(((gx^2 - gy^2) / (gx^2 + gy^2 + eps)) * log1p(|∇I|))``
     - ``c2 = Blur(((2 * gx * gy) / (gx^2 + gy^2 + eps)) * log1p(|∇I|))``
+
+    Larger `sigma_pre` suppresses high-frequency crop rows and matches the effective optical
+    resolution of blurry reference maps (~2-4 m) so macro roads and field boundaries dominate.
     """
-    f = cv2.GaussianBlur(img_u8.astype(np.float32), (3, 3), 0.8)
+    pre_ksize = (3, 3) if abs(sigma_pre - 0.8) < 1e-6 else (0, 0)
+    post_ksize = (5, 5) if abs(sigma_post - 1.2) < 1e-6 else (0, 0)
+    f = cv2.GaussianBlur(img_u8.astype(np.float32), pre_ksize, sigma_pre) if sigma_pre > 0 else img_u8.astype(np.float32)
     gx = cv2.Sobel(f, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(f, cv2.CV_32F, 0, 1, ksize=3)
     g2 = gx * gx + gy * gy
@@ -1550,10 +1557,10 @@ def _structure_tensor_channels(
     inv_g2 = np.float32(1.0) / (g2 + np.float32(1e-6))
     cos2 = (gx * gx - gy * gy) * inv_g2 * lm
     sin2 = (np.float32(2.0) * gx * gy) * inv_g2 * lm
-    # Light post-smoothing makes cross-season edges resilient to <=2 deg yaw & 1-2 px tree lean
-    c0 = cv2.GaussianBlur(lm, (5, 5), 1.2).astype(np.float32, copy=False)
-    c1 = cv2.GaussianBlur(cos2, (5, 5), 1.2).astype(np.float32, copy=False)
-    c2 = cv2.GaussianBlur(sin2, (5, 5), 1.2).astype(np.float32, copy=False)
+    # Post-smoothing makes cross-season edges resilient to <=2 deg yaw & 1-2 px tree lean
+    c0 = cv2.GaussianBlur(lm, post_ksize, sigma_post).astype(np.float32, copy=False)
+    c1 = cv2.GaussianBlur(cos2, post_ksize, sigma_post).astype(np.float32, copy=False)
+    c2 = cv2.GaussianBlur(sin2, post_ksize, sigma_post).astype(np.float32, copy=False)
     return c0, c1, c2
 
 
@@ -1593,6 +1600,8 @@ def _extract_tiled_edge_ncc_correspondences(
     max_shift_m: float = 25.0,
     min_peak: float = 0.20,
     min_peak_margin: float = 0.03,
+    sigma_pre: float = 0.8,
+    sigma_post: float = 1.2,
     init_de_m: float = 0.0,
     init_dn_m: float = 0.0,
     init_yaw_rad: float = 0.0,
@@ -1674,18 +1683,23 @@ def _extract_tiled_edge_ncc_correspondences(
         eff_sx = 1.0
         eff_sy = 1.0
 
-    # Erode each validity mask independently so Sobel never sees any border step.
-    k_erode = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    # Erode each validity mask independently so pre-blur + Sobel + post-blur never see any border step.
+    if abs(sigma_pre - 0.8) < 1e-6 and abs(sigma_post - 1.2) < 1e-6:
+        erode_rad = 4
+    else:
+        erode_rad = max(4, int(math.ceil(2.5 * sigma_pre + 2.0 * sigma_post + 1.0)))
+    k_erode = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * erode_rad + 1, 2 * erode_rad + 1))
     sm_inner = cv2.erode(sm.astype(np.uint8) * 255, k_erode) > 127
     rm_inner = cv2.erode(rm.astype(np.uint8) * 255, k_erode) > 127
 
-    es0, es1, es2 = _structure_tensor_channels(sg)
-    er0, er1, er2 = _structure_tensor_channels(rg)
+    es0, es1, es2 = _structure_tensor_channels(sg, sigma_pre=sigma_pre, sigma_post=sigma_post)
+    er0, er1, er2 = _structure_tensor_channels(rg, sigma_pre=sigma_pre, sigma_post=sigma_post)
 
     h, w = es0.shape[:2]
     gsd_e = abs(float(ref_transform.a)) * eff_sx
     gsd_n = abs(float(ref_transform.e)) * eff_sy
-    rad = max(4, int(math.ceil(max_shift_m / max(min(gsd_e, gsd_n), 1e-6))))
+    min_gsd = max(min(gsd_e, gsd_n), 1e-6)
+    rad = max(4, int(math.ceil(max_shift_m / min_gsd)))
     if h < patch_px + 2 * rad + 2 or w < patch_px + 2 * rad + 2:
         return np.empty((0, 2), dtype=np.float64), np.empty((0, 2), dtype=np.float64)
 
@@ -1699,7 +1713,11 @@ def _extract_tiled_edge_ncc_correspondences(
 
     src_list = []
     ref_list = []
-    excl = max(4, int(round(4.0 / max(min(gsd_e, gsd_n), 1e-6))))
+    # Scale sidelobe exclusion radius with effective smoothing width so broad macro peaks
+    # are not falsely rejected by their own autocorrelation shoulder.
+    sigma_eff_px = math.hypot(sigma_pre, sigma_post)
+    excl = max(3, int(round(4.0 / min_gsd)), int(math.ceil(2.2 * sigma_eff_px)))
+    excl = min(excl, max(2, rad - 2))
     for y0 in range(rad, h - patch_px - rad + 1, stride_px):
         for x0 in range(rad, w - patch_px - rad + 1, stride_px):
             if not _all_valid(sm_int, x0, y0, x0 + patch_px, y0 + patch_px):
@@ -1837,9 +1855,11 @@ def estimate_rigid_se2_from_orthos(
         seed=seed,
     )
 
-    # Cross-season fallback (winter-green vs summer-brown vegetation): if SIFT yields < 60
-    # inliers, run 2-stage coarse->fine polarity-invariant 3-channel structure-tensor NCC.
+    # Cross-season fallback (winter-green vs summer-brown vegetation, including blurry
+    # low-effective-resolution bare-soil reference maps): if SIFT yields < 60 inliers,
+    # run multi-scale coarse->fine polarity-invariant 3-channel structure-tensor NCC.
     if int(fit["num_inliers"]) < 60:
+        # Stage 1a: standard 0.5x (1.0 m/px) coarse pass (sharp cross-season sites like Kokav)
         coarse_src, coarse_ref = _extract_tiled_edge_ncc_correspondences(
             src_gray,
             src_mask,
@@ -1853,6 +1873,8 @@ def estimate_rigid_se2_from_orthos(
             max_shift_m=min(max_pair_dist_m, 25.0),
             min_peak=0.20,
             min_peak_margin=0.03,
+            sigma_pre=0.8,
+            sigma_post=1.2,
             pivot_utm_2d=pivot_utm_2d,
         )
         scale_counts["edge_ncc_0.5"] = int(len(coarse_src))
@@ -1865,13 +1887,53 @@ def estimate_rigid_se2_from_orthos(
             seed=seed,
         )
 
-        # Pick rough SE(2) initialization for fine 1.0x stage (coarse NCC preferred, else SIFT)
+        # Stage 1b: macro 0.25x (2.0 m/px) coarse pass so blurry (~2-4 m) bare-soil maps
+        # lock onto macro roads & field boundaries instead of sharp winter crop rows.
+        coarse_025_src, coarse_025_ref = _extract_tiled_edge_ncc_correspondences(
+            src_gray,
+            src_mask,
+            src_transform,
+            ref_gray,
+            ref_mask,
+            ref_transform,
+            scale_factor=0.25,
+            patch_px=48,
+            stride_px=12,
+            max_shift_m=min(max_pair_dist_m, 25.0),
+            min_peak=0.20,
+            min_peak_margin=0.03,
+            sigma_pre=1.2,
+            sigma_post=1.2,
+            pivot_utm_2d=pivot_utm_2d,
+        )
+        scale_counts["edge_ncc_0.25"] = int(len(coarse_025_src))
+
+        coarse_025_fit = solve_rigid_se2_ransac_irls(
+            coarse_025_src,
+            coarse_025_ref,
+            pivot_utm_2d=pivot_utm_2d,
+            inlier_thresh_m=max(inlier_thresh_m, 2.0),
+            seed=seed,
+        )
+
+        # Pick best coarse SE(2) initialization: prefer 0.5x when already strong (>= 15 inliers
+        # and not overwhelmed >2x by 0.25x), else take whichever coarse pass has more inliers.
+        n_c05 = int(coarse_fit["num_inliers"])
+        n_c025 = int(coarse_025_fit["num_inliers"])
+        if n_c05 >= 15 and 2 * n_c05 >= n_c025:
+            coarse_best = coarse_fit
+        elif n_c025 > n_c05:
+            coarse_best = coarse_025_fit
+        else:
+            coarse_best = coarse_fit
+
         rough_init: dict[str, Any] | None = None
-        if int(coarse_fit["num_inliers"]) >= 6:
-            rough_init = coarse_fit
+        if int(coarse_best["num_inliers"]) >= 6:
+            rough_init = coarse_best
         elif int(fit["num_inliers"]) >= 6:
             rough_init = fit
 
+        # Stage 2a: fine 1.0x (0.5 m/px) refinement for sharp cross-season reference maps
         fine_src = np.empty((0, 2), dtype=np.float64)
         fine_ref = np.empty((0, 2), dtype=np.float64)
         if rough_init is not None:
@@ -1888,6 +1950,8 @@ def estimate_rigid_se2_from_orthos(
                 max_shift_m=min(max_pair_dist_m, 8.0),
                 min_peak=0.20,
                 min_peak_margin=0.03,
+                sigma_pre=0.8,
+                sigma_post=1.2,
                 init_de_m=float(rough_init["dE_m"]),
                 init_dn_m=float(rough_init["dN_m"]),
                 init_yaw_rad=float(rough_init["yaw_rad"]),
@@ -1909,27 +1973,79 @@ def estimate_rigid_se2_from_orthos(
                 ref_pts = fine_ref
                 fit = fine_fit
         else:
-            # Automatic deduplicated coarse+fine fallback ONLY when fine-only yields < 40 inliers
-            best_src, best_ref, best_fit = src_pts, ref_pts, fit
-            if int(fine_fit["num_inliers"]) > int(best_fit["num_inliers"]):
-                best_src, best_ref, best_fit = fine_src, fine_ref, fine_fit
-            comb_src, comb_ref = _deduplicate_correspondences_by_radius(
-                fine_src, fine_ref, coarse_src, coarse_ref, min_dist_m=8.0
-            )
-            comb_src, comb_ref = _deduplicate_correspondences_by_radius(
-                comb_src, comb_ref, src_pts, ref_pts, min_dist_m=4.0
-            )
-            if len(comb_src) > 0:
-                comb_fit = solve_rigid_se2_ransac_irls(
-                    comb_src,
-                    comb_ref,
+            # Stage 2b: macro-smoothed 0.5x (1.0 m/px, sigma_pre=3.0 -> ~3 m) refinement ONLY
+            # when fine 1.0x yields < 40 inliers (e.g., blurry summer bare-soil reference orthos
+            # where high-frequency crop rows drown out 0.5 m edges).
+            macro_src = np.empty((0, 2), dtype=np.float64)
+            macro_ref = np.empty((0, 2), dtype=np.float64)
+            if rough_init is not None:
+                macro_src, macro_ref = _extract_tiled_edge_ncc_correspondences(
+                    src_gray,
+                    src_mask,
+                    src_transform,
+                    ref_gray,
+                    ref_mask,
+                    ref_transform,
+                    scale_factor=0.5,
+                    patch_px=96,
+                    stride_px=20,
+                    max_shift_m=min(max_pair_dist_m, 14.0),
+                    min_peak=0.20,
+                    min_peak_margin=0.03,
+                    sigma_pre=3.0,
+                    sigma_post=1.5,
+                    init_de_m=float(rough_init["dE_m"]),
+                    init_dn_m=float(rough_init["dN_m"]),
+                    init_yaw_rad=float(rough_init["yaw_rad"]),
                     pivot_utm_2d=pivot_utm_2d,
-                    inlier_thresh_m=inlier_thresh_m,
-                    seed=seed,
                 )
-                if int(comb_fit["num_inliers"]) > int(best_fit["num_inliers"]):
-                    best_src, best_ref, best_fit = comb_src, comb_ref, comb_fit
-            src_pts, ref_pts, fit = best_src, best_ref, best_fit
+            scale_counts["edge_ncc_0.5_macro"] = int(len(macro_src))
+
+            macro_fit = solve_rigid_se2_ransac_irls(
+                macro_src,
+                macro_ref,
+                pivot_utm_2d=pivot_utm_2d,
+                inlier_thresh_m=inlier_thresh_m,
+                seed=seed,
+            )
+            if int(macro_fit["num_inliers"]) >= 40:
+                # Clean single-scale macro-only (zero cross-scale duplicate counting)
+                if int(macro_fit["num_inliers"]) > int(fit["num_inliers"]):
+                    src_pts = macro_src
+                    ref_pts = macro_ref
+                    fit = macro_fit
+            else:
+                # Automatic deduplicated multi-scale fallback ONLY when both fine & macro < 40
+                best_src, best_ref, best_fit = src_pts, ref_pts, fit
+                for cand_s, cand_r, cand_f in (
+                    (fine_src, fine_ref, fine_fit),
+                    (macro_src, macro_ref, macro_fit),
+                ):
+                    if int(cand_f["num_inliers"]) > int(best_fit["num_inliers"]):
+                        best_src, best_ref, best_fit = cand_s, cand_r, cand_f
+                comb_src, comb_ref = _deduplicate_correspondences_by_radius(
+                    fine_src, fine_ref, macro_src, macro_ref, min_dist_m=12.0
+                )
+                comb_src, comb_ref = _deduplicate_correspondences_by_radius(
+                    comb_src, comb_ref, coarse_src, coarse_ref, min_dist_m=12.0
+                )
+                comb_src, comb_ref = _deduplicate_correspondences_by_radius(
+                    comb_src, comb_ref, coarse_025_src, coarse_025_ref, min_dist_m=16.0
+                )
+                comb_src, comb_ref = _deduplicate_correspondences_by_radius(
+                    comb_src, comb_ref, src_pts, ref_pts, min_dist_m=4.0
+                )
+                if len(comb_src) > 0:
+                    comb_fit = solve_rigid_se2_ransac_irls(
+                        comb_src,
+                        comb_ref,
+                        pivot_utm_2d=pivot_utm_2d,
+                        inlier_thresh_m=inlier_thresh_m,
+                        seed=seed,
+                    )
+                    if int(comb_fit["num_inliers"]) > int(best_fit["num_inliers"]):
+                        best_src, best_ref, best_fit = comb_src, comb_ref, comb_fit
+                src_pts, ref_pts, fit = best_src, best_ref, best_fit
 
     inlier_mask = fit["inlier_mask"]
     inlier_src = src_pts[inlier_mask] if len(src_pts) else np.empty((0, 2), dtype=np.float64)
