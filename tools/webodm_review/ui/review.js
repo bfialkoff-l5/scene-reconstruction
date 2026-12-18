@@ -339,7 +339,7 @@
     const response = await fetch(`catalog/sites.json?t=${Date.now()}`, {cache:'no-store'});
     if (!response.ok) throw new Error('The review catalog is unavailable.');
     const data = await response.json();
-    const next = data.sites.filter(s => s.tasks.scan && s.tasks.baseline);
+    const next = data.sites.filter(s => Object.keys(s.tasks || {}).some(k => k !== 'reference'));
     if (!next.length) throw new Error('No reconstruction sites are ready yet.');
     if (JSON.stringify(next) === JSON.stringify(sites)) return;
     sites = next;

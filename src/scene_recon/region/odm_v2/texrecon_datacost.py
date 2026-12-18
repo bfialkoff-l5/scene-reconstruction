@@ -775,19 +775,34 @@ def run_worker(args: argparse.Namespace) -> dict[str, Any]:
                 continue
 
             if not sanity_checked and len(hit_fids) > 100:
-                sample_f = hit_fids[len(hit_fids) // 2]
-                pc = R_w2c @ (cents[sample_f].astype(np.float64) - C)
-                su = int(round(focal * pc[0] / pc[2] + W * 0.5))
-                sv = int(round(focal * pc[1] / pc[2] + H * 0.5))
-                patch = fid_img[max(0, sv - 2) : min(H, sv + 3), max(0, su - 2) : min(W, su + 3)]
-                match_ok = bool(np.any(patch == (sample_f + 1)))
+                sample_idx = np.linspace(0, len(hit_fids) - 1, min(64, len(hit_fids)), dtype=np.int32)
+                sample_fids = hit_fids[sample_idx]
+                matches = 0
+                first_sample = (int(sample_fids[0]), 0, 0)
+                for j, sf in enumerate(sample_fids):
+                    pc = R_w2c @ (cents[sf].astype(np.float64) - C)
+                    if pc[2] <= 0.0:
+                        continue
+                    su = int(round(focal * pc[0] / pc[2] + W * 0.5))
+                    sv = int(round(focal * pc[1] / pc[2] + H * 0.5))
+                    if j == 0:
+                        first_sample = (int(sf), su, sv)
+                    if 0 <= su < W and 0 <= sv < H:
+                        patch = fid_img[max(0, sv - 2) : min(H, sv + 3), max(0, su - 2) : min(W, su + 3)]
+                        if np.any(patch == (sf + 1)):
+                            matches += 1
+                match_frac = matches / float(len(sample_fids))
+                match_ok = match_frac >= 0.75
                 print(
-                    f"[datacost] Projection sanity check (view {vi}, face {sample_f}): "
-                    f"proj=({su},{sv}) match_in_5x5={match_ok}",
+                    f"[datacost] Projection sanity check (view {vi}, n={len(sample_fids)}, "
+                    f"first face {first_sample[0]} @ ({first_sample[1]},{first_sample[2]})): "
+                    f"matched={matches}/{len(sample_fids)} ({100.0 * match_frac:.1f}%) ok={match_ok}",
                     flush=True,
                 )
                 if not match_ok:
-                    raise RuntimeError("GPU Face-ID projection mismatch!")
+                    raise RuntimeError(
+                        f"GPU Face-ID projection mismatch! ({matches}/{len(sample_fids)} matched)"
+                    )
                 sanity_checked = True
 
             unm_f, unm_q, unm_rgb, msk_f, msk_q = _project_and_score(

@@ -314,7 +314,7 @@ def publish_workspace_to_review_viewer(
                             "task": existing_id,
                             "variant": variant_key,
                         }
-                        result["viewer_url"] = f"http://localhost:8000/static/review/index.html#{site}:{variant_key}:ortho"
+                        result["viewer_url"] = f"http://localhost:8000/static/review/index.html#site={site}&variant={variant_key}&view=ortho"
                         return result
                 except Exception:
                     pass
@@ -366,6 +366,7 @@ def publish_workspace_to_review_viewer(
             "import json, os",
             "from pathlib import Path",
             "from django.conf import settings",
+            "from django.contrib.auth.models import User",
             "from app.models import Project",
             "sp = Path(os.environ['REVIEW_IMPORT_SPEC'])",
             "spec = json.loads(sp.read_text())",
@@ -373,7 +374,8 @@ def publish_workspace_to_review_viewer(
             "cat.mkdir(parents=True, exist_ok=True)",
             "rec = cat / (spec['site'] + '.json')",
             "if not spec.get('project'):",
-            "    p, _ = Project.objects.get_or_create(name=spec['site_label'])",
+            "    owner = User.objects.filter(username='admin').first() or User.objects.filter(is_superuser=True).first() or User.objects.first()",
+            "    p, _ = Project.objects.get_or_create(name=spec['site_label'], defaults={'owner': owner})",
             "    spec['project'] = p.pk",
             "    sp.write_text(json.dumps(spec))",
             "    if not rec.exists():",
@@ -408,7 +410,7 @@ def publish_workspace_to_review_viewer(
                 except Exception:
                     continue
         result["viewer_import"] = import_res
-        result["viewer_url"] = f"http://localhost:8000/static/review/index.html#{site}:{variant_key}:ortho"
+        result["viewer_url"] = f"http://localhost:8000/static/review/index.html#site={site}&variant={variant_key}&view=ortho"
         return result
     finally:
         shutil.rmtree(stage_dir, ignore_errors=True)
