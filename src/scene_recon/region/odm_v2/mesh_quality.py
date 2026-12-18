@@ -33,6 +33,7 @@ import cv2
 import numpy as np
 from PIL import Image
 from scipy import ndimage
+from scipy.spatial import cKDTree
 
 try:
     import rasterio
@@ -40,6 +41,8 @@ try:
     from rasterio.windows import Window
 except ImportError:  # pragma: no cover
     rasterio = None  # type: ignore[assignment]
+
+DEFAULT_DTM_PATH = Path("/data/geo-resources/DSM/israelDTM.gpkg")
 
 
 _PLY_TYPE_MAP = {
@@ -312,6 +315,212 @@ def parse_geo_origin(odm_input: Path) -> tuple[np.ndarray, str]:
     return np.zeros(3, dtype=np.float64), "LOCAL"
 
 
+def load_camera_centers(odm_input: Path) -> np.ndarray | None:
+    """Load reconstructed camera centers `(N, 3)` in local mesh coordinates.
+
+    Reads `opensfm/undistorted/reconstruction.nvm` (fast path when present and current,
+    matching ODM's local coordinate frame) and falls back to `opensfm/reconstruction.json`
+    (`C = -R^T t` from Rodrigues rotation & translation).
+    """
+    recon_json = odm_input / "opensfm" / "reconstruction.json"
+    nvm_candidates = (
+        odm_input / "opensfm" / "undistorted" / "reconstruction.nvm",
+        odm_input / "opensfm" / "reconstruction.nvm",
+    )
+
+    def _parse_nvm(p: Path) -> np.ndarray | None:
+        try:
+            with p.open("r", encoding="utf-8", errors="replace") as fh:
+                hdr = fh.readline().strip()
+                if not hdr.startswith("NVM_V3"):
+                    return None
+                line = fh.readline()
+                while line and not line.strip():
+                    line = fh.readline()
+                if not line:
+                    return None
+                n = int(line.strip().split()[0])
+                if n <= 0:
+                    return None
+                pts = np.empty((n, 3), dtype=np.float64)
+                k = 0
+                for _ in range(n):
+                    parts = fh.readline().split()
+                    if len(parts) < 9:
+                        continue
+                    pts[k, 0] = float(parts[6])
+                    pts[k, 1] = float(parts[7])
+                    pts[k, 2] = float(parts[8])
+                    k += 1
+                if k == 0:
+                    return None
+                pts = pts[:k]
+                ok = np.all(np.isfinite(pts), axis=1)
+                return pts[ok] if np.any(ok) else None
+        except Exception:
+            return None
+
+    def _parse_recon_json(p: Path) -> np.ndarray | None:
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            rec = data[0] if isinstance(data, list) and data else data
+            if not isinstance(rec, Mapping):
+                return None
+            shots = rec.get("shots")
+            if not isinstance(shots, Mapping) or not shots:
+                return None
+            pts_list: list[np.ndarray] = []
+            for s in shots.values():
+                if not isinstance(s, Mapping):
+                    continue
+                rot = s.get("rotation")
+                trans = s.get("translation")
+                if rot is None or trans is None or len(rot) != 3 or len(trans) != 3:
+                    continue
+                r_vec = np.asarray(rot, dtype=np.float64)
+                t_vec = np.asarray(trans, dtype=np.float64)
+                R, _ = cv2.Rodrigues(r_vec)
+                C = -(R.T @ t_vec)
+                if np.all(np.isfinite(C)):
+                    pts_list.append(C)
+            if not pts_list:
+                return None
+            return np.vstack(pts_list)
+        except Exception:
+            return None
+
+    # Prefer NVM fast path when present and either no JSON exists, JSON is huge (>20 MB),
+    # or NVM is at least as new as JSON.
+    for nvm_p in nvm_candidates:
+        if nvm_p.is_file():
+            use_nvm = (
+                (not recon_json.is_file())
+                or (recon_json.stat().st_size > 20_000_000)
+                or (nvm_p.stat().st_mtime >= recon_json.stat().st_mtime)
+            )
+            if use_nvm:
+                cams = _parse_nvm(nvm_p)
+                if cams is not None and len(cams) > 0:
+                    return cams
+
+    if recon_json.is_file():
+        cams = _parse_recon_json(recon_json)
+        if cams is not None and len(cams) > 0:
+            return cams
+
+    for nvm_p in nvm_candidates:
+        if nvm_p.is_file():
+            cams = _parse_nvm(nvm_p)
+            if cams is not None and len(cams) > 0:
+                return cams
+    return None
+
+
+def estimate_local_camera_z_grid(
+    cam_centers: np.ndarray,
+    grid: dict[str, Any],
+    *,
+    k_neighbors: int = 31,
+    percentile: float = 75.0,
+    step_m: float = 4.0,
+) -> np.ndarray:
+    """Estimate smooth local cruise camera altitude `(ny, nx)` across `grid`.
+
+    Uses the upper-quartile (p75) Z of the `k_neighbors` nearest cameras in XY so low
+    takeoff/landing climb/descent ramps never drag the camera ceiling down onto real trees
+    or hills, while faithfully tracking local cruise altitude over rolling terrain.
+    """
+    x0, y0, res, nx, ny = grid["x0"], grid["y0"], grid["res"], grid["nx"], grid["ny"]
+    cams = np.asarray(cam_centers, dtype=np.float64)
+    if cams.ndim != 2 or cams.shape[0] == 0:
+        return np.full((ny, nx), np.nan, dtype=np.float32)
+
+    step = max(1, int(round(step_m / res)))
+    xs = x0 + (np.arange(0, nx, step) + 0.5) * res
+    ys = y0 + (np.arange(0, ny, step) + 0.5) * res
+    xx, yy = np.meshgrid(xs, ys)
+
+    tree = cKDTree(cams[:, :2])
+    kk = min(max(1, int(k_neighbors)), len(cams))
+    _, idx = tree.query(np.column_stack([xx.ravel(), yy.ravel()]), k=kk)
+    if kk == 1:
+        zc = cams[idx, 2]
+    else:
+        zc = np.percentile(cams[idx, 2], percentile, axis=1)
+    zc_2d = zc.reshape(xx.shape).astype(np.float32)
+    return cv2.resize(zc_2d, (nx, ny), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+
+
+def compute_ply_cell_percentile_grid(
+    ply_path: Path,
+    grid: dict[str, Any],
+    *,
+    percentile: float = 10.0,
+    max_z_grid: np.ndarray | None = None,
+    max_points: int = 20_000_000,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute a robust per-cell lower Z percentile grid `(ny, nx)` from a binary PLY.
+
+    Optionally excludes points above `max_z_grid` (e.g. `local_cam_z - 10 m`) BEFORE
+    taking the percentile so floating sky-ghost sheets can never poison bare-earth cells.
+    """
+    x0, y0, res, nx, ny = grid["x0"], grid["y0"], grid["res"], grid["nx"], grid["ny"]
+    hdr = parse_ply_header(ply_path)
+    v_el = next((e for e in hdr["elements"] if e["name"] == "vertex"), None)
+    n_tot = int(v_el["count"]) if v_el is not None else 0
+    if n_tot == 0:
+        return np.full((ny, nx), np.nan, dtype=np.float32), np.zeros((ny, nx), dtype=bool)
+    stride = max(1, n_tot // max(1, int(max_points)))
+
+    cell_chunks: list[np.ndarray] = []
+    z_chunks: list[np.ndarray] = []
+    for chunk in iter_ply_vertex_chunks(ply_path):
+        if stride > 1:
+            chunk = chunk[::stride]
+        x = chunk["x"]
+        y = chunk["y"]
+        z = chunk["z"]
+        ix = np.floor((x - x0) / res).astype(np.int64)
+        iy = np.floor((y - y0) / res).astype(np.int64)
+        ok = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny) & np.isfinite(z)
+        if not np.any(ok):
+            continue
+        if max_z_grid is not None:
+            ok_idx = np.flatnonzero(ok)
+            z_cap = max_z_grid[iy[ok_idx], ix[ok_idx]]
+            keep = (~np.isfinite(z_cap)) | (z[ok_idx] <= z_cap)
+            ok_idx = ok_idx[keep]
+            if len(ok_idx) == 0:
+                continue
+            cell_chunks.append((iy[ok_idx] * nx + ix[ok_idx]).astype(np.int32))
+            z_chunks.append(z[ok_idx].astype(np.float32))
+        else:
+            cell_chunks.append((iy[ok] * nx + ix[ok]).astype(np.int32))
+            z_chunks.append(z[ok].astype(np.float32))
+
+    if not cell_chunks:
+        return np.full((ny, nx), np.nan, dtype=np.float32), np.zeros((ny, nx), dtype=bool)
+
+    cells = np.concatenate(cell_chunks)
+    zs = np.concatenate(z_chunks)
+    order = np.lexsort((zs, cells))
+    cells_s = cells[order]
+    zs_s = zs[order]
+
+    breaks = np.flatnonzero(np.diff(cells_s)) + 1
+    starts = np.concatenate(([0], breaks))
+    ends = np.concatenate((breaks, [len(cells_s)]))
+    counts = ends - starts
+    u_cells = cells_s[starts]
+    q = float(np.clip(percentile, 0.0, 100.0)) / 100.0
+    zp = zs_s[starts + np.floor((counts - 1) * q).astype(np.int64)]
+
+    out = np.full(nx * ny, np.nan, dtype=np.float32)
+    out[u_cells] = zp
+    out_2d = out.reshape(ny, nx)
+    return out_2d, np.isfinite(out_2d)
+
+
 # ---------------------------------------------------------------------------
 # Grid Helpers, Local Ground Surface, and Survey Core Mask
 # ---------------------------------------------------------------------------
@@ -338,8 +547,14 @@ def accumulate_ply_to_grid(
     grid: dict[str, Any],
     *,
     compute_exg: bool = True,
+    max_z_grid: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Stream a binary PLY point cloud onto the 0.5 m grid in pure NumPy."""
+    """Stream a binary PLY point cloud onto the 0.5 m grid in pure NumPy.
+
+    When `max_z_grid` is provided, points above `max_z_grid[iy, ix]` (floating sky-ghosts)
+    are excluded from grid elevations/counts so they cannot inflate `core_mask` or poison
+    canopy/ground height classification, while still being counted in `sky_ghost_points`.
+    """
     x0, y0, res, nx, ny = grid["x0"], grid["y0"], grid["res"], grid["nx"], grid["ny"]
     n_cells = nx * ny
     counts = np.zeros(n_cells, dtype=np.int32)
@@ -350,6 +565,7 @@ def accumulate_ply_to_grid(
     exg_sum = np.zeros(n_cells, dtype=np.float64)
 
     total_pts = 0
+    sky_ghost_pts = 0
     has_views = False
     has_rgb = False
     total_views = 0.0
@@ -370,21 +586,34 @@ def accumulate_ply_to_grid(
         ok = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny) & np.isfinite(z)
         if not np.any(ok):
             continue
-        flat = iy[ok] * nx + ix[ok]
-        zk = z[ok].astype(np.float32, copy=False)
+        if max_z_grid is not None:
+            ok_idx = np.flatnonzero(ok)
+            z_cap = max_z_grid[iy[ok_idx], ix[ok_idx]]
+            is_sky_pt = np.isfinite(z_cap) & (z[ok_idx] > z_cap)
+            sky_ghost_pts += int(is_sky_pt.sum())
+            keep_idx = ok_idx[~is_sky_pt]
+            if len(keep_idx) == 0:
+                continue
+            flat = iy[keep_idx] * nx + ix[keep_idx]
+            zk = z[keep_idx].astype(np.float32, copy=False)
+            sel = keep_idx
+        else:
+            flat = iy[ok] * nx + ix[ok]
+            zk = z[ok].astype(np.float32, copy=False)
+            sel = ok
 
         counts += np.bincount(flat, minlength=n_cells).astype(np.int32)
         np.maximum.at(z_max, flat, zk)
         np.minimum.at(z_min, flat, zk)
         z_sum += np.bincount(flat, weights=zk, minlength=n_cells)
         if has_views:
-            vk = chunk["views"][ok].astype(np.float64)
+            vk = chunk["views"][sel].astype(np.float64)
             views_sum += np.bincount(flat, weights=vk, minlength=n_cells)
             total_views += float(vk.sum())
         if compute_exg and has_rgb:
-            r = chunk["red"][ok].astype(np.float32)
-            g = chunk["green"][ok].astype(np.float32)
-            b = chunk["blue"][ok].astype(np.float32)
+            r = chunk["red"][sel].astype(np.float32)
+            g = chunk["green"][sel].astype(np.float32)
+            b = chunk["blue"][sel].astype(np.float32)
             exg = 2.0 * g - r - b
             exg_sum += np.bincount(flat, weights=exg, minlength=n_cells)
 
@@ -403,8 +632,10 @@ def accumulate_ply_to_grid(
         if (compute_exg and has_rgb)
         else None
     )
+    kept_pts = max(1, total_pts - sky_ghost_pts)
     return {
         "total_points": int(total_pts),
+        "sky_ghost_points": int(sky_ghost_pts),
         "counts": counts_2d,
         "valid": valid,
         "z_max": z_max_2d,
@@ -414,7 +645,7 @@ def accumulate_ply_to_grid(
         "exg_mean": exg_mean_2d,
         "has_views": has_views,
         "has_rgb": has_rgb,
-        "global_mean_views": round(total_views / max(1, total_pts), 3) if has_views else None,
+        "global_mean_views": round(total_views / kept_pts, 3) if has_views else None,
     }
 
 
@@ -424,8 +655,13 @@ def compute_masked_cell_quantiles_ply(
     cell_mask: np.ndarray,
     *,
     max_points: int = 12_000_000,
+    max_z_grid: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Compute exact per-cell Z quantiles (p10, p50, p90, p95) inside `cell_mask`."""
+    """Compute exact per-cell Z quantiles (p10, p50, p90, p95) inside `cell_mask`.
+
+    When `max_z_grid` is provided, excludes sky-ghost points above `max_z_grid[iy, ix]`
+    so floating sheets above real trees can never inflate canopy thickness or treetop p95.
+    """
     x0, y0, res, nx, ny = grid["x0"], grid["y0"], grid["res"], grid["nx"], grid["ny"]
     mask_flat = cell_mask.ravel()
     if not np.any(mask_flat):
@@ -443,12 +679,21 @@ def compute_masked_cell_quantiles_ply(
         ok = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny) & np.isfinite(z)
         if not np.any(ok):
             continue
-        flat = iy[ok] * nx + ix[ok]
+        ix_ok = ix[ok]
+        iy_ok = iy[ok]
+        flat = iy_ok * nx + ix_ok
         in_m = mask_flat[flat]
         if not np.any(in_m):
             continue
-        f_m = flat[in_m].astype(np.int32)
         z_m = z[ok][in_m].astype(np.float32)
+        f_m = flat[in_m].astype(np.int32)
+        if max_z_grid is not None:
+            z_cap = max_z_grid[iy_ok[in_m], ix_ok[in_m]]
+            keep = (~np.isfinite(z_cap)) | (z_m <= z_cap)
+            if not np.any(keep):
+                continue
+            f_m = f_m[keep]
+            z_m = z_m[keep]
         cell_chunks.append(f_m)
         z_chunks.append(z_m)
         collected += len(f_m)
@@ -510,15 +755,29 @@ def estimate_local_ground_surface(
     res: float = 0.5,
     open_diameter_m: float = 22.0,
     trend_sigma_m: float = 30.0,
+    *,
+    max_z_grid: np.ndarray | None = None,
+    high_outlier_margin_m: float = 20.0,
+    low_outlier_margin_m: float = 12.0,
 ) -> np.ndarray:
-    """Estimate smooth bare-earth ground elevation via detrended morphological opening.
+    """Estimate smooth bare-earth ground elevation via outlier-immune detrended opening.
 
-    Downsamples to 2 m cells (median Z per block to reject isolated sub-ground noise),
-    fills gaps by nearest neighbor, subtracts a smooth terrain trend (`trend_sigma_m`) so
-    sloped hillsides are flat before applying morphological opening (`open_diameter_m`),
-    and adds the trend back. Preserves rolling hills/terraces while stripping trees/structures.
+    1. Masks out invalid cells and optional ceiling violations (`z > max_z_grid`, e.g.
+       `local_cam_z - 10 m`), then downsamples to 2 m blocks (median Z per block).
+    2. Computes an outlier-immune coarse terrain trend via 2D median filtering (~48 m)
+       and rejects floating sky-ghost curtains (`> trend0 + high_outlier_margin_m`) and
+       deep underground pits (`< trend0 - low_outlier_margin_m`) before fitting the smooth
+       terrain trend.
+    3. Suppresses isolated deep negative spikes via a `3x3` median floor (without filling
+       real ditches/gullies) before detrended morphological opening (`open_diameter_m`),
+       preserving flat & sloped terrain to centimeters while stripping trees, buildings,
+       sky-ghosts, and sub-ground outliers.
     """
     ny, nx = z_surface_grid.shape
+    v = valid_mask & np.isfinite(z_surface_grid)
+    if max_z_grid is not None:
+        v = v & ((~np.isfinite(max_z_grid)) | (z_surface_grid <= max_z_grid))
+
     factor = max(1, int(round(2.0 / res)))
     cy = (ny + factor - 1) // factor
     cx = (nx + factor - 1) // factor
@@ -526,7 +785,7 @@ def estimate_local_ground_surface(
     pad_y = cy * factor - ny
     pad_x = cx * factor - nx
     z_pad = np.pad(
-        np.where(valid_mask, z_surface_grid, np.nan).astype(np.float32),
+        np.where(v, z_surface_grid, np.nan).astype(np.float32),
         ((0, pad_y), (0, pad_x)),
         constant_values=np.nan,
     )
@@ -543,15 +802,44 @@ def estimate_local_ground_surface(
     _, nearest = ndimage.distance_transform_edt(~coarse_valid, return_indices=True)
     coarse_filled = coarse_med[nearest[0], nearest[1]].astype(np.float32)
 
-    # Detrend rolling terrain first so morphological opening never drags downhill on slopes
+    # Pass 1: Outlier-immune coarse terrain trend via median filter so floating sky-ghost
+    # blobs or deep outlier pits can never pull the Gaussian trend away from true bare earth.
     coarse_res = res * factor
-    trend = ndimage.gaussian_filter(coarse_filled, sigma=max(1.0, trend_sigma_m / coarse_res))
-    resid = coarse_filled - trend
+    if min(cy, cx) > 32:
+        sub = max(1, int(round(8.0 / coarse_res)))
+        sc_y = max(1, cy // sub)
+        sc_x = max(1, cx // sub)
+        small = cv2.resize(coarse_filled, (sc_x, sc_y), interpolation=cv2.INTER_AREA).astype(np.float32)
+        med_k = max(3, int(round(48.0 / (coarse_res * sub))) | 1)
+        small_med = ndimage.median_filter(small, size=med_k, mode="nearest")
+        trend0 = cv2.resize(small_med, (cx, cy), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+    else:
+        med_k = max(3, min(25, (min(cy, cx) - 1) | 1))
+        trend0 = ndimage.median_filter(coarse_filled, size=med_k, mode="nearest").astype(np.float32)
+    trend0 = ndimage.gaussian_filter(trend0, sigma=max(1.0, trend_sigma_m / coarse_res))
+
+    inlier = (
+        coarse_valid
+        & (coarse_med <= (trend0 + float(high_outlier_margin_m)))
+        & (coarse_med >= (trend0 - float(low_outlier_margin_m)))
+    )
+    if np.any(inlier):
+        _, near2 = ndimage.distance_transform_edt(~inlier, return_indices=True)
+        coarse_clean = coarse_med[near2[0], near2[1]].astype(np.float32)
+    else:
+        coarse_clean = coarse_filled
+
+    # Pass 2: Detrend rolling terrain first so morphological opening never drags downhill on slopes
+    trend = ndimage.gaussian_filter(coarse_clean, sigma=max(1.0, trend_sigma_m / coarse_res))
+    resid = coarse_clean - trend
+    # Suppress isolated deep negative spikes without filling real ditches/gullies
+    resid_med3 = ndimage.median_filter(resid, size=3, mode="nearest")
+    resid_no_pit = np.maximum(resid, resid_med3 - 1.5)
 
     open_px = max(3, int(round(open_diameter_m / coarse_res)) | 1)
     y_k, x_k = np.ogrid[-open_px // 2 : open_px // 2 + 1, -open_px // 2 : open_px // 2 + 1]
     disk = (x_k * x_k + y_k * y_k) <= (open_px / 2.0) ** 2
-    g_resid = ndimage.gaussian_filter(ndimage.grey_opening(resid, footprint=disk).astype(np.float32), sigma=2.0)
+    g_resid = ndimage.gaussian_filter(ndimage.grey_opening(resid_no_pit, footprint=disk).astype(np.float32), sigma=2.0)
     ground_coarse = (trend + g_resid).astype(np.float32)
 
     # Bilinear upsample back to (ny, nx)
@@ -575,35 +863,106 @@ def sample_dtm_to_grid(
     n_min = oy + y0
     n_max = oy + y0 + ny * res
 
-    with rasterio.open(dtm_path) as ds:
-        r0, c0 = ds.index(e_min, n_max)
-        r1, c1 = ds.index(e_max, n_min)
-        r_lo = max(0, min(r0, r1) - 2)
-        r_hi = min(ds.height, max(r0, r1) + 3)
-        c_lo = max(0, min(c0, c1) - 2)
-        c_hi = min(ds.width, max(c0, c1) + 3)
-        if r_hi <= r_lo or c_hi <= c_lo:
-            return None
-        win = Window(c_lo, r_lo, c_hi - c_lo, r_hi - r_lo)
-        arr = ds.read(1, window=win).astype(np.float64)
-        if ds.nodata is not None:
-            arr = np.where(arr == ds.nodata, np.nan, arr)
-        w_tf = ds.window_transform(win)
+    try:
+        with rasterio.open(dtm_path) as ds:
+            b = ds.bounds
+            if e_max <= b.left or e_min >= b.right or n_max <= b.bottom or n_min >= b.top:
+                return None
+            r0, c0 = ds.index(e_min, n_max)
+            r1, c1 = ds.index(e_max, n_min)
+            r_lo = max(0, min(r0, r1) - 2)
+            r_hi = min(ds.height, max(r0, r1) + 3)
+            c_lo = max(0, min(c0, c1) - 2)
+            c_hi = min(ds.width, max(c0, c1) + 3)
+            if r_hi <= r_lo or c_hi <= c_lo:
+                return None
+            win = Window(c_lo, r_lo, c_hi - c_lo, r_hi - r_lo)
+            arr = ds.read(1, window=win).astype(np.float64)
+            if ds.nodata is not None:
+                arr = np.where(arr == ds.nodata, np.nan, arr)
+            if not np.any(np.isfinite(arr)):
+                return None
+            w_tf = ds.window_transform(win)
 
-        # Sample on 2 m coarse grid then upsample (DTM is ~25 m so exact & instant)
-        step = max(1, int(round(2.0 / res)))
-        xs_c = ox + x0 + (np.arange(0, nx, step) + 0.5) * res
-        ys_c = oy + y0 + (np.arange(0, ny, step) + 0.5) * res
-        ee, nn = np.meshgrid(xs_c, ys_c)
-        inv = ~w_tf
-        cols_f, rows_f = inv * (ee, nn)
-        dtm_c = ndimage.map_coordinates(
-            np.nan_to_num(arr, nan=float(np.nanmedian(arr))),
-            [rows_f, cols_f],
-            order=1,
-            mode="nearest",
-        ).astype(np.float32)
-        return cv2.resize(dtm_c, (nx, ny), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+            # Sample on 2 m coarse grid then upsample (DTM is ~25 m so exact & instant)
+            step = max(1, int(round(2.0 / res)))
+            xs_c = ox + x0 + (np.arange(0, nx, step) + 0.5) * res
+            ys_c = oy + y0 + (np.arange(0, ny, step) + 0.5) * res
+            ee, nn = np.meshgrid(xs_c, ys_c)
+            inv = ~w_tf
+            cols_f, rows_f = inv * (ee, nn)
+            dtm_c = ndimage.map_coordinates(
+                np.nan_to_num(arr, nan=float(np.nanmedian(arr))),
+                [rows_f, cols_f],
+                order=1,
+                mode="nearest",
+            ).astype(np.float32)
+            return cv2.resize(dtm_c, (nx, ny), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+    except Exception:
+        return None
+
+
+def compute_dtm_check(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    dtm_z: np.ndarray,
+    local_ground_z: np.ndarray,
+    core_mask: np.ndarray,
+    grid: dict[str, Any],
+    *,
+    dtm_path: Path | None = None,
+) -> dict[str, Any]:
+    """Independent datum-aligned `mesh - DTM` and `local_ground_z - DTM` cross-check."""
+    if len(verts) == 0 or len(faces) == 0 or dtm_z is None:
+        return {"available": False}
+    x0, y0, res, nx, ny = grid["x0"], grid["y0"], grid["res"], grid["nx"], grid["ny"]
+    p0 = verts[faces[:, 0]]
+    p1 = verts[faces[:, 1]]
+    p2 = verts[faces[:, 2]]
+    cx = (p0[:, 0] + p1[:, 0] + p2[:, 0]) * (1.0 / 3.0)
+    cy = (p0[:, 1] + p1[:, 1] + p2[:, 1]) * (1.0 / 3.0)
+    cz = (p0[:, 2] + p1[:, 2] + p2[:, 2]) * (1.0 / 3.0)
+    areas = 0.5 * np.linalg.norm(np.cross(p1 - p0, p2 - p0).astype(np.float64), axis=1)
+
+    ix = np.floor((cx - x0) / res).astype(np.int64)
+    iy = np.floor((cy - y0) / res).astype(np.int64)
+    in_g = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny) & np.isfinite(cz)
+    if not np.any(in_g):
+        return {"available": False}
+
+    dtm_f = dtm_z[iy[in_g], ix[in_g]].astype(np.float64)
+    cz_f = cz[in_g].astype(np.float64)
+    a_f = areas[in_g]
+    fin = np.isfinite(dtm_f) & np.isfinite(cz_f)
+    if not np.any(fin):
+        return {"available": False}
+
+    raw_diff = cz_f[fin] - dtm_f[fin]
+    datum_offset_m = float(np.median(raw_diff))
+    dz = raw_diff - datum_offset_m
+    a_fin = a_f[fin]
+
+    out: dict[str, Any] = {
+        "available": True,
+        "dtm_path": str(dtm_path) if dtm_path is not None else None,
+        "datum_offset_m": round(datum_offset_m, 3),
+        "mesh_vs_dtm_p01_m": round(float(np.percentile(dz, 1)), 2),
+        "mesh_vs_dtm_p99_m": round(float(np.percentile(dz, 99)), 2),
+        "mesh_below_dtm_5m_ha": round(float(a_fin[dz < -5.0].sum()) / 1e4, 4),
+        "mesh_above_dtm_40m_ha": round(float(a_fin[dz > 40.0].sum()) / 1e4, 4),
+    }
+
+    g_m = core_mask & np.isfinite(local_ground_z) & np.isfinite(dtm_z)
+    if np.any(g_m):
+        g_raw = local_ground_z[g_m].astype(np.float64) - dtm_z[g_m].astype(np.float64)
+        g_off = float(np.median(g_raw))
+        g_err = np.abs(g_raw - g_off)
+        out["ground_est_vs_dtm_max_err_m"] = round(float(np.max(g_err)), 2)
+        out["ground_est_vs_dtm_p99_err_m"] = round(float(np.percentile(g_err, 99)), 2)
+        out["ground_est_vs_dtm_p50_err_m"] = round(float(np.median(g_err)), 2)
+    else:
+        out["ground_est_vs_dtm_max_err_m"] = None
+    return out
 
 
 def build_survey_core_mask(
@@ -641,19 +1000,103 @@ def build_survey_core_mask(
 # ---------------------------------------------------------------------------
 # Fast Exact Mesh Rasterizer & Topology Analysis
 # ---------------------------------------------------------------------------
+def _rasterize_face_subset_mask(
+    p0: np.ndarray,
+    p1: np.ndarray,
+    p2: np.ndarray,
+    f_idx: np.ndarray,
+    *,
+    x0: float,
+    y0: float,
+    res: float,
+    nx: int,
+    ny: int,
+) -> np.ndarray:
+    """Fast boolean 2D coverage rasterization for a subset of triangle indices `f_idx`."""
+    cov = np.zeros((ny, nx), dtype=bool)
+    if len(f_idx) == 0:
+        return cov
+    px0 = (p0[f_idx, 0] - x0) / res
+    py0 = (p0[f_idx, 1] - y0) / res
+    px1 = (p1[f_idx, 0] - x0) / res
+    py1 = (p1[f_idx, 1] - y0) / res
+    px2 = (p2[f_idx, 0] - x0) / res
+    py2 = (p2[f_idx, 1] - y0) / res
+
+    ix_lo = np.floor(np.minimum(np.minimum(px0, px1), px2)).astype(np.int32)
+    ix_hi = np.floor(np.maximum(np.maximum(px0, px1), px2)).astype(np.int32)
+    iy_lo = np.floor(np.minimum(np.minimum(py0, py1), py2)).astype(np.int32)
+    iy_hi = np.floor(np.maximum(np.maximum(py0, py1), py2)).astype(np.int32)
+
+    in_b = (ix_hi >= 0) & (ix_lo < nx) & (iy_hi >= 0) & (iy_lo < ny)
+    if not np.any(in_b):
+        return cov
+    px0, py0 = px0[in_b], py0[in_b]
+    px1, py1 = px1[in_b], py1[in_b]
+    px2, py2 = px2[in_b], py2[in_b]
+    ix_lo, ix_hi = np.clip(ix_lo[in_b], 0, nx - 1), np.clip(ix_hi[in_b], 0, nx - 1)
+    iy_lo, iy_hi = np.clip(iy_lo[in_b], 0, ny - 1), np.clip(iy_hi[in_b], 0, ny - 1)
+
+    cov_flat = cov.ravel()
+    pcx = (px0 + px1 + px2) * (1.0 / 3.0)
+    pcy = (py0 + py1 + py2) * (1.0 / 3.0)
+    for (vx_f, vy_f) in (
+        (pcx, pcy),
+        (px0, py0),
+        (px1, py1),
+        (px2, py2),
+        (0.5 * (px0 + px1), 0.5 * (py0 + py1)),
+        (0.5 * (px1 + px2), 0.5 * (py1 + py2)),
+        (0.5 * (px2 + px0), 0.5 * (py2 + py0)),
+    ):
+        vix = np.floor(vx_f).astype(np.int64)
+        viy = np.floor(vy_f).astype(np.int64)
+        ok_v = (vix >= 0) & (vix < nx) & (viy >= 0) & (viy < ny)
+        if np.any(ok_v):
+            cov_flat[viy[ok_v] * nx + vix[ok_v]] = True
+
+    big = ((ix_hi - ix_lo) >= 3) | ((iy_hi - iy_lo) >= 3)
+    big_ids = np.flatnonzero(big)
+    if len(big_ids) > 0:
+        cov_u8 = cov.view(np.uint8)
+        for bi in big_ids:
+            x_a, x_b = int(ix_lo[bi]), int(ix_hi[bi])
+            y_a, y_b = int(iy_lo[bi]), int(iy_hi[bi])
+            w = x_b - x_a + 1
+            h = y_b - y_a + 1
+            pts = np.array(
+                [
+                    [round((float(px0[bi]) - x_a) * 16), round((float(py0[bi]) - y_a) * 16)],
+                    [round((float(px1[bi]) - x_a) * 16), round((float(py1[bi]) - y_a) * 16)],
+                    [round((float(px2[bi]) - x_a) * 16), round((float(py2[bi]) - y_a) * 16)],
+                ],
+                dtype=np.int32,
+            )
+            sub_mask = np.zeros((h, w), dtype=np.uint8)
+            cv2.fillConvexPoly(sub_mask, pts, 1, shift=4)
+            ys_hit, xs_hit = np.nonzero(sub_mask)
+            if len(ys_hit) > 0:
+                cov_u8[y_a + ys_hit, x_a + xs_hit] = 1
+    return cov
+
+
 def rasterize_mesh_to_grid(
     verts: np.ndarray,
     faces: np.ndarray,
     grid: dict[str, Any],
     *,
     local_ground_z: np.ndarray | None = None,
+    local_cam_z: np.ndarray | None = None,
     underground_margin_m: float = 5.0,
     sky_margin_m: float = 60.0,
+    cam_clearance_m: float = 10.0,
 ) -> dict[str, Any]:
     """Rasterize 3D mesh triangles onto the 0.5 m grid (exact coverage + height + normal dispersion).
 
-    Filters out underground Poisson balloon faces (`z < local_ground - 5 m`) so balloons
-    underneath real terrain holes do NOT falsely hide holes!
+    Filters out underground Poisson balloon faces (`z < local_ground - 5 m`) and floating
+    sky-ghost faces (`z > local_ground + sky_margin_m` or `z > local_cam_z - cam_clearance_m`)
+    from `covered` so balloons/ghosts do NOT falsely hide holes, while also returning
+    `covered_physical` (coverage of ANY finite triangle regardless of height gate).
     """
     x0, y0, res, nx, ny = grid["x0"], grid["y0"], grid["res"], grid["nx"], grid["ny"]
     covered = np.zeros((ny, nx), dtype=bool)
@@ -667,6 +1110,7 @@ def rasterize_mesh_to_grid(
     if n_faces == 0 or len(verts) == 0:
         return {
             "covered": covered,
+            "covered_physical": covered.copy(),
             "tri_count": tri_count,
             "z_max": np.full((ny, nx), np.nan, dtype=np.float32),
             "z_min": np.full((ny, nx), np.nan, dtype=np.float32),
@@ -691,25 +1135,29 @@ def rasterize_mesh_to_grid(
     cross_norm = np.linalg.norm(cross, axis=1)
     nz = np.where(cross_norm > 1e-12, np.abs(cross[:, 2]) / np.maximum(cross_norm, 1e-12), 0.0)
 
-    # Filter underground / sky outlier faces relative to local_ground_z
+    # Filter underground / sky outlier faces relative to local_ground_z and local_cam_z
     c_ix = np.clip(np.floor((cx - x0) / res).astype(np.int64), 0, nx - 1)
     c_iy = np.clip(np.floor((cy - y0) / res).astype(np.int64), 0, ny - 1)
     finite_f = np.isfinite(cx) & np.isfinite(cy) & np.isfinite(cz) & (cross_norm > 1e-12)
 
+    is_under = np.zeros(n_faces, dtype=bool)
+    is_sky = np.zeros(n_faces, dtype=bool)
     if local_ground_z is not None:
         g_z = local_ground_z[c_iy, c_ix]
-        is_under = finite_f & (cz < (g_z - underground_margin_m))
-        is_sky = finite_f & (cz > (g_z + sky_margin_m))
-        valid_f = finite_f & (~is_under) & (~is_sky)
-    else:
-        is_under = np.zeros(n_faces, dtype=bool)
-        is_sky = np.zeros(n_faces, dtype=bool)
-        valid_f = finite_f
+        is_under = finite_f & np.isfinite(g_z) & (cz < (g_z - underground_margin_m))
+        is_sky = finite_f & np.isfinite(g_z) & (cz > (g_z + sky_margin_m))
+    if local_cam_z is not None:
+        cam_z = local_cam_z[c_iy, c_ix]
+        is_sky = is_sky | (finite_f & np.isfinite(cam_z) & (cz > (cam_z - cam_clearance_m)))
+    valid_f = finite_f & (~is_under) & (~is_sky)
+    excl_idx = np.flatnonzero(finite_f & (~valid_f))
 
     v_idx = np.flatnonzero(valid_f)
     if len(v_idx) == 0:
+        cov_phys = _rasterize_face_subset_mask(p0, p1, p2, excl_idx, x0=x0, y0=y0, res=res, nx=nx, ny=ny)
         return {
             "covered": covered,
+            "covered_physical": cov_phys,
             "tri_count": tri_count,
             "z_max": np.full((ny, nx), np.nan, dtype=np.float32),
             "z_min": np.full((ny, nx), np.nan, dtype=np.float32),
@@ -843,8 +1291,15 @@ def rasterize_mesh_to_grid(
     nz_var = np.where(has_tri, np.maximum(0.0, nz2_sum / np.maximum(tri_count, 1) - nz_mean * nz_mean), np.nan)
     nz_std = np.sqrt(nz_var).astype(np.float32)
 
+    if len(excl_idx) > 0:
+        covered_excl = _rasterize_face_subset_mask(p0, p1, p2, excl_idx, x0=x0, y0=y0, res=res, nx=nx, ny=ny)
+        covered_physical = covered | covered_excl
+    else:
+        covered_physical = covered.copy()
+
     return {
         "covered": covered,
+        "covered_physical": covered_physical,
         "tri_count": tri_count,
         "z_max": z_max_out,
         "z_min": z_min_out,
@@ -864,6 +1319,8 @@ def compute_mesh_topology(
     canopy_mask: np.ndarray | None = None,
     ground_mask: np.ndarray | None = None,
     local_ground_z: np.ndarray | None = None,
+    local_cam_z: np.ndarray | None = None,
+    cam_clearance_m: float = 10.0,
     core_mask: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Compute mesh topology, boundary (open hole) edges, balloons, plunges, and Ground vs Canopy triangle sizes."""
@@ -998,6 +1455,34 @@ def compute_mesh_topology(
                         float(proj_xy_area[core_dn].sum()) / core_area_m2, 4
                     )
 
+        if local_ground_z is not None or local_cam_z is not None:
+            sky_ghost: dict[str, Any] = {}
+            c_ix_cl = np.clip(ix, 0, nx - 1)
+            c_iy_cl = np.clip(iy, 0, ny - 1)
+            if local_ground_z is not None:
+                fg_cl = local_ground_z[c_iy_cl, c_ix_cl].astype(np.float64)
+                dz_g = cz.astype(np.float64) - fg_cl
+                gt40 = np.isfinite(dz_g) & (dz_g > 40.0)
+                sky_ghost["sky_ghost_gt40m_faces"] = int(gt40.sum())
+                sky_ghost["sky_ghost_gt40m_faces_pct"] = round(100.0 * float(gt40.sum()) / max(1, n_f), 3)
+                sky_ghost["sky_ghost_gt40m_area_ha"] = round(float(areas[gt40].sum()) / 1e4, 4)
+            else:
+                sky_ghost["sky_ghost_gt40m_faces"] = None
+                sky_ghost["sky_ghost_gt40m_faces_pct"] = None
+                sky_ghost["sky_ghost_gt40m_area_ha"] = None
+
+            if local_cam_z is not None:
+                fc_cl = local_cam_z[c_iy_cl, c_ix_cl].astype(np.float64)
+                above_cam = np.isfinite(cz) & np.isfinite(fc_cl) & (cz > (fc_cl - float(cam_clearance_m)))
+                sky_ghost["sky_ghost_above_cam_faces"] = int(above_cam.sum())
+                sky_ghost["sky_ghost_above_cam_faces_pct"] = round(100.0 * float(above_cam.sum()) / max(1, n_f), 3)
+                sky_ghost["sky_ghost_above_cam_area_ha"] = round(float(areas[above_cam].sum()) / 1e4, 4)
+            else:
+                sky_ghost["sky_ghost_above_cam_faces"] = None
+                sky_ghost["sky_ghost_above_cam_faces_pct"] = None
+                sky_ghost["sky_ghost_above_cam_area_ha"] = None
+            out["sky_ghost"] = sky_ghost
+
         if canopy_mask is not None and ground_mask is not None:
             f_canopy = np.zeros(n_f, dtype=bool)
             f_ground = np.zeros(n_f, dtype=bool)
@@ -1028,8 +1513,16 @@ def compute_hole_census(
     ground_mask: np.ndarray,
     grid: dict[str, Any],
     origin: np.ndarray,
+    *,
+    physical_covered_mask: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Enumerate interior holes inside `core_mask`, split by Ground vs Canopy, with UTM coords."""
+    """Enumerate interior holes inside `core_mask`, split by Ground vs Canopy, with UTM coords.
+
+    When `physical_covered_mask` (coverage of ANY finite triangle regardless of height gate)
+    is provided, also reports `physical_interior_hole_pct` / `physical_interior_hole_area_m2`
+    / `physical_largest_hole_m2` / `height_clipped_only_hole_area_m2` so height-band clipping
+    can never disguise a sky-ghost or underground balloon as a physical mesh hole.
+    """
     res = float(grid["res"])
     cell_area = res * res
     x0, y0 = float(grid["x0"]), float(grid["y0"])
@@ -1074,7 +1567,7 @@ def compute_hole_census(
             )
 
     arr_a = np.asarray(comp_areas, dtype=np.float64) if comp_areas else np.zeros(0, dtype=np.float64)
-    return {
+    out: dict[str, Any] = {
         "core_area_m2": round(core_cells * cell_area, 1),
         "canopy_area_m2": round(canopy_cells * cell_area, 1),
         "ground_area_m2": round(ground_cells * cell_area, 1),
@@ -1092,6 +1585,24 @@ def compute_hole_census(
         "p90_hole_m2": round(float(np.percentile(arr_a, 90)), 2) if len(arr_a) else 0.0,
         "top_10_holes": top_holes,
     }
+    if physical_covered_mask is not None:
+        phys_holes = core_mask & (~physical_covered_mask)
+        phys_hole_cells = int(phys_holes.sum())
+        p_lbl, p_n = ndimage.label(phys_holes)
+        if p_n > 0:
+            p_areas = np.bincount(p_lbl.ravel())[1:].astype(np.float64) * cell_area
+            p_largest = round(float(p_areas.max()), 2)
+            p_ge2 = int(np.sum(p_areas >= 2.0))
+        else:
+            p_largest = 0.0
+            p_ge2 = 0
+        clipped_only_cells = int((core_mask & physical_covered_mask & (~covered_mask)).sum())
+        out["physical_interior_hole_area_m2"] = round(phys_hole_cells * cell_area, 2)
+        out["physical_interior_hole_pct"] = round(100.0 * phys_hole_cells / max(1, core_cells), 4)
+        out["physical_largest_hole_m2"] = p_largest
+        out["physical_hole_count_ge_2m2"] = p_ge2
+        out["height_clipped_only_hole_area_m2"] = round(clipped_only_cells * cell_area, 2)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1519,6 +2030,7 @@ def evaluate_workspace(
     workspace: Path,
     *,
     dtm_gpkg: Path | None = None,
+    dtm_path: Path | None = None,
     grid_res_m: float = 0.5,
     out_dir: Path | None = None,
     save_maps: bool = True,
@@ -1547,14 +2059,15 @@ def evaluate_workspace(
     print(f"[mesh_quality] Workspace: {ws}", flush=True)
     print(f"[mesh_quality] Artifacts present: {[k for k, v in present.items() if v]}", flush=True)
 
+    preloaded_tex_obj: dict[str, Any] | None = None
     if present["mesh_3d"]:
         m3_verts, m3_faces = read_ply_mesh(paths["mesh_3d"])
         anchor_xy = (m3_verts[:, 0], m3_verts[:, 1])
     elif present["textured_3d"]:
         m3_verts = np.empty((0, 3), dtype=np.float32)
         m3_faces = np.empty((0, 3), dtype=np.int32)
-        tex_obj = read_obj_mesh(paths["textured_3d"])
-        anchor_xy = (tex_obj["verts"][:, 0], tex_obj["verts"][:, 1])
+        preloaded_tex_obj = read_obj_mesh(paths["textured_3d"])
+        anchor_xy = (preloaded_tex_obj["verts"][:, 0], preloaded_tex_obj["verts"][:, 1])
     else:
         raise FileNotFoundError(f"Neither odm_mesh.ply nor odm_textured_model_geo.obj found under {odm_input}")
 
@@ -1566,42 +2079,85 @@ def evaluate_workspace(
         flush=True,
     )
 
-    # 2. Stream point-cloud stages onto grid (A1, A2, A3)
+    # 1b. Load camera altitude ceiling (`local_cam_z - 10 m`) when OpenSfM cameras exist
+    cam_centers = load_camera_centers(odm_input)
+    local_cam_z: np.ndarray | None = None
+    cam_ceiling: np.ndarray | None = None
+    if cam_centers is not None and len(cam_centers) > 0:
+        local_cam_z = estimate_local_camera_z_grid(cam_centers, grid)
+        cam_ceiling = (local_cam_z - 10.0).astype(np.float32)
+        print(
+            f"[mesh_quality] Cameras loaded: {len(cam_centers)} "
+            f"(median Z={float(np.median(cam_centers[:, 2])):.1f} m)",
+            flush=True,
+        )
+
+    # 2. Robust bare-earth ground surface FIRST using per-cell lower percentile (z_p10)
+    # capped below `local_cam_z - 10 m` so floating sky-ghost sheets can NEVER pull ground up!
+    ground_ply_key = next((k for k in ("filt_m20", "fpc_filter", "raw_dense") if present[k]), None)
+    mesh_fallback_rast: dict[str, Any] | None = None
+    if ground_ply_key is not None:
+        ts = time.monotonic()
+        print(
+            f"[mesh_quality] Estimating bare-earth ground via z_p10 from {ground_ply_key} ({paths[ground_ply_key].name})...",
+            flush=True,
+        )
+        ground_src_z, ground_src_v = compute_ply_cell_percentile_grid(
+            paths[ground_ply_key], grid, percentile=10.0, max_z_grid=cam_ceiling
+        )
+        local_ground_z = estimate_local_ground_surface(
+            ground_src_z, ground_src_v, res=grid_res_m, max_z_grid=cam_ceiling
+        )
+        print(f"  -> bare-earth ground surface estimated in {time.monotonic() - ts:.1f}s", flush=True)
+    else:
+        # Fallback when dense clouds were cleaned up (e.g., archive without PLYs)
+        fb_v = m3_verts if len(m3_faces) > 0 else preloaded_tex_obj["verts"]  # type: ignore[index]
+        fb_f = m3_faces if len(m3_faces) > 0 else preloaded_tex_obj["fv"]  # type: ignore[index]
+        mesh_fallback_rast = rasterize_mesh_to_grid(fb_v, fb_f, grid, local_cam_z=local_cam_z)
+        ground_src_z = mesh_fallback_rast["z_min"]
+        ground_src_v = mesh_fallback_rast["covered"]
+        local_ground_z = estimate_local_ground_surface(
+            ground_src_z, ground_src_v, res=grid_res_m, max_z_grid=cam_ceiling
+        )
+
+    # Sky-ghost exclusion ceiling for point-cloud height/canopy classification
+    point_z_cap = (local_ground_z + 40.0).astype(np.float32)
+    if cam_ceiling is not None:
+        point_z_cap = np.minimum(point_z_cap, cam_ceiling).astype(np.float32)
+
+    # 3. Stream point-cloud stages onto grid (A1, A2, A3), excluding sky-ghosts from heights/core
     stage_grids: dict[str, dict[str, Any]] = {}
     for key in ("raw_dense", "filt_m20", "fpc_filter"):
         if present[key]:
             ts = time.monotonic()
             print(f"[mesh_quality] Streaming {key} ({paths[key].name})...", flush=True)
-            stage_grids[key] = accumulate_ply_to_grid(paths[key], grid, compute_exg=(key == "raw_dense"))
+            stage_grids[key] = accumulate_ply_to_grid(
+                paths[key], grid, compute_exg=(key == "raw_dense"), max_z_grid=point_z_cap
+            )
+            sg_ghost = stage_grids[key].get("sky_ghost_points", 0)
+            ghost_note = f" (excluded {sg_ghost:,} sky-ghost pts)" if sg_ghost > 0 else ""
             print(
-                f"  -> {stage_grids[key]['total_points']:,} pts in {time.monotonic() - ts:.1f}s",
+                f"  -> {stage_grids[key]['total_points']:,} pts{ghost_note} in {time.monotonic() - ts:.1f}s",
                 flush=True,
             )
 
-    # 3. Build reference support, local ground surface, survey core, and Ground vs Canopy masks
-    # Prefer filtered cloud (`filt_m20` or `fpc_filter`) for bare-earth & core footprint so sparse
-    # far-oblique grazing skirts and unfiltered sub-ground spikes don't bias ground/core classification.
+    # Build reference support, survey core, and Ground vs Canopy masks
     if "filt_m20" in stage_grids:
         surf_sg = stage_grids["filt_m20"]
         core_support = surf_sg["counts"] >= 2
-        ground_src_z = surf_sg["z_mean"]
-        ground_src_v = surf_sg["valid"]
+        surf_z_mean = surf_sg["z_mean"]
     elif "fpc_filter" in stage_grids:
         surf_sg = stage_grids["fpc_filter"]
         core_support = surf_sg["counts"] >= 2
-        ground_src_z = surf_sg["z_mean"]
-        ground_src_v = surf_sg["valid"]
+        surf_z_mean = surf_sg["z_mean"]
     elif "raw_dense" in stage_grids:
         surf_sg = stage_grids["raw_dense"]
         core_support = surf_sg["counts"] >= 4
-        ground_src_z = surf_sg["z_mean"]
-        ground_src_v = surf_sg["valid"]
+        surf_z_mean = surf_sg["z_mean"]
     else:
-        # Fallback when dense clouds were cleaned up (e.g., Old Repaired ODM v2 archive)
-        tmp_r = rasterize_mesh_to_grid(m3_verts, m3_faces, grid)
-        core_support = tmp_r["covered"]
-        ground_src_z = tmp_r["z_max"]
-        ground_src_v = tmp_r["covered"]
+        assert mesh_fallback_rast is not None
+        core_support = mesh_fallback_rast["covered"]
+        surf_z_mean = mesh_fallback_rast["z_max"]
 
     # Always use raw_dense ExG if present (preserves color on canopy points dropped by -20 filter!)
     ref_exg = (
@@ -1611,21 +2167,34 @@ def evaluate_workspace(
     )
 
     core_mask = build_survey_core_mask(core_support, res=grid_res_m)
-    local_ground_z = estimate_local_ground_surface(ground_src_z, ground_src_v, res=grid_res_m)
-    dtm_z = sample_dtm_to_grid(dtm_gpkg, grid, origin) if dtm_gpkg is not None else None
 
-    # Height above local ground: use z_mean of raw_dense (if >=3 pts) falling back to surf z_mean
-    # so canopies killed by -20 filter are STILL classified as canopy!
+    # Optional independent DTM resolution (explicit dtm_path > dtm_gpkg > auto DEFAULT_DTM_PATH)
+    resolved_dtm: Path | None = None
+    if dtm_path is not None:
+        resolved_dtm = Path(dtm_path)
+    elif dtm_gpkg is not None:
+        resolved_dtm = Path(dtm_gpkg)
+    elif DEFAULT_DTM_PATH.is_file():
+        resolved_dtm = DEFAULT_DTM_PATH
+    dtm_z = sample_dtm_to_grid(resolved_dtm, grid, origin) if resolved_dtm is not None else None
+
+    # Height above local ground: use non-ghost z_mean of raw_dense (if >=3 pts) falling back to surf z_mean
+    # so canopies killed by -20 filter are STILL classified as canopy while sky-ghosts are NEVER canopy!
     if "raw_dense" in stage_grids:
         rd = stage_grids["raw_dense"]
         z_ref = np.where(rd["counts"] >= 3, rd["z_mean"], np.nan)
         if "filt_m20" in stage_grids:
             z_ref = np.where(np.isfinite(z_ref), z_ref, stage_grids["filt_m20"]["z_mean"])
+        elif "fpc_filter" in stage_grids:
+            z_ref = np.where(np.isfinite(z_ref), z_ref, stage_grids["fpc_filter"]["z_mean"])
         hag = z_ref - local_ground_z
     else:
-        hag = ground_src_z - local_ground_z
+        z_ref = surf_z_mean
+        hag = z_ref - local_ground_z
 
-    canopy_mask = core_mask & np.isfinite(hag) & (hag >= 2.0)
+    canopy_mask = core_mask & np.isfinite(hag) & (hag >= 2.0) & (hag <= 40.0)
+    if cam_ceiling is not None:
+        canopy_mask = canopy_mask & np.isfinite(z_ref) & (z_ref <= cam_ceiling)
     ground_mask = core_mask & np.isfinite(hag) & (hag > -1.5) & (hag < 1.0)
     canopy_green_mask = (
         canopy_mask & np.isfinite(ref_exg) & (ref_exg > 8.0)
@@ -1659,19 +2228,23 @@ def evaluate_workspace(
     # Compute exact stage-to-stage canopy attrition deltas
     attrition_deltas: dict[str, Any] = {}
     if "raw_dense" in attrition and "filt_m20" in attrition:
-        r_g = attrition["raw_dense"]["ground"]["points_in_zone"]
-        f_g = attrition["filt_m20"]["ground"]["points_in_zone"]
-        r_c = attrition["raw_dense"]["canopy"]["points_in_zone"]
-        f_c = attrition["filt_m20"]["canopy"]["points_in_zone"]
-        attrition_deltas["openmvs_m20_lost_ground_pct"] = round(100.0 * (1.0 - f_g / max(1, r_g)), 2)
-        attrition_deltas["openmvs_m20_lost_canopy_pct"] = round(100.0 * (1.0 - f_c / max(1, r_c)), 2)
+        if attrition["raw_dense"]["ground"] and attrition["filt_m20"]["ground"]:
+            r_g = attrition["raw_dense"]["ground"]["points_in_zone"]
+            f_g = attrition["filt_m20"]["ground"]["points_in_zone"]
+            attrition_deltas["openmvs_m20_lost_ground_pct"] = round(100.0 * (1.0 - f_g / max(1, r_g)), 2)
+        if attrition["raw_dense"]["canopy"] and attrition["filt_m20"]["canopy"]:
+            r_c = attrition["raw_dense"]["canopy"]["points_in_zone"]
+            f_c = attrition["filt_m20"]["canopy"]["points_in_zone"]
+            attrition_deltas["openmvs_m20_lost_canopy_pct"] = round(100.0 * (1.0 - f_c / max(1, r_c)), 2)
     if "filt_m20" in attrition and "fpc_filter" in attrition:
-        f_g = attrition["filt_m20"]["ground"]["points_in_zone"]
-        p_g = attrition["fpc_filter"]["ground"]["points_in_zone"]
-        f_c = attrition["filt_m20"]["canopy"]["points_in_zone"]
-        p_c = attrition["fpc_filter"]["canopy"]["points_in_zone"]
-        attrition_deltas["odm_fpcfilter_lost_ground_pct"] = round(100.0 * (1.0 - p_g / max(1, f_g)), 2)
-        attrition_deltas["odm_fpcfilter_lost_canopy_pct"] = round(100.0 * (1.0 - p_c / max(1, f_c)), 2)
+        if attrition["filt_m20"]["ground"] and attrition["fpc_filter"]["ground"]:
+            f_g = attrition["filt_m20"]["ground"]["points_in_zone"]
+            p_g = attrition["fpc_filter"]["ground"]["points_in_zone"]
+            attrition_deltas["odm_fpcfilter_lost_ground_pct"] = round(100.0 * (1.0 - p_g / max(1, f_g)), 2)
+        if attrition["filt_m20"]["canopy"] and attrition["fpc_filter"]["canopy"]:
+            f_c = attrition["filt_m20"]["canopy"]["points_in_zone"]
+            p_c = attrition["fpc_filter"]["canopy"]["points_in_zone"]
+            attrition_deltas["odm_fpcfilter_lost_canopy_pct"] = round(100.0 * (1.0 - p_c / max(1, f_c)), 2)
 
     # 5. Group B — Mesh rasterization, topology, and hole census (3D untextured, 3D textured, 2.5D)
     mesh_reports: dict[str, Any] = {}
@@ -1682,7 +2255,14 @@ def evaluate_workspace(
     if present["mesh_3d"]:
         ts = time.monotonic()
         print("[mesh_quality] Analyzing untextured 3D mesh (odm_mesh.ply)...", flush=True)
-        untex_rast = rasterize_mesh_to_grid(m3_verts, m3_faces, grid, local_ground_z=local_ground_z)
+        untex_rast = rasterize_mesh_to_grid(
+            m3_verts,
+            m3_faces,
+            grid,
+            local_ground_z=local_ground_z,
+            local_cam_z=local_cam_z,
+            sky_margin_m=40.0,
+        )
         untex_topo = compute_mesh_topology(
             m3_verts,
             m3_faces,
@@ -1690,20 +2270,29 @@ def evaluate_workspace(
             canopy_mask=canopy_mask,
             ground_mask=ground_mask,
             local_ground_z=local_ground_z,
+            local_cam_z=local_cam_z,
             core_mask=core_mask,
         )
         untex_holes = compute_hole_census(
-            untex_rast["covered"], core_mask, canopy_mask, ground_mask, grid, origin
+            untex_rast["covered"],
+            core_mask,
+            canopy_mask,
+            ground_mask,
+            grid,
+            origin,
+            physical_covered_mask=untex_rast["covered_physical"],
         )
         mesh_reports["untextured_3d"] = {
             "topology": untex_topo,
             "holes": untex_holes,
             "valid_faces_rasterized": untex_rast["n_faces_valid"],
             "underground_faces_excluded": untex_rast["n_faces_underground"],
+            "sky_faces_excluded": untex_rast["n_faces_sky"],
         }
         print(
             f"  -> {len(m3_faces):,} faces | interior holes={untex_holes['total_hole_pct']:.3f}% "
-            f"(canopy={untex_holes['canopy_hole_pct']:.3f}%, ground={untex_holes['ground_hole_pct']:.3f}%) "
+            f"(phys={untex_holes['physical_interior_hole_pct']:.3f}%, "
+            f"canopy={untex_holes['canopy_hole_pct']:.3f}%, ground={untex_holes['ground_hole_pct']:.3f}%) "
             f"in {time.monotonic() - ts:.1f}s",
             flush=True,
         )
@@ -1711,9 +2300,14 @@ def evaluate_workspace(
     if present["textured_3d"]:
         ts = time.monotonic()
         print("[mesh_quality] Parsing & analyzing textured 3D mesh (odm_textured_model_geo.obj)...", flush=True)
-        tex_obj_data = read_obj_mesh(paths["textured_3d"])
+        tex_obj_data = preloaded_tex_obj if preloaded_tex_obj is not None else read_obj_mesh(paths["textured_3d"])
         tex_rast = rasterize_mesh_to_grid(
-            tex_obj_data["verts"], tex_obj_data["fv"], grid, local_ground_z=local_ground_z
+            tex_obj_data["verts"],
+            tex_obj_data["fv"],
+            grid,
+            local_ground_z=local_ground_z,
+            local_cam_z=local_cam_z,
+            sky_margin_m=40.0,
         )
         tex_topo = compute_mesh_topology(
             tex_obj_data["verts"],
@@ -1722,20 +2316,29 @@ def evaluate_workspace(
             canopy_mask=canopy_mask,
             ground_mask=ground_mask,
             local_ground_z=local_ground_z,
+            local_cam_z=local_cam_z,
             core_mask=core_mask,
         )
         tex_holes = compute_hole_census(
-            tex_rast["covered"], core_mask, canopy_mask, ground_mask, grid, origin
+            tex_rast["covered"],
+            core_mask,
+            canopy_mask,
+            ground_mask,
+            grid,
+            origin,
+            physical_covered_mask=tex_rast["covered_physical"],
         )
         mesh_reports["textured_3d"] = {
             "topology": tex_topo,
             "holes": tex_holes,
             "valid_faces_rasterized": tex_rast["n_faces_valid"],
             "underground_faces_excluded": tex_rast["n_faces_underground"],
+            "sky_faces_excluded": tex_rast["n_faces_sky"],
         }
         print(
             f"  -> {len(tex_obj_data['fv']):,} faces | interior holes={tex_holes['total_hole_pct']:.3f}% "
-            f"(canopy={tex_holes['canopy_hole_pct']:.3f}%, ground={tex_holes['ground_hole_pct']:.3f}%) "
+            f"(phys={tex_holes['physical_interior_hole_pct']:.3f}%, "
+            f"canopy={tex_holes['canopy_hole_pct']:.3f}%, ground={tex_holes['ground_hole_pct']:.3f}%) "
             f"in {time.monotonic() - ts:.1f}s",
             flush=True,
         )
@@ -1744,9 +2347,22 @@ def evaluate_workspace(
         ts = time.monotonic()
         print("[mesh_quality] Analyzing 2.5D mesh (odm_25dmesh.ply)...", flush=True)
         m25_verts, m25_faces = read_ply_mesh(paths["mesh_25d"])
-        m25_rast = rasterize_mesh_to_grid(m25_verts, m25_faces, grid, local_ground_z=local_ground_z)
+        m25_rast = rasterize_mesh_to_grid(
+            m25_verts,
+            m25_faces,
+            grid,
+            local_ground_z=local_ground_z,
+            local_cam_z=local_cam_z,
+            sky_margin_m=40.0,
+        )
         m25_holes = compute_hole_census(
-            m25_rast["covered"], core_mask, canopy_mask, ground_mask, grid, origin
+            m25_rast["covered"],
+            core_mask,
+            canopy_mask,
+            ground_mask,
+            grid,
+            origin,
+            physical_covered_mask=m25_rast["covered_physical"],
         )
         mesh_reports["mesh_25d"] = {
             "n_vertices": int(len(m25_verts)),
@@ -1776,11 +2392,13 @@ def evaluate_workspace(
             100.0 * float(added_holes_all.sum() * cell_area) / max(1e-6, total_tex_hole_m2), 1
         ) if total_tex_hole_m2 > 0 else 0.0
 
-    # 6. Group C — Canopy Geometry & Structure
+    # 6. Group C — Canopy Geometry & Structure (sky-ghost points excluded via point_z_cap!)
     canopy_structure: dict[str, Any] = {}
     if present["raw_dense"]:
         print("[mesh_quality] Computing canopy vertical structure (p90-p10 thickness & treetop loss)...", flush=True)
-        raw_q = compute_masked_cell_quantiles_ply(paths["raw_dense"], grid, canopy_mask)
+        raw_q = compute_masked_cell_quantiles_ply(
+            paths["raw_dense"], grid, canopy_mask, max_z_grid=point_z_cap
+        )
         canopy_structure["raw_dense"] = {
             k: v for k, v in raw_q.items() if k not in ("z_p95_map", "thickness_map")
         }
@@ -1789,7 +2407,9 @@ def evaluate_workspace(
         raw_p95_map = None
 
     if present["filt_m20"]:
-        filt_q = compute_masked_cell_quantiles_ply(paths["filt_m20"], grid, canopy_mask)
+        filt_q = compute_masked_cell_quantiles_ply(
+            paths["filt_m20"], grid, canopy_mask, max_z_grid=point_z_cap
+        )
         canopy_structure["filt_m20"] = {
             k: v for k, v in filt_q.items() if k not in ("z_p95_map", "thickness_map")
         }
@@ -1827,6 +2447,18 @@ def evaluate_workspace(
                 "median": round(float(np.median(g_diff)), 3),
                 "rmse": round(float(np.sqrt(np.mean(g_diff * g_diff))), 3),
             }
+
+    # Independent DTM cross-check on active 3D mesh + ground estimator
+    if dtm_z is not None:
+        if tex_obj_data is not None and len(tex_obj_data["fv"]) > 0:
+            dtm_v, dtm_f = tex_obj_data["verts"], tex_obj_data["fv"]
+        else:
+            dtm_v, dtm_f = m3_verts, m3_faces
+        dtm_check = compute_dtm_check(
+            dtm_v, dtm_f, dtm_z, local_ground_z, core_mask, grid, dtm_path=resolved_dtm
+        )
+    else:
+        dtm_check = {"available": False}
 
     # 7. Group D — Texture Atlas UV Density & Orthophoto Sharpness
     uv_atlas: dict[str, Any] = {}
@@ -1879,6 +2511,7 @@ def evaluate_workspace(
         "local_origin": [float(origin[0]), float(origin[1]), float(origin[2])],
         "grid": grid,
         "artifacts_present": present,
+        "cameras_loaded": int(len(cam_centers)) if cam_centers is not None else 0,
         "strata_summary": {
             "core_area_ha": round(float(core_mask.sum() * cell_area / 1e4), 3),
             "ground_area_ha": round(float(ground_mask.sum() * cell_area / 1e4), 3),
@@ -1894,6 +2527,7 @@ def evaluate_workspace(
         "attrition_deltas": attrition_deltas,
         "meshes": mesh_reports,
         "canopy_structure": canopy_structure,
+        "dtm_check": dtm_check,
         "texture_uv_atlas": uv_atlas,
         "ortho_sharpness": ortho_sharp,
         "diagnostic_map_png": str(diag_png) if save_maps else None,
@@ -1944,15 +2578,21 @@ def format_markdown_report(
         ("Untextured 3D mesh canopy holes (%)", "meshes.untextured_3d.holes.canopy_hole_pct", "lower"),
         ("texrecon dropped unseen faces (%)", "attrition_deltas.texrecon_faces_dropped_pct", "lower"),
         ("Textured 3D mesh interior holes (%)", "meshes.textured_3d.holes.total_hole_pct", "lower"),
+        ("Textured 3D mesh physical interior holes (%)", "meshes.textured_3d.holes.physical_interior_hole_pct", "lower"),
         ("Textured 3D mesh canopy holes (%)", "meshes.textured_3d.holes.canopy_hole_pct", "lower"),
         ("Textured 3D mesh ground holes (%)", "meshes.textured_3d.holes.ground_hole_pct", "lower"),
         ("Textured 3D mesh holes >= 2 m² (count)", "meshes.textured_3d.holes.hole_count_ge_2m2", "lower"),
         ("Textured 3D mesh largest hole (m²)", "meshes.textured_3d.holes.largest_hole_m2", "lower"),
+        ("Textured 3D mesh physical largest hole (m²)", "meshes.textured_3d.holes.physical_largest_hole_m2", "lower"),
         ("Untextured 3D boundary edges (count)", "meshes.untextured_3d.topology.n_boundary_edges", "lower"),
         ("Textured 3D boundary edges (count)", "meshes.textured_3d.topology.n_boundary_edges", "lower"),
         ("Textured 3D boundary edge ratio (%)", "meshes.textured_3d.topology.boundary_edge_ratio_pct", "lower"),
         ("Textured 3D boundary edge length (m)", "meshes.textured_3d.topology.boundary_edge_length_m", "lower"),
         ("Textured 3D underground balloon faces (%)", "meshes.textured_3d.topology.underground_balloon.face_pct", "lower"),
+        ("Textured 3D sky-ghost >40m faces (%)", "meshes.textured_3d.topology.sky_ghost.sky_ghost_gt40m_faces_pct", "lower"),
+        ("Textured 3D sky-ghost >40m area (ha)", "meshes.textured_3d.topology.sky_ghost.sky_ghost_gt40m_area_ha", "lower"),
+        ("Textured 3D sky-ghost above cam-10m faces (%)", "meshes.textured_3d.topology.sky_ghost.sky_ghost_above_cam_faces_pct", "lower"),
+        ("Textured 3D sky-ghost above cam-10m area (ha)", "meshes.textured_3d.topology.sky_ghost.sky_ghost_above_cam_area_ha", "lower"),
         ("Textured 3D plunge depth p01 below ground (m)", "meshes.textured_3d.topology.edge_plunge.plunge_depth_below_ground_p01_m", "higher"),
         ("Textured 3D min Z below ground (m)", "meshes.textured_3d.topology.edge_plunge.min_z_below_ground_m", "higher"),
         ("Textured 3D faces >5m below ground area (%)", "meshes.textured_3d.topology.edge_plunge.faces_below_ground_5m_area_pct", "lower"),
@@ -1964,6 +2604,12 @@ def format_markdown_report(
         ("Textured 3D core double-sheet downward ratio", "meshes.textured_3d.topology.edge_plunge.double_sheet_core_downward_ratio", "lower"),
         ("Textured 3D huge triangles >5m area (%)", "meshes.textured_3d.topology.edge_plunge.huge_triangle_area_pct", "lower"),
         ("Textured 3D max triangle edge (m)", "meshes.textured_3d.topology.edge_plunge.max_edge_m", "lower"),
+        ("DTM check — datum offset (m)", "dtm_check.datum_offset_m", "info"),
+        ("DTM check — mesh vs DTM p01 (m)", "dtm_check.mesh_vs_dtm_p01_m", "higher"),
+        ("DTM check — mesh vs DTM p99 (m)", "dtm_check.mesh_vs_dtm_p99_m", "lower"),
+        ("DTM check — mesh >5m below DTM (ha)", "dtm_check.mesh_below_dtm_5m_ha", "lower"),
+        ("DTM check — mesh >40m above DTM (ha)", "dtm_check.mesh_above_dtm_40m_ha", "lower"),
+        ("DTM check — ground est max err vs DTM (m)", "dtm_check.ground_est_vs_dtm_max_err_m", "lower"),
         ("2.5D mesh interior holes (%)", "meshes.mesh_25d.holes.total_hole_pct", "lower"),
         ("Canopy thickness p90-p10 raw (m med)", "canopy_structure.raw_dense.thickness_p90_p10_m.median", "info"),
         ("Canopy thickness p90-p10 after -20 (m med)", "canopy_structure.filt_m20.thickness_p90_p10_m.median", "higher"),

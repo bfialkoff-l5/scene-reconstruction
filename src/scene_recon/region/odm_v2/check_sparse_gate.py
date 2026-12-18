@@ -3,22 +3,39 @@
 Site-agnostic Stage-1 Sparse Gate Verification for Repaired ODM v2.
 Evaluates:
   - Registered shots / total images & component count
+  - Camera physical orientations (sky-pointing pitch < 0 deg, upside-down up_z < 0,
+    and severe roll |roll| > 45 deg)
+  - Unphysical sky 3D points above `local_cam_z - 5.0 m` (IDW of k=5 nearest cameras)
   - Reprojection error med/p90/p95 & negative depths
   - Cross-flight tracks & pairwise flight connectivity matrix
   - Converged Brown camera intrinsics vs lab seed (and optional baseline recon)
-  - Per-flight Z vs raw GPS altitude, inter-flight Z agreement (overlap & global),
-    and radial dome (center <= Q25 minus rim >= Q75 of Z_recon - Z_gps).
+  - Per-flight Z vs raw GPS altitude (including per-flight `dZ_std` blowup check),
+    inter-flight Z agreement (overlap & global), and radial dome.
 
 Runs inside `opendronemap/odm:3.6.1-gpu` so binary OpenSfM tracks_manager loads natively.
+Pure-Python evaluation helpers are importable outside Docker for unit testing.
 """
+from __future__ import annotations
+
 import argparse
 import json
 import math
 import os
 import re
+import sys
+from typing import Any, Mapping
 
 import numpy as np
-from opensfm.dataset import DataSet
+
+try:
+    from scipy.spatial import cKDTree as _cKDTree
+except ImportError:
+    _cKDTree = None
+
+try:
+    from opensfm.dataset import DataSet
+except ImportError:  # Allows importing pure-Python helpers outside Docker
+    DataSet = None  # type: ignore[assignment]
 
 
 def rodrigues(rvec):
@@ -97,12 +114,246 @@ def load_utm_offset(coords_txt_path: str):
     return e0, n0
 
 
+def compute_local_cam_z(
+    cam_xyz: np.ndarray,
+    pts_xy: np.ndarray,
+    *,
+    k: int = 5,
+) -> np.ndarray:
+    """Estimate local camera Z at each 2D point via IDW over the `k` nearest cameras in XY."""
+    cam_xyz = np.asarray(cam_xyz, dtype=np.float64)
+    pts_xy = np.asarray(pts_xy, dtype=np.float64)
+    n_pts = len(pts_xy)
+    if n_pts == 0:
+        return np.empty((0,), dtype=np.float64)
+    if len(cam_xyz) == 0:
+        return np.full((n_pts,), np.inf, dtype=np.float64)
+    k_eff = min(max(1, int(k)), len(cam_xyz))
+    if k_eff == 1:
+        if _cKDTree is not None:
+            _, idx = _cKDTree(cam_xyz[:, :2]).query(pts_xy, k=1)
+            return cam_xyz[idx, 2]
+        out = np.empty((n_pts,), dtype=np.float64)
+        cam_xy = cam_xyz[:, :2]
+        for start in range(0, n_pts, 50000):
+            chunk = pts_xy[start : start + 50000]
+            d2 = np.sum((chunk[:, None, :] - cam_xy[None, :, :]) ** 2, axis=2)
+            out[start : start + len(chunk)] = cam_xyz[np.argmin(d2, axis=1), 2]
+        return out
+
+    if _cKDTree is not None:
+        dists, idxs = _cKDTree(cam_xyz[:, :2]).query(pts_xy, k=k_eff)
+        w = 1.0 / np.maximum(dists, 1.0)
+        return np.sum(w * cam_xyz[idxs, 2], axis=1) / np.sum(w, axis=1)
+
+    out = np.empty((n_pts,), dtype=np.float64)
+    cam_xy = cam_xyz[:, :2]
+    for start in range(0, n_pts, 10000):
+        chunk = pts_xy[start : start + 10000]
+        d = np.sqrt(np.sum((chunk[:, None, :] - cam_xy[None, :, :]) ** 2, axis=2))
+        part = np.argpartition(d, k_eff - 1, axis=1)[:, :k_eff]
+        rows = np.arange(len(chunk))[:, None]
+        d_k = d[rows, part]
+        z_k = cam_xyz[part, 2]
+        w = 1.0 / np.maximum(d_k, 1.0)
+        out[start : start + len(chunk)] = np.sum(w * z_k, axis=1) / np.sum(w, axis=1)
+    return out
+
+
+def evaluate_camera_orientations(
+    shot_R: Mapping[str, np.ndarray],
+    *,
+    severe_roll_deg: float = 45.0,
+) -> dict[str, Any]:
+    """Evaluate camera pitch, upside-down orientation, and horizon roll across shots.
+
+    OpenSfM convention (`X_cam = R @ X_world + t`, ENU world frame with +Z up):
+      - Forward optical axis (+Z_cam) in world is `R[2, :]`; world Z is `R[2, 2]`.
+        Pitch downward from horizon = `asin(-R[2, 2])`; sky-pointing iff `R[2, 2] > 0` (`pitch < 0`).
+      - Image-up axis (-Y_cam) in world is `-R[1, :]`; world Z is `up_z = -R[1, 2]`.
+        Inverted (upside-down) iff `up_z < 0` (`R[1, 2] > 0`).
+      - Horizon roll = `atan2(R[0, 2], -R[1, 2])` (evaluated when not pure nadir).
+    """
+    n_shots = len(shot_R)
+    if n_shots == 0:
+        return {
+            "n_shots": 0,
+            "n_sky_pointing_shots": 0,
+            "n_inverted_shots": 0,
+            "n_severe_roll_shots": 0,
+            "severe_roll_pct": 0.0,
+            "pitch_deg_min": None,
+            "pitch_deg_med": None,
+            "pitch_deg_max": None,
+            "roll_deg_abs_p95": None,
+            "roll_deg_abs_max": None,
+        }
+
+    n_sky = 0
+    n_inv = 0
+    n_sev_roll = 0
+    pitches: list[float] = []
+    abs_rolls: list[float] = []
+    for R in shot_R.values():
+        r02 = float(R[0, 2])
+        r12 = float(R[1, 2])
+        r22 = float(R[2, 2])
+        pitch = math.degrees(math.asin(max(-1.0, min(1.0, -r22))))
+        pitches.append(pitch)
+        if r22 > 0.0:
+            n_sky += 1
+        up_z = -r12
+        if up_z < 0.0:
+            n_inv += 1
+        horiz_norm = math.hypot(r02, up_z)
+        if horiz_norm >= 0.15:
+            roll = abs(math.degrees(math.atan2(r02, up_z)))
+            abs_rolls.append(roll)
+            if roll > severe_roll_deg:
+                n_sev_roll += 1
+
+    return {
+        "n_shots": n_shots,
+        "n_sky_pointing_shots": n_sky,
+        "n_inverted_shots": n_inv,
+        "n_severe_roll_shots": n_sev_roll,
+        "severe_roll_pct": round(100.0 * n_sev_roll / max(1, n_shots), 4),
+        "pitch_deg_min": round(float(min(pitches)), 2),
+        "pitch_deg_med": round(float(np.median(pitches)), 2),
+        "pitch_deg_max": round(float(max(pitches)), 2),
+        "roll_deg_abs_p95": round(float(np.percentile(abs_rolls, 95)), 2) if abs_rolls else 0.0,
+        "roll_deg_abs_max": round(float(max(abs_rolls)), 2) if abs_rolls else 0.0,
+    }
+
+
+def evaluate_sky_3d_points(
+    cam_xyz: np.ndarray,
+    pts_xyz: np.ndarray,
+    *,
+    margin_m: float = 5.0,
+    k_nearest: int = 5,
+) -> dict[str, Any]:
+    """Count sparse 3D points lying above `local_cam_z - margin_m` (strictly unphysical sky points)."""
+    pts_xyz = np.asarray(pts_xyz, dtype=np.float64)
+    n_pts = len(pts_xyz)
+    if n_pts == 0:
+        return {
+            "n_sky_3d_points": 0,
+            "sky_3d_points_pct": 0.0,
+            "margin_below_local_cam_z_m": float(margin_m),
+            "k_nearest_cams": int(k_nearest),
+        }
+    finite = np.all(np.isfinite(pts_xyz), axis=1)
+    local_cam_z = compute_local_cam_z(cam_xyz, pts_xyz[:, :2], k=k_nearest)
+    sky_mask = (~finite) | (pts_xyz[:, 2] > (local_cam_z - margin_m))
+    n_sky = int(np.sum(sky_mask))
+    pct = 100.0 * n_sky / n_pts
+    return {
+        "n_sky_3d_points": n_sky,
+        "sky_3d_points_pct": round(pct, 4),
+        "margin_below_local_cam_z_m": float(margin_m),
+        "k_nearest_cams": int(k_nearest),
+    }
+
+
+def evaluate_sparse_gate(
+    *,
+    registered_shots: int,
+    orientations: Mapping[str, Any],
+    sky_points: Mapping[str, Any],
+    per_flight_gps: Mapping[str, Mapping[str, Any]],
+    max_severe_roll_fraction: float = 0.005,
+    max_sky_3d_points_pct: float = 0.1,
+    max_flight_dz_std_m: float = 1.5,
+    min_flight_shots_for_dz: int = 5,
+) -> dict[str, Any]:
+    """Evaluate hard Stage-1 sparse reconstruction safety gates."""
+    failed: list[str] = []
+
+    n_sky = int(orientations.get("n_sky_pointing_shots", 0))
+    n_inv = int(orientations.get("n_inverted_shots", 0))
+    n_sev_roll = int(orientations.get("n_severe_roll_shots", 0))
+    roll_frac = n_sev_roll / max(1, int(registered_shots))
+
+    if n_sky > 0:
+        failed.append(f"n_sky_pointing_shots ({n_sky} > 0)")
+    if n_inv > 0:
+        failed.append(f"n_inverted_shots ({n_inv} > 0)")
+    if roll_frac > max_severe_roll_fraction:
+        failed.append(
+            f"severe_roll_fraction ({n_sev_roll}/{registered_shots} = {100.0 * roll_frac:.3f}% "
+            f"> {100.0 * max_severe_roll_fraction:.2f}%)"
+        )
+
+    sky_pct = float(sky_points.get("sky_3d_points_pct", 0.0))
+    n_sky_pts = int(sky_points.get("n_sky_3d_points", 0))
+    if sky_pct > max_sky_3d_points_pct:
+        failed.append(
+            f"sky_3d_points_pct ({n_sky_pts:,} pts = {sky_pct:.4f}% > {max_sky_3d_points_pct:.3f}%)"
+        )
+
+    eligible_flights = [
+        (fl, float(st["dZ_std"]))
+        for fl, st in sorted(per_flight_gps.items())
+        if int(st.get("n", 0)) >= min_flight_shots_for_dz and "dZ_std" in st
+    ]
+    if not eligible_flights:
+        eligible_flights = [
+            (fl, float(st["dZ_std"]))
+            for fl, st in sorted(per_flight_gps.items())
+            if "dZ_std" in st
+        ]
+
+    max_fl_dz_std = round(max(v for _, v in eligible_flights), 3) if eligible_flights else 0.0
+    med_fl_dz_std = (
+        round(float(np.median([v for _, v in eligible_flights])), 3) if eligible_flights else 0.0
+    )
+    flagged_dz_flights = [fl for fl, v in eligible_flights if v > max_flight_dz_std_m]
+    if max_fl_dz_std > max_flight_dz_std_m:
+        failed.append(
+            f"max_flight_dZ_std ({max_fl_dz_std:.3f}m > {max_flight_dz_std_m:.2f}m; "
+            f"flights={flagged_dz_flights})"
+        )
+
+    return {
+        "passed": len(failed) == 0,
+        "failed_checks": failed,
+        "metrics": {
+            "n_sky_pointing_shots": n_sky,
+            "n_inverted_shots": n_inv,
+            "n_severe_roll_shots": n_sev_roll,
+            "severe_roll_fraction": round(roll_frac, 6),
+            "n_sky_3d_points": n_sky_pts,
+            "sky_3d_points_pct": sky_pct,
+            "max_flight_dZ_std": max_fl_dz_std,
+            "median_flight_dZ_std": med_fl_dz_std,
+            "flagged_dZ_std_flights": flagged_dz_flights,
+        },
+        "thresholds": {
+            "max_sky_pointing_shots": 0,
+            "max_inverted_shots": 0,
+            "max_severe_roll_fraction": float(max_severe_roll_fraction),
+            "max_sky_3d_points_pct": float(max_sky_3d_points_pct),
+            "max_flight_dZ_std_m": float(max_flight_dz_std_m),
+        },
+    }
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--odm-input", default="/datasets/odm_input")
     ap.add_argument("--lab-cameras", default="/datasets/cameras.lab_seed.json")
     ap.add_argument("--out-json", default="/datasets/stage1_sparse_gate.json")
     ap.add_argument("--baseline-recon", default="", help="Optional baseline reconstruction.json for camera comparison")
+    ap.add_argument(
+        "--strict",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Exit non-zero if any hard sparse gate fails (default: True; use --no-strict for audit-only)",
+    )
+    ap.add_argument("--max-severe-roll-fraction", type=float, default=0.005)
+    ap.add_argument("--max-sky-3d-points-pct", type=float, default=0.1)
+    ap.add_argument("--max-flight-dz-std", type=float, default=1.5)
     args = ap.parse_args()
 
     odm_input = os.path.abspath(args.odm_input)
@@ -112,12 +363,20 @@ def main():
     coords_path = os.path.join(odm_input, "odm_georeferencing", "coords.txt")
 
     e0, n0 = load_utm_offset(coords_path)
-    gps_map = load_geo_txt(geo_path)
-
     with open(os.path.join(odm_input, "images.json"), "r") as f:
         total_images = len(json.load(f))
     with open(recon_path, "r") as f:
         recons = json.load(f)
+
+    if os.path.exists(geo_path):
+        gps_map = load_geo_txt(geo_path)
+    else:
+        gps_map = {}
+        for nm, s in recons[0].get("shots", {}).items():
+            gp = s.get("gps_position")
+            if gp is not None and len(gp) >= 3:
+                gps_map[nm] = np.array([float(gp[0]) + e0, float(gp[1]) + n0, float(gp[2])], dtype=np.float64)
+        print(f"Note: {geo_path} not found; loaded {len(gps_map)} GPS priors from reconstruction shot metadata.")
 
     print(f"Loaded {len(recons)} sub-reconstruction(s) from {recon_path} (UTM offset E0={e0}, N0={n0}):")
     for i, r in enumerate(recons):
@@ -162,8 +421,8 @@ def main():
     if cam_delta_vs_lab:
         print(f"  Delta vs Lab: dfx={cam_delta_vs_lab['dfx_px']:+.2f}px ({cam_delta_vs_lab['dfx_pct']:+.2f}%), dcx={cam_delta_vs_lab['dcx_px']:+.2f}px, dcy={cam_delta_vs_lab['dcy_px']:+.2f}px")
 
-    # Shot poses in UTM
-    shot_R, shot_t, shot_C = {}, {}, {}
+    # Shot poses in UTM (and local-offset frame matching `points` coordinates)
+    shot_R, shot_t, shot_C, shot_C_local = {}, {}, {}, {}
     fl_counts = {}
     for name, s in shots.items():
         R = rodrigues(s["rotation"])
@@ -171,12 +430,34 @@ def main():
         C = -R.T @ t
         shot_R[name] = R
         shot_t[name] = t
+        shot_C_local[name] = C
         shot_C[name] = np.array([C[0] + e0, C[1] + n0, C[2]], dtype=np.float64)
         fl = parse_flight(name)
         fl_counts[fl] = fl_counts.get(fl, 0) + 1
 
     print(f"\n[Gate 2] Registration: {len(shots)} / {total_images} shots ({100.0 * len(shots) / max(1, total_images):.2f}%), {len(recons)} component(s), {len(points):,} 3D pts")
     print(f"         Per-flight: {dict(sorted(fl_counts.items()))}")
+
+    # Physical camera orientation & sky 3D point gates
+    orientations = evaluate_camera_orientations(shot_R)
+    cam_xyz_local = (
+        np.asarray(list(shot_C_local.values()), dtype=np.float64)
+        if shot_C_local
+        else np.zeros((0, 3), dtype=np.float64)
+    )
+    pts_xyz_local = (
+        np.asarray([p["coordinates"] for p in points.values()], dtype=np.float64)
+        if points
+        else np.zeros((0, 3), dtype=np.float64)
+    )
+    sky_points = evaluate_sky_3d_points(cam_xyz_local, pts_xyz_local, margin_m=5.0, k_nearest=5)
+    print(
+        f"[Gate 2b] Orientations: sky_pointing={orientations['n_sky_pointing_shots']}, "
+        f"inverted={orientations['n_inverted_shots']}, "
+        f"severe_roll(|roll|>45deg)={orientations['n_severe_roll_shots']} ({orientations['severe_roll_pct']:.3f}%) | "
+        f"pitch=[{orientations['pitch_deg_min']}, med={orientations['pitch_deg_med']}, {orientations['pitch_deg_max']}]deg | "
+        f"sky_3d_pts(>local_cam_z-5m)={sky_points['n_sky_3d_points']:,} ({sky_points['sky_3d_points_pct']:.4f}%)"
+    )
 
     # Load binary tracks & compute reprojection error + cross-flight connectivity
     data = DataSet(osfm_dir)
@@ -307,6 +588,19 @@ def main():
         f"radial dome (<=Q25[{q25:.0f}m] - >=Q75[{q75:.0f}m]) = {dome_vs_gps:+.3f}m"
     )
 
+    gate_result = evaluate_sparse_gate(
+        registered_shots=len(shots),
+        orientations=orientations,
+        sky_points=sky_points,
+        per_flight_gps=per_flight_gps,
+        max_severe_roll_fraction=args.max_severe_roll_fraction,
+        max_sky_3d_points_pct=args.max_sky_3d_points_pct,
+        max_flight_dz_std_m=args.max_flight_dz_std,
+    )
+    overall_gps["max_flight_dZ_std"] = gate_result["metrics"]["max_flight_dZ_std"]
+    overall_gps["median_flight_dZ_std"] = gate_result["metrics"]["median_flight_dZ_std"]
+    overall_gps["flagged_dZ_std_flights"] = gate_result["metrics"]["flagged_dZ_std_flights"]
+
     out = {
         "num_reconstructions": len(recons),
         "registered_shots": len(shots),
@@ -320,6 +614,8 @@ def main():
         "camera_lab_seed": cam_lab_px,
         "camera_delta_vs_lab": cam_delta_vs_lab,
         "camera_baseline": cam_base_px,
+        "camera_orientations": orientations,
+        "sky_3d_points": sky_points,
         "reprojection_px": {
             "n_obs": int(len(reproj_errs)),
             "neg_depth": neg_depth,
@@ -338,11 +634,18 @@ def main():
             "overall": overall_gps,
             "per_flight": per_flight_gps,
         },
+        "gate": gate_result,
     }
     os.makedirs(os.path.dirname(os.path.abspath(args.out_json)), exist_ok=True)
     with open(args.out_json, "w") as f:
         json.dump(out, f, indent=2)
     print(f"\nSaved Stage-1 sparse gate JSON to {args.out_json}")
+    if gate_result["passed"]:
+        print("[Stage-1 Sparse Gate] PASS")
+    else:
+        print(f"[Stage-1 Sparse Gate] FAIL: {'; '.join(gate_result['failed_checks'])}", file=sys.stderr)
+        if args.strict:
+            sys.exit(1)
 
 
 if __name__ == "__main__":

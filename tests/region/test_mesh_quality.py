@@ -517,3 +517,302 @@ def test_uv_unseen_core_upward_shards_and_seen_texel_density(tmp_path):
     assert "UV seen core upward area >15 cm/texel (%)" in md
     assert "Flythrough low-alt visible unseen pixels (% mean)" in md
 
+
+def test_load_camera_centers_from_reconstruction_json_and_nvm(tmp_path):
+    """Verify camera loading works from reconstruction.json (Rodrigues C=-R^T t) and NVM,
+    and that local cruise camera Z ignores isolated low takeoff cameras."""
+    odm = tmp_path / "odm_input"
+    (odm / "opensfm").mkdir(parents=True)
+
+    # 90-deg rotation around Z + translation -> verify exact C = -R^T t
+    r_vec = np.array([0.0, 0.0, np.pi / 2.0], dtype=np.float64)
+    R, _ = cv2.Rodrigues(r_vec)
+    c_true = np.array([15.0, 25.0, 180.0], dtype=np.float64)
+    t_vec = -(R @ c_true)
+
+    shots = {
+        "s0.png": {"rotation": r_vec.tolist(), "translation": t_vec.tolist()},
+    }
+    # Add 10 cruise cameras at z=180 and 1 low takeoff camera at z=115
+    for k in range(1, 11):
+        c_k = np.array([float(k * 2), 10.0, 180.0])
+        shots[f"s{k}.png"] = {"rotation": [0.0, 0.0, 0.0], "translation": (-c_k).tolist()}
+    shots["takeoff.png"] = {"rotation": [0.0, 0.0, 0.0], "translation": [-10.0, -10.0, -115.0]}
+
+    (odm / "opensfm" / "reconstruction.json").write_text(json.dumps([{"shots": shots}]), encoding="utf-8")
+    cams = mq.load_camera_centers(odm)
+    assert cams is not None
+    assert len(cams) == 12
+    assert any(np.allclose(c, c_true, atol=1e-4) for c in cams)
+
+    grid = {"x0": 0.0, "y0": 0.0, "res": 0.5, "nx": 60, "ny": 60}
+    cam_z = mq.estimate_local_camera_z_grid(cams, grid)
+    assert cam_z.shape == (60, 60)
+    # p75 over nearby cameras must reflect cruise altitude (180m), ignoring the single takeoff frame (115m)
+    assert float(np.min(cam_z)) == pytest.approx(180.0, abs=0.5)
+
+    # Also verify NVM fast path works when only NVM exists
+    odm2 = tmp_path / "odm_nvm_only"
+    (odm2 / "opensfm" / "undistorted").mkdir(parents=True)
+    (odm2 / "opensfm" / "undistorted" / "reconstruction.nvm").write_text(
+        "NVM_V3\n\n2\n"
+        "a.tif 2000 1 0 0 0 5.0 6.0 175.0 0 0\n"
+        "b.tif 2000 1 0 0 0 8.0 9.0 185.0 0 0\n",
+        encoding="utf-8",
+    )
+    cams2 = mq.load_camera_centers(odm2)
+    assert cams2 is not None and cams2.shape == (2, 3)
+    assert np.allclose(cams2[:, 2], [175.0, 185.0])
+
+
+def test_estimate_local_ground_surface_sloped_and_outlier_immune():
+    """Verify estimate_local_ground_surface tracks sloped terrain within centimeters while
+    rejecting both floating sky-ghost sheets (+80m) and deep underground spikes (-50m) even without cameras."""
+    ny, nx = 160, 160  # 80m x 80m @ 0.5m
+    xs = (np.arange(nx, dtype=np.float32) + 0.5) * 0.5
+    ys = (np.arange(ny, dtype=np.float32) + 0.5) * 0.5
+    xx, yy = np.meshgrid(xs, ys)
+    true_ground = 100.0 + 0.12 * xx - 0.05 * yy
+
+    z_obs = true_ground.copy()
+    # Add a 16m x 16m floating sky-ghost patch (+80m above ground!)
+    z_obs[60:92, 60:92] += 80.0
+    # Add a 10m x 10m tree canopy (+7m)
+    z_obs[10:30, 10:30] += 7.0
+    # Add isolated deep underground spikes (-50m)
+    z_obs[120:124, 120:124] -= 50.0
+    z_obs[40:42, 110:112] -= 45.0
+
+    valid = np.ones((ny, nx), dtype=bool)
+    g_est = mq.estimate_local_ground_surface(z_obs, valid, res=0.5)
+
+    # Interior [16..144, 16..144]: ground estimate must stay close to true sloped ground
+    err = np.abs(g_est[16:144, 16:144] - true_ground[16:144, 16:144])
+    assert float(np.median(err)) < 0.15
+    assert float(np.max(err)) < 1.5
+
+
+def test_physical_vs_height_clipped_holes():
+    """Verify physical_interior_hole_pct separates true empty holes from sky-ghost-only holes."""
+    # 40m x 40m flat ground at z=100, with TWO 4m x 4m ground holes:
+    #   Hole A [12..16, 12..16]: covered ONLY by a floating sky-ghost triangle at z=165m
+    #   Hole B [24..28, 24..28]: truly empty (zero mesh triangles at any height)
+    def hole_fn(i, j):
+        in_a = (12 <= i < 16) and (12 <= j < 16)
+        in_b = (24 <= i < 28) and (24 <= j < 28)
+        return in_a or in_b
+
+    verts, faces = _make_grid_mesh(40, 40, 1.0, lambda x, y: np.full_like(x, 100.0), drop_cell_fn=hole_fn)
+    n0 = len(verts)
+    # Floating sky-ghost quad at z=165 covering Hole A [11..17, 11..17]
+    ghost_v = np.array(
+        [[11.0, 11.0, 165.0], [17.0, 11.0, 165.0], [17.0, 17.0, 165.0], [11.0, 17.0, 165.0]],
+        dtype=np.float32,
+    )
+    ghost_f = np.array([[n0, n0 + 1, n0 + 2], [n0, n0 + 2, n0 + 3]], dtype=np.int32)
+    all_v = np.vstack([verts, ghost_v])
+    all_f = np.vstack([faces, ghost_f])
+
+    grid = {"x0": 0.0, "y0": 0.0, "res": 0.5, "nx": 80, "ny": 80}
+    local_ground = np.full((80, 80), 100.0, dtype=np.float32)
+    core_mask = np.zeros((80, 80), dtype=bool)
+    core_mask[10:70, 10:70] = True
+    canopy_mask = np.zeros((80, 80), dtype=bool)
+    ground_mask = core_mask.copy()
+
+    rast = mq.rasterize_mesh_to_grid(all_v, all_f, grid, local_ground_z=local_ground, sky_margin_m=40.0)
+    assert rast["n_faces_sky"] == 2
+
+    holes = mq.compute_hole_census(
+        rast["covered"],
+        core_mask,
+        canopy_mask,
+        ground_mask,
+        grid,
+        np.array([660000.0, 3490000.0, 0.0]),
+        physical_covered_mask=rast["covered_physical"],
+    )
+    # Valid-band census sees BOTH Hole A and Hole B (2 holes >= 2m²)
+    assert holes["hole_count_ge_2m2"] == 2
+    # Physical census sees ONLY Hole B (1 hole >= 2m²), because Hole A has sky-ghost triangles above it
+    assert holes["physical_hole_count_ge_2m2"] == 1
+    assert holes["total_hole_area_m2"] > holes["physical_interior_hole_area_m2"]
+    assert holes["height_clipped_only_hole_area_m2"] >= 9.0
+
+    # Topology without cameras still flags sky_ghost_gt40m (6m x 6m = 36 m² = 0.0036 ha)
+    topo = mq.compute_mesh_topology(all_v, all_f, grid=grid, local_ground_z=local_ground)
+    sg = topo["sky_ghost"]
+    assert sg["sky_ghost_gt40m_faces"] == 2
+    assert sg["sky_ghost_gt40m_area_ha"] == pytest.approx(36.0 / 1e4, abs=1e-4)
+    assert sg["sky_ghost_above_cam_faces"] is None
+
+
+def test_sky_ghost_end_to_end_immunity_and_dtm_check(tmp_path):
+    """End-to-end synthetic Kokav-like regression test proving:
+      - Floating sky-ghost sheet (+95m above ground, above cam-10m) NEVER pulls local_ground_z up
+      - Intact ground directly below the sky-ghost is NOT inverted into fake underground faces or fake holes
+      - Real physical hole IS caught cleanly in both total_hole_pct and physical_interior_hole_pct
+      - Sky-ghost area is accurately flagged by both sky_ghost_gt40m and sky_ghost_above_cam
+      - Canopy thickness & canopy_area_ha reflect real trees only (not bimodal ground+sky-ghost!)
+      - Optional independent DTM cross-check validates mesh & ground_est against a synthetic GeoTIFF DTM.
+    """
+    ws = tmp_path / "kokav_synth"
+    odm = ws / "odm_input"
+    (odm / "opensfm" / "undistorted" / "openmvs").mkdir(parents=True)
+    (odm / "odm_meshing").mkdir(parents=True)
+    (odm / "odm_texturing").mkdir(parents=True)
+    (odm / "odm_georeferencing").mkdir(parents=True)
+    origin_e, origin_n = 660000.0, 3500000.0
+    (odm / "odm_georeferencing" / "odm_georeferencing_model_geo.txt").write_text(
+        f"WGS84 UTM 36N\n{origin_e:.0f} {origin_n:.0f}\n", encoding="utf-8"
+    )
+
+    # Cameras cruising at z=190m over the 60m x 60m site
+    shots = {}
+    idx_s = 0
+    for cx_cam in np.linspace(5.0, 55.0, 6):
+        for cy_cam in np.linspace(5.0, 55.0, 6):
+            shots[f"cam_{idx_s}.png"] = {
+                "rotation": [0.0, 0.0, 0.0],
+                "translation": [-float(cx_cam), -float(cy_cam), -190.0],
+            }
+            idx_s += 1
+    (odm / "opensfm" / "reconstruction.json").write_text(json.dumps([{"shots": shots}]), encoding="utf-8")
+
+    # 60m x 60m flat ground at z=112m + real 6m x 6m olive canopy [12..18, 12..18] at z=115..117m
+    # + massive 20m x 20m floating sky-ghost sheet [20..40, 20..40] at z=210m (+98m above ground, +20m above cameras!)
+    rng = np.random.default_rng(123)
+    gx = rng.uniform(0.0, 60.0, 30000)
+    gy = rng.uniform(0.0, 60.0, 30000)
+    gz = np.full(30000, 112.0) + rng.normal(0.0, 0.04, 30000)
+
+    tx = rng.uniform(12.0, 18.0, 4000)
+    ty = rng.uniform(12.0, 18.0, 4000)
+    tz = rng.uniform(114.5, 117.5, 4000)
+
+    # Dense sky-ghost cloud hovering directly over intact ground [20..40, 20..40] AND overlapping part of canopy [14..18, 14..18]
+    sx = np.concatenate([rng.uniform(20.0, 40.0, 25000), rng.uniform(14.0, 18.0, 4000)])
+    sy = np.concatenate([rng.uniform(20.0, 40.0, 25000), rng.uniform(14.0, 18.0, 4000)])
+    sz = np.full(len(sx), 210.0) + rng.normal(0.0, 0.5, len(sx))
+
+    pts = np.column_stack([
+        np.concatenate([gx, tx, sx]),
+        np.concatenate([gy, ty, sy]),
+        np.concatenate([gz, tz, sz]),
+    ]).astype(np.float32)
+    _write_binary_ply_points(odm / "opensfm/undistorted/openmvs/scene_dense.ply", pts)
+    _write_binary_ply_points(odm / "opensfm/undistorted/openmvs/scene_dense_dense_filtered.ply", pts)
+
+    # Mesh: intact ground at z=112m (with ONE real 4m x 4m physical hole at [44..48, 44..48]),
+    # real tree mound at [12..18, 12..18] z=117m, PLUS a 20m x 20m floating sky-ghost sheet at z=210m!
+    def z_fn(x, y):
+        z = np.full_like(x, 112.0)
+        z[(x >= 12.0) & (x <= 18.0) & (y >= 12.0) & (y <= 18.0)] = 117.0
+        return z
+
+    verts, faces = _make_grid_mesh(
+        60, 60, 1.0, z_fn, drop_cell_fn=lambda i, j: (44 <= i < 48) and (44 <= j < 48)
+    )
+    # Add 20m x 20m sky-ghost sheet at z=210m (area = 400 m² = 0.04 ha)
+    gv, gf = _make_grid_mesh(20, 20, 1.0, lambda x, y: np.full_like(x, 210.0))
+    gv[:, 0] += 20.0
+    gv[:, 1] += 20.0
+    n0 = len(verts)
+    all_v = np.vstack([verts, gv])
+    all_f = np.vstack([faces, gf + n0])
+    _write_binary_ply_mesh(odm / "odm_meshing/odm_mesh.ply", all_v, all_f)
+
+    # Write matching textured OBJ
+    tex_path = odm / "odm_texturing" / "atlas0.png"
+    cv2.imwrite(str(tex_path), rng.integers(40, 220, size=(256, 256, 3), dtype=np.uint8))
+    (odm / "odm_texturing" / "model.mtl").write_text("newmtl mat0\nmap_Kd atlas0.png\n", encoding="utf-8")
+    obj_lines = ["mtllib model.mtl", "usemtl mat0"]
+    for v in all_v:
+        obj_lines.append(f"v {v[0]:.4f} {v[1]:.4f} {v[2]:.4f}")
+        obj_lines.append(f"vt {np.clip(v[0] / 60.0, 0.0, 1.0):.5f} {np.clip(v[1] / 60.0, 0.0, 1.0):.5f}")
+    for f in all_f:
+        a, b, c = int(f[0]) + 1, int(f[1]) + 1, int(f[2]) + 1
+        obj_lines.append(f"f {a}/{a} {b}/{b} {c}/{c}")
+    (odm / "odm_texturing" / "odm_textured_model_geo.obj").write_text("\n".join(obj_lines) + "\n", encoding="utf-8")
+
+    # Optional synthetic GeoTIFF DTM at true elevation 100.0m (datum offset = +12.0m)
+    dtm_tif = tmp_path / "synth_dtm.tif"
+    if mq.rasterio is not None:
+        from rasterio.transform import from_origin
+
+        dtm_arr = np.full((100, 100), 100.0, dtype=np.float32)
+        tf = from_origin(origin_e - 20.0, origin_n + 80.0, 1.0, 1.0)
+        with mq.rasterio.open(
+            dtm_tif,
+            "w",
+            driver="GTiff",
+            height=100,
+            width=100,
+            count=1,
+            dtype="float32",
+            crs="EPSG:32636",
+            transform=tf,
+        ) as dst:
+            dst.write(dtm_arr, 1)
+
+    rep = mq.evaluate_workspace(
+        ws,
+        dtm_path=dtm_tif if dtm_tif.is_file() else None,
+        grid_res_m=0.5,
+        save_maps=False,
+    )
+
+    t3 = rep["meshes"]["textured_3d"]
+    topo = t3["topology"]
+    holes = t3["holes"]
+
+    # 1. Real ground underneath the 20m x 20m sky-ghost must NOT be inverted into fake underground faces!
+    assert topo["underground_balloon"]["faces"] == 0
+    assert topo["edge_plunge"]["min_z_below_ground_m"] > -2.0
+    assert topo["edge_plunge"]["faces_below_ground_5m_area_ha"] == 0.0
+
+    # 2. Sky-ghost sheet (400 m² = 0.04 ha) MUST be accurately flagged by BOTH sky-ghost metrics!
+    sg = topo["sky_ghost"]
+    assert sg["sky_ghost_gt40m_area_ha"] == pytest.approx(0.04, abs=0.002)
+    assert sg["sky_ghost_gt40m_faces_pct"] > 5.0
+    assert sg["sky_ghost_above_cam_area_ha"] == pytest.approx(0.04, abs=0.002)
+    assert sg["sky_ghost_above_cam_faces_pct"] > 5.0
+
+    # 3. Intact ground under the sky-ghost is NOT turned into a 400 m² fake hole;
+    #    only the single real 4m x 4m physical hole is reported (~9–16 m²) in both valid & physical census!
+    assert holes["hole_count_ge_2m2"] == 1
+    assert 8.0 <= holes["largest_hole_m2"] <= 18.0
+    assert holes["physical_hole_count_ge_2m2"] == 1
+    assert holes["physical_largest_hole_m2"] == pytest.approx(holes["largest_hole_m2"], abs=0.5)
+    assert holes["physical_interior_hole_pct"] == pytest.approx(holes["total_hole_pct"], abs=0.05)
+
+    # 4. Canopy classification & vertical thickness reflect ONLY the real olive tree (~3m range -> p90-p10 ~2.4m),
+    #    NOT the 400 m² sky-ghost or 98m bimodal ground+sky-ghost thickness!
+    assert rep["strata_summary"]["canopy_area_ha"] < 0.01  # real tree is 36 m² = 0.0036 ha (not 0.04+ ha!)
+    thick_med = rep["canopy_structure"]["raw_dense"]["thickness_p90_p10_m"]["median"]
+    assert 1.0 <= thick_med <= 5.0
+
+    # 5. Independent DTM cross-check validates datum offset (+12m), sky-ghost area (0.04 ha), and ground accuracy (< 1m)
+    if dtm_tif.is_file():
+        dc = rep["dtm_check"]
+        assert dc["available"] is True
+        assert dc["datum_offset_m"] == pytest.approx(12.0, abs=0.5)
+        assert dc["mesh_above_dtm_40m_ha"] == pytest.approx(0.04, abs=0.002)
+        assert dc["mesh_below_dtm_5m_ha"] == 0.0
+        assert dc["ground_est_vs_dtm_max_err_m"] < 1.0
+
+    # 6. Markdown report surfaces all new sky-ghost, physical-hole, and DTM rows
+    md = mq.format_markdown_report(rep)
+    assert "Textured 3D mesh physical interior holes (%)" in md
+    assert "Textured 3D sky-ghost >40m area (ha)" in md
+    assert "Textured 3D sky-ghost above cam-10m area (ha)" in md
+    if dtm_tif.is_file():
+        assert "DTM check — ground est max err vs DTM (m)" in md
+
+    # 7. Missing explicit DTM path degrades gracefully without raising
+    rep_no_dtm = mq.evaluate_workspace(
+        ws, dtm_path=tmp_path / "does_not_exist.gpkg", grid_res_m=0.5, save_maps=False
+    )
+    assert rep_no_dtm["dtm_check"] == {"available": False}
+
+

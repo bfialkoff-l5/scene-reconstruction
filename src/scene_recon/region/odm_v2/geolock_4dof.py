@@ -1527,6 +1527,59 @@ def _compute_ncc_metrics(
     return ncc_gray, ncc_edge
 
 
+def _structure_tensor_channels(
+    img_u8: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute 3-channel double-angle polarity-invariant structure-tensor features (`float32`).
+
+    Under a 180-degree contrast polarity flip ``(gx, gy) -> (-gx, -gy)`` (e.g., cross-season
+    winter-green vs summer-brown fields), all three channels are strictly invariant, while
+    perpendicular edges (0° vs 90°, 45° vs 135°) become anti-correlated (-1) instead of
+    conflated (+1):
+
+    - ``c0 = Blur(log1p(|∇I|))``
+    - ``c1 = Blur(((gx^2 - gy^2) / (gx^2 + gy^2 + eps)) * log1p(|∇I|))``
+    - ``c2 = Blur(((2 * gx * gy) / (gx^2 + gy^2 + eps)) * log1p(|∇I|))``
+    """
+    f = cv2.GaussianBlur(img_u8.astype(np.float32), (3, 3), 0.8)
+    gx = cv2.Sobel(f, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(f, cv2.CV_32F, 0, 1, ksize=3)
+    g2 = gx * gx + gy * gy
+    mag = np.sqrt(g2)
+    lm = np.log1p(mag)
+    inv_g2 = np.float32(1.0) / (g2 + np.float32(1e-6))
+    cos2 = (gx * gx - gy * gy) * inv_g2 * lm
+    sin2 = (np.float32(2.0) * gx * gy) * inv_g2 * lm
+    # Light post-smoothing makes cross-season edges resilient to <=2 deg yaw & 1-2 px tree lean
+    c0 = cv2.GaussianBlur(lm, (5, 5), 1.2).astype(np.float32, copy=False)
+    c1 = cv2.GaussianBlur(cos2, (5, 5), 1.2).astype(np.float32, copy=False)
+    c2 = cv2.GaussianBlur(sin2, (5, 5), 1.2).astype(np.float32, copy=False)
+    return c0, c1, c2
+
+
+def _deduplicate_correspondences_by_radius(
+    primary_src: np.ndarray,
+    primary_ref: np.ndarray,
+    secondary_src: np.ndarray,
+    secondary_ref: np.ndarray,
+    min_dist_m: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Append `secondary` pairs whose source UTM points are >= `min_dist_m` from all `primary` points."""
+    if len(secondary_src) == 0:
+        return primary_src, primary_ref
+    if len(primary_src) == 0:
+        return secondary_src, secondary_ref
+    diff = secondary_src[:, None, :] - primary_src[None, :, :]
+    min_d2 = np.min(np.sum(diff * diff, axis=-1), axis=1)
+    keep = min_d2 >= (min_dist_m * min_dist_m)
+    if not np.any(keep):
+        return primary_src, primary_ref
+    return (
+        np.vstack([primary_src, secondary_src[keep]]),
+        np.vstack([primary_ref, secondary_ref[keep]]),
+    )
+
+
 def _extract_tiled_edge_ncc_correspondences(
     src_gray: np.ndarray,
     src_mask: np.ndarray,
@@ -1538,24 +1591,41 @@ def _extract_tiled_edge_ncc_correspondences(
     patch_px: int = 64,
     stride_px: int = 24,
     max_shift_m: float = 25.0,
-    min_peak: float = 0.18,
+    min_peak: float = 0.20,
     min_peak_margin: float = 0.03,
+    init_de_m: float = 0.0,
+    init_dn_m: float = 0.0,
+    init_yaw_rad: float = 0.0,
+    pivot_utm_2d: tuple[float, float] = (0.0, 0.0),
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Contrast-polarity-invariant tiled Sobel-edge NCC matching (`TM_CCOEFF_NORMED`).
+    """Contrast-polarity-invariant 3-channel double-angle structure-tensor NCC (`TM_CCOEFF_NORMED`).
 
     Cross-season aerial imagery (e.g. winter green vegetation vs summer dry soil) flips
     intensity contrast so standard SIFT drops matches. Matching strictly-interior (100%
-    valid, zero mask border) Sobel gradient-magnitude patches `log1p(|∇I|)` against
-    larger reference search windows has zero mask-edge bias, handles polarity flips, and
-    returns sub-pixel correspondences filtered by peak sharpness (peak - sidelobe margin).
+    valid, zero mask border) 3-channel double-angle structure-tensor patches `(c0, c1, c2)`
+    combined as `0.50*r0 + 0.25*r1 + 0.25*r2` preserves edge orientation while remaining
+    strictly invariant to 180-degree polarity flips, supports optional rough SE(2) pre-warping
+    for coarse-to-fine refinement, and returns sub-pixel correspondences filtered by peak
+    sharpness (peak - sidelobe margin).
     """
     ref_h, ref_w = ref_gray.shape[:2]
+    piv_e, piv_n = float(pivot_utm_2d[0]), float(pivot_utm_2d[1])
+    cy = math.cos(init_yaw_rad)
+    sy = math.sin(init_yaw_rad)
 
-    # Warp src into ref's pixel grid under identity UTM transform.
+    # Warp src into ref's pixel grid under initial rigid SE(2) (identity when init == 0).
     A_ref_to_utm = np.array(
         [
             [ref_transform.a, 0.0, ref_transform.c + 0.5 * ref_transform.a],
             [0.0, ref_transform.e, ref_transform.f + 0.5 * ref_transform.e],
+            [0.0, 0.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+    T_inv_se2 = np.array(
+        [
+            [cy, sy, piv_e - cy * (piv_e + init_de_m) - sy * (piv_n + init_dn_m)],
+            [-sy, cy, piv_n + sy * (piv_e + init_de_m) - cy * (piv_n + init_dn_m)],
             [0.0, 0.0, 1.0],
         ],
         dtype=np.float64,
@@ -1568,7 +1638,7 @@ def _extract_tiled_edge_ncc_correspondences(
         ],
         dtype=np.float64,
     )
-    M_ref_to_src = (A_utm_to_src @ A_ref_to_utm)[:2, :]
+    M_ref_to_src = (A_utm_to_src @ T_inv_se2 @ A_ref_to_utm)[:2, :]
 
     src_on_ref = cv2.warpAffine(
         src_gray,
@@ -1609,17 +1679,10 @@ def _extract_tiled_edge_ncc_correspondences(
     sm_inner = cv2.erode(sm.astype(np.uint8) * 255, k_erode) > 127
     rm_inner = cv2.erode(rm.astype(np.uint8) * 255, k_erode) > 127
 
-    def _edge_mag(img_u8: np.ndarray) -> np.ndarray:
-        f = cv2.GaussianBlur(img_u8.astype(np.float32), (3, 3), 0.8)
-        gx = cv2.Sobel(f, cv2.CV_32F, 1, 0, ksize=3)
-        gy = cv2.Sobel(f, cv2.CV_32F, 0, 1, ksize=3)
-        # Light post-smoothing makes cross-season edges resilient to <=2 deg yaw & 1-2 px tree lean
-        return cv2.GaussianBlur(np.log1p(np.hypot(gx, gy)), (5, 5), 1.2)
+    es0, es1, es2 = _structure_tensor_channels(sg)
+    er0, er1, er2 = _structure_tensor_channels(rg)
 
-    es = _edge_mag(sg)
-    er = _edge_mag(rg)
-
-    h, w = es.shape[:2]
+    h, w = es0.shape[:2]
     gsd_e = abs(float(ref_transform.a)) * eff_sx
     gsd_n = abs(float(ref_transform.e)) * eff_sy
     rad = max(4, int(math.ceil(max_shift_m / max(min(gsd_e, gsd_n), 1e-6))))
@@ -1643,11 +1706,22 @@ def _extract_tiled_edge_ncc_correspondences(
                 continue
             if not _all_valid(rm_int, x0 - rad, y0 - rad, x0 + patch_px + rad, y0 + patch_px + rad):
                 continue
-            tpl = es[y0 : y0 + patch_px, x0 : x0 + patch_px]
-            if float(np.std(tpl)) < 0.08:
+            t0 = es0[y0 : y0 + patch_px, x0 : x0 + patch_px]
+            if float(np.std(t0)) < 0.08:
                 continue
-            search = er[y0 - rad : y0 + patch_px + rad, x0 - rad : x0 + patch_px + rad]
-            res = cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED)
+            t1 = es1[y0 : y0 + patch_px, x0 : x0 + patch_px]
+            t2 = es2[y0 : y0 + patch_px, x0 : x0 + patch_px]
+            s0 = er0[y0 - rad : y0 + patch_px + rad, x0 - rad : x0 + patch_px + rad]
+            s1 = er1[y0 - rad : y0 + patch_px + rad, x0 - rad : x0 + patch_px + rad]
+            s2 = er2[y0 - rad : y0 + patch_px + rad, x0 - rad : x0 + patch_px + rad]
+
+            r0 = cv2.matchTemplate(s0, t0, cv2.TM_CCOEFF_NORMED)
+            r1 = cv2.matchTemplate(s1, t1, cv2.TM_CCOEFF_NORMED)
+            r2 = cv2.matchTemplate(s2, t2, cv2.TM_CCOEFF_NORMED)
+            res = 0.50 * r0 + 0.25 * r1 + 0.25 * r2
+            if not np.isfinite(res).all():
+                res = np.nan_to_num(res, nan=-1.0, posinf=-1.0, neginf=-1.0)
+
             _, peak, _, max_loc = cv2.minMaxLoc(res)
             if not math.isfinite(peak) or peak < min_peak:
                 continue
@@ -1680,8 +1754,11 @@ def _extract_tiled_edge_ncc_correspondences(
             cy_s = (y0 + 0.5 * patch_px) * eff_sy
             cx_r = (x0 + 0.5 * patch_px + dx) * eff_sx
             cy_r = (y0 + 0.5 * patch_px + dy) * eff_sy
-            src_e = ref_transform.c + (cx_s + 0.5) * ref_transform.a
-            src_n = ref_transform.f + (cy_s + 0.5) * ref_transform.e
+            warped_src_e = ref_transform.c + (cx_s + 0.5) * ref_transform.a
+            warped_src_n = ref_transform.f + (cy_s + 0.5) * ref_transform.e
+            # Map warped src UTM back to original unwarped src UTM via T_inv_se2
+            src_e = T_inv_se2[0, 0] * warped_src_e + T_inv_se2[0, 1] * warped_src_n + T_inv_se2[0, 2]
+            src_n = T_inv_se2[1, 0] * warped_src_e + T_inv_se2[1, 1] * warped_src_n + T_inv_se2[1, 2]
             ref_e = ref_transform.c + (cx_r + 0.5) * ref_transform.a
             ref_n = ref_transform.f + (cy_r + 0.5) * ref_transform.e
             src_list.append((src_e, src_n))
@@ -1761,44 +1838,98 @@ def estimate_rigid_se2_from_orthos(
     )
 
     # Cross-season fallback (winter-green vs summer-brown vegetation): if SIFT yields < 60
-    # inliers, augment with contrast-polarity-invariant strictly-interior tiled Sobel-edge NCC.
+    # inliers, run 2-stage coarse->fine polarity-invariant 3-channel structure-tensor NCC.
     if int(fit["num_inliers"]) < 60:
-        edge_src_chunks = []
-        edge_ref_chunks = []
-        for elabel, sf, ppx, spx in (
-            ("edge_ncc_0.5", 0.5, 64, 24),
-            ("edge_ncc_1.0", 1.0, 96, 40),
-        ):
-            esp, erp = _extract_tiled_edge_ncc_correspondences(
+        coarse_src, coarse_ref = _extract_tiled_edge_ncc_correspondences(
+            src_gray,
+            src_mask,
+            src_transform,
+            ref_gray,
+            ref_mask,
+            ref_transform,
+            scale_factor=0.5,
+            patch_px=64,
+            stride_px=24,
+            max_shift_m=min(max_pair_dist_m, 25.0),
+            min_peak=0.20,
+            min_peak_margin=0.03,
+            pivot_utm_2d=pivot_utm_2d,
+        )
+        scale_counts["edge_ncc_0.5"] = int(len(coarse_src))
+
+        coarse_fit = solve_rigid_se2_ransac_irls(
+            coarse_src,
+            coarse_ref,
+            pivot_utm_2d=pivot_utm_2d,
+            inlier_thresh_m=max(inlier_thresh_m, 2.0),
+            seed=seed,
+        )
+
+        # Pick rough SE(2) initialization for fine 1.0x stage (coarse NCC preferred, else SIFT)
+        rough_init: dict[str, Any] | None = None
+        if int(coarse_fit["num_inliers"]) >= 6:
+            rough_init = coarse_fit
+        elif int(fit["num_inliers"]) >= 6:
+            rough_init = fit
+
+        fine_src = np.empty((0, 2), dtype=np.float64)
+        fine_ref = np.empty((0, 2), dtype=np.float64)
+        if rough_init is not None:
+            fine_src, fine_ref = _extract_tiled_edge_ncc_correspondences(
                 src_gray,
                 src_mask,
                 src_transform,
                 ref_gray,
                 ref_mask,
                 ref_transform,
-                scale_factor=sf,
-                patch_px=ppx,
-                stride_px=spx,
-                max_shift_m=min(max_pair_dist_m, 25.0),
-            )
-            scale_counts[elabel] = int(len(esp))
-            if len(esp) > 0:
-                edge_src_chunks.append(esp)
-                edge_ref_chunks.append(erp)
-        if edge_src_chunks:
-            comb_src = np.vstack(([src_pts] if len(src_pts) else []) + edge_src_chunks)
-            comb_ref = np.vstack(([ref_pts] if len(ref_pts) else []) + edge_ref_chunks)
-            comb_fit = solve_rigid_se2_ransac_irls(
-                comb_src,
-                comb_ref,
+                scale_factor=1.0,
+                patch_px=96,
+                stride_px=32,
+                max_shift_m=min(max_pair_dist_m, 8.0),
+                min_peak=0.20,
+                min_peak_margin=0.03,
+                init_de_m=float(rough_init["dE_m"]),
+                init_dn_m=float(rough_init["dN_m"]),
+                init_yaw_rad=float(rough_init["yaw_rad"]),
                 pivot_utm_2d=pivot_utm_2d,
-                inlier_thresh_m=inlier_thresh_m,
-                seed=seed,
             )
-            if int(comb_fit["num_inliers"]) > int(fit["num_inliers"]):
-                src_pts = comb_src
-                ref_pts = comb_ref
-                fit = comb_fit
+        scale_counts["edge_ncc_1.0"] = int(len(fine_src))
+
+        # Prefer clean fine-only (zero cross-scale duplicate counting) when >= 40 inliers
+        fine_fit = solve_rigid_se2_ransac_irls(
+            fine_src,
+            fine_ref,
+            pivot_utm_2d=pivot_utm_2d,
+            inlier_thresh_m=inlier_thresh_m,
+            seed=seed,
+        )
+        if int(fine_fit["num_inliers"]) >= 40:
+            if int(fine_fit["num_inliers"]) > int(fit["num_inliers"]):
+                src_pts = fine_src
+                ref_pts = fine_ref
+                fit = fine_fit
+        else:
+            # Automatic deduplicated coarse+fine fallback ONLY when fine-only yields < 40 inliers
+            best_src, best_ref, best_fit = src_pts, ref_pts, fit
+            if int(fine_fit["num_inliers"]) > int(best_fit["num_inliers"]):
+                best_src, best_ref, best_fit = fine_src, fine_ref, fine_fit
+            comb_src, comb_ref = _deduplicate_correspondences_by_radius(
+                fine_src, fine_ref, coarse_src, coarse_ref, min_dist_m=8.0
+            )
+            comb_src, comb_ref = _deduplicate_correspondences_by_radius(
+                comb_src, comb_ref, src_pts, ref_pts, min_dist_m=4.0
+            )
+            if len(comb_src) > 0:
+                comb_fit = solve_rigid_se2_ransac_irls(
+                    comb_src,
+                    comb_ref,
+                    pivot_utm_2d=pivot_utm_2d,
+                    inlier_thresh_m=inlier_thresh_m,
+                    seed=seed,
+                )
+                if int(comb_fit["num_inliers"]) > int(best_fit["num_inliers"]):
+                    best_src, best_ref, best_fit = comb_src, comb_ref, comb_fit
+            src_pts, ref_pts, fit = best_src, best_ref, best_fit
 
     inlier_mask = fit["inlier_mask"]
     inlier_src = src_pts[inlier_mask] if len(src_pts) else np.empty((0, 2), dtype=np.float64)

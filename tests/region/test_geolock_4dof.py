@@ -16,6 +16,7 @@ from scene_recon.region.odm_v2.geolock_4dof import (
     GeoLockGateError,
     GeoLockGates,
     Rigid4DOF,
+    _structure_tensor_channels,
     apply_rigid_4dof_to_reconstruction,
     estimate_rigid_se2_from_orthos,
     estimate_vertical_dz_from_dtm,
@@ -932,6 +933,188 @@ def test_cross_season_polarity_inverted_edge_ncc_fallback():
     assert abs(math.degrees(se2["yaw_rad"]) - true_yaw_deg) < 0.15
     assert se2["rmse_after_m"] < 0.50
     assert se2["edge_ncc_after"] > se2["edge_ncc_before"]
+
+
+def test_structure_tensor_channels_polarity_invariance_and_orientation_selectivity():
+    """Verify (c0, c1, c2) are strictly polarity-invariant and anti-correlate perpendicular edges."""
+    img = cv2.cvtColor(_make_textured_map(256, 256, seed=107), cv2.COLOR_RGB2GRAY)
+    inv = (255 - img).astype(np.uint8)
+
+    c0, c1, c2 = _structure_tensor_channels(img)
+    ic0, ic1, ic2 = _structure_tensor_channels(inv)
+
+    for ch in (c0, c1, c2, ic0, ic1, ic2):
+        assert ch.dtype == np.float32
+        assert ch.shape == img.shape
+
+    # Under 180-deg polarity flip (gx, gy) -> (-gx, -gy), all 3 channels are invariant
+    np.testing.assert_allclose(ic0[8:-8, 8:-8], c0[8:-8, 8:-8], atol=1e-4)
+    np.testing.assert_allclose(ic1[8:-8, 8:-8], c1[8:-8, 8:-8], atol=1e-4)
+    np.testing.assert_allclose(ic2[8:-8, 8:-8], c2[8:-8, 8:-8], atol=1e-4)
+
+    # Perpendicular 0° vs 90° edges must have opposite signs in c1
+    yy, xx = np.mgrid[0:128, 0:128].astype(np.float32)
+    vert_stripes = (128.0 + 90.0 * np.sin(xx * 0.4)).astype(np.uint8)
+    horiz_stripes = (128.0 + 90.0 * np.sin(yy * 0.4)).astype(np.uint8)
+    _, vc1, _ = _structure_tensor_channels(vert_stripes)
+    _, hc1, _ = _structure_tensor_channels(horiz_stripes)
+    assert float(np.mean(vc1[16:-16, 16:-16])) > 0.5
+    assert float(np.mean(hc1[16:-16, 16:-16])) < -0.5
+
+    # Perpendicular 45° vs 135° edges must have opposite signs in c2
+    diag_45 = (128.0 + 90.0 * np.sin((xx + yy) * 0.3)).astype(np.uint8)
+    diag_135 = (128.0 + 90.0 * np.sin((xx - yy) * 0.3)).astype(np.uint8)
+    _, _, d45_c2 = _structure_tensor_channels(diag_45)
+    _, _, d135_c2 = _structure_tensor_channels(diag_135)
+    assert float(np.mean(d45_c2[16:-16, 16:-16])) > 0.5
+    assert float(np.mean(d135_c2[16:-16, 16:-16])) < -0.5
+
+
+def test_structure_tensor_ncc_recovers_polarity_inverted_se2_cleanly():
+    """2-stage coarse->fine structure-tensor NCC recovers SE(2) under polarity flip + larger shift/yaw."""
+    ref_h, ref_w = 600, 600
+    gsd = 0.5
+    ref_rgb = _make_textured_map(ref_h, ref_w, seed=123)
+    ref_valid = np.ones((ref_h, ref_w), dtype=bool)
+    ref_e0, ref_n1 = 680000.0, 3500000.0
+    ref_tf = Affine.translation(ref_e0, ref_n1) * Affine.scale(gsd, -gsd)
+    piv_e = ref_e0 + 0.5 * ref_w * gsd
+    piv_n = ref_n1 - 0.5 * ref_h * gsd
+
+    true_de, true_dn, true_yaw_deg = 5.4, -4.1, 1.75
+    c = math.cos(math.radians(true_yaw_deg))
+    s = math.sin(math.radians(true_yaw_deg))
+    R = np.array([[c, -s], [s, c]], dtype=np.float64)
+    A_ref_to_utm = np.array(
+        [[ref_tf.a, 0.0, ref_tf.c + 0.5 * ref_tf.a], [0.0, ref_tf.e, ref_tf.f + 0.5 * ref_tf.e], [0.0, 0.0, 1.0]]
+    )
+    A_utm_to_ref = np.linalg.inv(A_ref_to_utm)
+    M_src_to_ref_utm = np.eye(3, dtype=np.float64)
+    M_src_to_ref_utm[:2, :2] = R
+    M_src_to_ref_utm[:2, 2] = np.array([piv_e + true_de, piv_n + true_dn]) - R @ np.array([piv_e, piv_n])
+    M_px = (A_utm_to_ref @ M_src_to_ref_utm @ A_ref_to_utm)[:2, :]
+
+    warped = cv2.warpAffine(
+        ref_rgb,
+        M_px,
+        (ref_w, ref_h),
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0, 0, 0),
+    )
+    src_valid = cv2.warpAffine(
+        np.full((ref_h, ref_w), 255, dtype=np.uint8),
+        M_px,
+        (ref_w, ref_h),
+        flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    ) > 127
+    # Full 180-deg contrast polarity flip (255 - I) so SIFT fails and structure-tensor NCC must handle it
+    src_rgb = (255 - warped).astype(np.uint8)
+    src_rgb[~src_valid] = 0
+
+    se2 = estimate_rigid_se2_from_orthos(
+        src_rgb,
+        src_valid,
+        ref_tf,
+        ref_rgb,
+        ref_valid,
+        ref_tf,
+        pivot_utm_2d=(piv_e, piv_n),
+        inlier_thresh_m=1.5,
+        seed=42,
+    )
+    assert se2["scale_match_counts"].get("edge_ncc_0.5", 0) > 0
+    assert se2["scale_match_counts"].get("edge_ncc_1.0", 0) > 0
+    assert se2["num_inliers"] >= 40
+    assert se2["hull_coverage_pct"] >= 30.0
+    assert abs(se2["dE_m"] - true_de) < 0.25
+    assert abs(se2["dN_m"] - true_dn) < 0.25
+    assert abs(math.degrees(se2["yaw_rad"]) - true_yaw_deg) < 0.10
+    assert se2["rmse_after_m"] < 0.40
+
+    # Verify all 7/7 safety gates pass
+    tf = Rigid4DOF(se2["dE_m"], se2["dN_m"], 0.0, se2["yaw_rad"], piv_e, piv_n)
+    gate_eval = evaluate_safety_gates(
+        tf,
+        num_inliers=se2["num_inliers"],
+        hull_coverage_pct=se2["hull_coverage_pct"],
+        inlier_rmse_m=se2["rmse_after_m"],
+        max_reproj_delta_px=0.0,
+        gates=GeoLockGates(),
+    )
+    assert gate_eval["passed"] is True
+    assert gate_eval["failed_gates"] == []
+
+
+def test_structure_tensor_ncc_negative_control_rejects_rotated_and_mismatched_orthos():
+    """Negative controls (180°-rotated ortho and unrelated terrain) must safely reject (< 40 inliers)."""
+    ref_h, ref_w = 560, 560
+    gsd = 0.5
+    ref_rgb = _make_textured_map(ref_h, ref_w, seed=91)
+    ref_valid = np.ones((ref_h, ref_w), dtype=bool)
+    ref_e0, ref_n1 = 672000.0, 3478500.0
+    ref_tf = Affine.translation(ref_e0, ref_n1) * Affine.scale(gsd, -gsd)
+    piv_e = ref_e0 + 0.5 * ref_w * gsd
+    piv_n = ref_n1 - 0.5 * ref_h * gsd
+
+    # Polarity-inverted source forces SIFT < 60 so the structure-tensor NCC fallback runs
+    src_inv_rgb = (255 - ref_rgb).astype(np.uint8)
+
+    # Negative control 1: 180-degree rotated reference ortho (guaranteed false match)
+    rot180_rgb = ref_rgb[::-1, ::-1].copy()
+    se2_rot = estimate_rigid_se2_from_orthos(
+        src_inv_rgb,
+        ref_valid,
+        ref_tf,
+        rot180_rgb,
+        ref_valid,
+        ref_tf,
+        pivot_utm_2d=(piv_e, piv_n),
+        inlier_thresh_m=1.5,
+        seed=42,
+    )
+    assert "edge_ncc_0.5" in se2_rot["scale_match_counts"]
+    assert se2_rot["num_inliers"] < 40
+    tf_rot = Rigid4DOF(se2_rot["dE_m"], se2_rot["dN_m"], 0.0, se2_rot["yaw_rad"], piv_e, piv_n)
+    gates_rot = evaluate_safety_gates(
+        tf_rot,
+        num_inliers=se2_rot["num_inliers"],
+        hull_coverage_pct=se2_rot["hull_coverage_pct"],
+        inlier_rmse_m=se2_rot["rmse_after_m"] if se2_rot["rmse_after_m"] is not None else float("nan"),
+        max_reproj_delta_px=0.0,
+        gates=GeoLockGates(),
+    )
+    assert gates_rot["passed"] is False
+    assert "min_inliers" in gates_rot["failed_gates"]
+
+    # Negative control 2: completely unrelated synthetic map (mismatched ortho, also rotated 90° so roads differ)
+    other_rgb = np.rot90(_make_textured_map(ref_h, ref_w, seed=202), k=1).copy()
+    se2_other = estimate_rigid_se2_from_orthos(
+        src_inv_rgb,
+        ref_valid,
+        ref_tf,
+        other_rgb,
+        ref_valid,
+        ref_tf,
+        pivot_utm_2d=(piv_e, piv_n),
+        inlier_thresh_m=1.5,
+        seed=42,
+    )
+    assert "edge_ncc_0.5" in se2_other["scale_match_counts"]
+    assert se2_other["num_inliers"] < 40
+    tf_other = Rigid4DOF(se2_other["dE_m"], se2_other["dN_m"], 0.0, se2_other["yaw_rad"], piv_e, piv_n)
+    gates_other = evaluate_safety_gates(
+        tf_other,
+        num_inliers=se2_other["num_inliers"],
+        hull_coverage_pct=se2_other["hull_coverage_pct"],
+        inlier_rmse_m=se2_other["rmse_after_m"] if se2_other["rmse_after_m"] is not None else float("nan"),
+        max_reproj_delta_px=0.0,
+        gates=GeoLockGates(),
+    )
+    assert gates_other["passed"] is False
+    assert "min_inliers" in gates_other["failed_gates"]
 
 
 

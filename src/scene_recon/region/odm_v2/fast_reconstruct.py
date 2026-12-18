@@ -191,7 +191,8 @@ class ShotCache:
         self.track_to_int: Dict[str, int] = {t: i for i, t in enumerate(all_tracks)}
         self.num_tracks: int = len(all_tracks)
 
-        # Cached EXIF camera ids and rig assignments (eliminates repeated JSON disk loads)
+        # Cached EXIF dicts, camera ids, and rig assignments (eliminates repeated JSON disk loads)
+        self._exif: Dict[str, Dict[str, Any]] = {}
         self._exif_cam_id: Dict[str, str] = {}
         self._rig_assignments_per_image: Optional[Dict[str, Any]] = None
 
@@ -208,10 +209,17 @@ class ShotCache:
         self._recon_mask: np.ndarray = np.zeros(self.num_tracks, dtype=np.uint8)
         self._recon_mask_count: int = 0
 
+    def get_exif(self, shot_id: str) -> Dict[str, Any]:
+        ex = self._exif.get(shot_id)
+        if ex is None:
+            ex = self.data.load_exif(shot_id)
+            self._exif[shot_id] = ex
+        return ex
+
     def get_exif_camera_id(self, shot_id: str) -> str:
         cid = self._exif_cam_id.get(shot_id)
         if cid is None:
-            cid = self.data.load_exif(shot_id)["camera"]
+            cid = self.get_exif(shot_id)["camera"]
             self._exif_cam_id[shot_id] = cid
         return cid
 
@@ -677,9 +685,312 @@ def _pack_and_triangulate(
     return added
 
 
+def _gps_cloud_perp_rms(pts3d: Any) -> Tuple[float, float]:
+    """Return `(perp_rms_m, ev2_over_ev1)` for a 3D GPS point cloud."""
+    if len(pts3d) < 3:
+        return 0.0, float("inf")
+    X = np.asarray(pts3d, dtype=np.float64)
+    if X.ndim != 2 or X.shape[1] != 3:
+        return 0.0, float("inf")
+    Xc = X - X.mean(axis=0)
+    ev = np.sort(np.maximum(np.linalg.eigvalsh(Xc.T @ Xc), 0.0))
+    perp_rms = math.sqrt(float(ev[1]) / len(X))
+    ratio = float(ev[2] / max(float(ev[1]), 1e-12))
+    return perp_rms, ratio
+
+
+def _rodrigues_axis_angle(axis: np.ndarray, angle_rad: float) -> np.ndarray:
+    """Return 3x3 rotation matrix for `angle_rad` around unit vector `axis`."""
+    c, s = math.cos(angle_rad), math.sin(angle_rad)
+    u = np.asarray(axis, dtype=np.float64)
+    K = np.array(
+        [
+            [0.0, -u[2], u[1]],
+            [u[2], 0.0, -u[0]],
+            [-u[1], u[0], 0.0],
+        ],
+        dtype=np.float64,
+    )
+    return np.eye(3, dtype=np.float64) * c + s * K + (1.0 - c) * np.outer(u, u)
+
+
+def rerank_bootstrap_pairs_by_gps_spread(
+    pairs: List[Tuple[str, str]],
+    pair_counts: Dict[Tuple[str, str], int],
+    gps_map: Dict[str, np.ndarray],
+    *,
+    top_k: int = 400,
+    min_neighbor_tracks: int = 150,
+    max_neighbors_per_shot: int = 12,
+    min_baseline_m: float = 10.0,
+    max_baseline_m: float = 120.0,
+    min_perp_rms_m: float = 4.0,
+) -> List[Tuple[str, str]]:
+    """Re-rank top candidate bootstrap pairs to prefer non-collinear wide-baseline neighborhoods.
+
+    Inspects up to `top_k` leading pairs, computes local 2D GPS spread (`perp_rms`) across
+    each pair's top co-visible neighbors (`>= min_neighbor_tracks` common tracks), and
+    promotes pairs satisfying `min_baseline_m <= ||g2 - g1|| <= max_baseline_m` and
+    `perp_rms >= min_perp_rms_m`. Remaining pairs are appended in their original order as a
+    graceful fallback (e.g. single-line corridors).
+    """
+    if not pairs or not gps_map:
+        return list(pairs)
+
+    adj_raw: Dict[str, List[Tuple[str, int]]] = {}
+    for (a, b), cnt in pair_counts.items():
+        if cnt >= min_neighbor_tracks:
+            adj_raw.setdefault(a, []).append((b, cnt))
+            adj_raw.setdefault(b, []).append((a, cnt))
+    adj_top: Dict[str, List[str]] = {
+        im: [nb for nb, _ in sorted(nbs, key=lambda x: -x[1])[:max_neighbors_per_shot]]
+        for im, nbs in adj_raw.items()
+    }
+
+    limit = min(len(pairs), max(0, int(top_k)))
+    preferred: List[Tuple[float, int, Tuple[str, str]]] = []
+    fallback: List[Tuple[str, str]] = []
+
+    for idx, pair in enumerate(pairs[:limit]):
+        a, b = pair
+        ga = gps_map.get(a)
+        gb = gps_map.get(b)
+        if ga is None or gb is None:
+            fallback.append(pair)
+            continue
+        d = float(np.linalg.norm(np.asarray(gb, dtype=np.float64) - np.asarray(ga, dtype=np.float64)))
+        if not (min_baseline_m <= d <= max_baseline_m):
+            fallback.append(pair)
+            continue
+
+        nbrs: Set[str] = {a, b}
+        nbrs.update(adj_top.get(a, ()))
+        nbrs.update(adj_top.get(b, ()))
+        pts_g = [gps_map[im] for im in nbrs if im in gps_map]
+        perp_rms, _ = _gps_cloud_perp_rms(pts_g)
+        if perp_rms < min_perp_rms_m:
+            fallback.append(pair)
+            continue
+
+        cnt = pair_counts.get((a, b), pair_counts.get((b, a), 0))
+        b_score = 1.0 - min(abs(d - 30.0) / 80.0, 0.7)
+        score = min(perp_rms, 15.0) * 500.0 + float(cnt) * b_score
+        preferred.append((score, idx, pair))
+
+    preferred.sort(key=lambda item: (-item[0], item[1]))
+    return [pair for _, _, pair in preferred] + fallback + list(pairs[limit:])
+
+
+def select_best_plane_motion(
+    motions: List[Tuple[Any, Any, Any, Any]],
+    inlier_counts: List[int],
+    *,
+    tie_ratio: float = 0.95,
+    normal_y_prefer: float = -0.15,
+    normal_y_dual: float = -0.25,
+    upright_exif_orientation: bool = True,
+) -> int:
+    """Select best plane-homography decomposition, breaking flat-field ties against the planar dual.
+
+    When multiple decompositions lie within `tie_ratio` of `max(inlier_counts)` and
+    `upright_exif_orientation` is True (EXIF orientation 1 or unset), prefers physical
+    ground-plane normals `n` (oriented with `n[2] >= 0`) having `n[1] >= normal_y_prefer`
+    (valid for both nadir `n~(0,0,1)` and forward-oblique `n~(0,+0.83,+0.55)`) over the
+    Faugeras-Lustman planar dual (`n[1] < normal_y_dual`).
+    """
+    if not motions or not inlier_counts or len(motions) != len(inlier_counts):
+        raise ValueError("motions and inlier_counts must be non-empty and of equal length")
+
+    max_inliers = max(inlier_counts)
+    stock_best = int(np.argmax(inlier_counts))
+    if max_inliers <= 0 or not upright_exif_orientation:
+        return stock_best
+
+    min_tied = tie_ratio * float(max_inliers)
+    tied_indices = [i for i, c in enumerate(inlier_counts) if float(c) >= min_tied]
+    if len(tied_indices) <= 1:
+        return stock_best
+
+    best_idx = stock_best
+    best_key: Optional[Tuple[int, int, int]] = None
+    for idx in tied_indices:
+        n = np.asarray(motions[idx][2], dtype=np.float64).ravel()
+        n_norm = float(np.linalg.norm(n))
+        if n_norm > 1e-12:
+            n = n / n_norm
+        if n[2] < 0.0:
+            n = -n
+        ny = float(n[1])
+        if ny >= normal_y_prefer:
+            tier = 2
+        elif ny >= normal_y_dual:
+            tier = 1
+        else:
+            tier = 0
+        key = (tier, int(inlier_counts[idx]), -idx)
+        if best_key is None or key > best_key:
+            best_key = key
+            best_idx = idx
+    return best_idx
+
+
+def is_planar_dual_bootstrap(
+    cam1_origin: np.ndarray,
+    cam1_rotation: np.ndarray,
+    cam2_origin: np.ndarray,
+    points_world: np.ndarray,
+    gps1: Optional[np.ndarray] = None,
+    gps2: Optional[np.ndarray] = None,
+    *,
+    min_points: int = 20,
+    max_vertical_gps_ratio: float = 0.35,
+    normal_y_threshold: float = -0.25,
+    uy_uz_threshold: float = 0.15,
+    upright_exif_orientation: bool = True,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Detect Faugeras-Lustman planar-dual bootstrap geometry (`t <-> n` swap).
+
+    In an upright aerial camera (image +Y down, +Z forward), a physical ground plane's
+    outward normal `n_c1` (oriented with `n_c1[2] >= 0`) satisfies `n_c1[1] >= 0` for
+    both nadir (`n~(0,0,1)`) and forward-oblique (`n~(0,+cos(p),+sin(p))`) cameras.
+    Under the spurious planar dual over horizontal GPS motion (`|dg_z|/||dg|| < 0.35`),
+    `n_c1` and `u_c1` swap so `n_c1[1] < -0.25` and `u_c1[1] * u_c1[2] > 0.15`.
+    """
+    if not upright_exif_orientation:
+        return False, {"reason": "non_upright_exif_orientation"}
+
+    pts = np.asarray(points_world, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[1] != 3 or len(pts) < min_points:
+        return False, {"reason": "too_few_points", "num_points": int(len(pts)) if pts.ndim >= 1 else 0}
+
+    gps_horiz = True
+    if gps1 is not None and gps2 is not None:
+        dg = np.asarray(gps2, dtype=np.float64) - np.asarray(gps1, dtype=np.float64)
+        dn = float(np.linalg.norm(dg))
+        if dn > 1.0 and abs(float(dg[2])) / dn >= max_vertical_gps_ratio:
+            gps_horiz = False
+
+    c1 = np.asarray(cam1_origin, dtype=np.float64)
+    c2 = np.asarray(cam2_origin, dtype=np.float64)
+    R1 = np.asarray(cam1_rotation, dtype=np.float64)
+    u = c2 - c1
+    un = float(np.linalg.norm(u))
+    if un < 1e-9:
+        return True, {"reason": "zero_baseline"}
+    u_c1 = R1 @ (u / un)
+
+    pts_c1 = (pts - c1) @ R1.T
+    pts_c1_c = pts_c1 - pts_c1.mean(axis=0)
+    _, sv, Vt = np.linalg.svd(pts_c1_c, full_matrices=False)
+    n_c1 = Vt[-1].copy()
+    if n_c1[2] < 0.0:
+        n_c1 = -n_c1
+
+    uy_uz = float(u_c1[1] * u_c1[2])
+    planarity = float(sv[2] / max(float(sv[0]), 1e-12)) if len(sv) >= 3 else 0.0
+    is_dual = bool(gps_horiz and (float(n_c1[1]) < normal_y_threshold) and (uy_uz > uy_uz_threshold))
+    info = {
+        "gps_horiz": gps_horiz,
+        "u_c1": u_c1,
+        "n_c1": n_c1,
+        "uy_uz": uy_uz,
+        "ny_nz": float(n_c1[1] * n_c1[2]),
+        "planarity": planarity,
+    }
+    return is_dual, info
+
+
+def score_collinear_axis_rotation(
+    cam_origins: np.ndarray,
+    cam_rotations: np.ndarray,
+    points_world: Optional[np.ndarray] = None,
+    gps_origins: Optional[np.ndarray] = None,
+    gps_targets: Optional[np.ndarray] = None,
+    *,
+    step_deg: int = 5,
+    max_points: int = 500,
+) -> Tuple[np.ndarray, np.ndarray, int, float]:
+    """Search 1D rotations around the SVD baseline axis maximizing upright aerial geometry.
+
+    Returns `(best_A, best_b, best_deg, best_score)` for `X' = best_A @ X + best_b`
+    (scale 1.0) that places cameras level (`|R[0,2]| ~ 0`), upright (`R[1,2] <= 0`),
+    downward-looking (`R[2,2] < 0`), and with triangulated points below cameras while
+    respecting GPS positions.
+    """
+    Cs = np.asarray(cam_origins, dtype=np.float64)
+    Rs = np.asarray(cam_rotations, dtype=np.float64)
+    if Cs.ndim != 2 or len(Cs) < 2 or Rs.ndim != 3 or len(Rs) == 0:
+        return np.eye(3, dtype=np.float64), np.zeros(3, dtype=np.float64), 0, 0.0
+
+    center = Cs.mean(axis=0)
+    Cc = Cs - center
+    if float(np.linalg.norm(Cc)) < 1e-9:
+        return np.eye(3, dtype=np.float64), np.zeros(3, dtype=np.float64), 0, 0.0
+
+    _, _, Vt = np.linalg.svd(Cc, full_matrices=False)
+    axis = Vt[0].copy()
+    axis /= max(float(np.linalg.norm(axis)), 1e-12)
+
+    R_mean = Rs.mean(axis=0)
+    if points_world is not None and len(points_world) > 0:
+        pts_sample = np.asarray(points_world[:max_points], dtype=np.float64)
+    else:
+        pts_sample = np.empty((0, 3), dtype=np.float64)
+
+    has_gps = (
+        gps_origins is not None
+        and gps_targets is not None
+        and len(gps_origins) > 0
+        and len(gps_origins) == len(gps_targets)
+    )
+    if has_gps:
+        g_orig = np.asarray(gps_origins, dtype=np.float64)
+        g_targ = np.asarray(gps_targets, dtype=np.float64)
+    else:
+        g_orig = np.empty((0, 3), dtype=np.float64)
+        g_targ = np.empty((0, 3), dtype=np.float64)
+
+    best_score = -1e18
+    best_A = np.eye(3, dtype=np.float64)
+    best_b = np.zeros(3, dtype=np.float64)
+    best_deg = 0
+
+    for deg in range(0, 360, max(1, int(step_deg))):
+        A = _rodrigues_axis_angle(axis, math.radians(deg))
+        b = center - A @ center
+        R_test = R_mean @ A.T
+        r02 = float(R_test[0, 2])
+        r12 = float(R_test[1, 2])
+        r22 = float(R_test[2, 2])
+
+        below_bonus = 0.0
+        if len(pts_sample) > 0:
+            pts_new = pts_sample @ A.T + b
+            below_bonus = 6.0 * float(np.mean(pts_new[:, 2] < center[2] - 2.0))
+
+        gps_pen = 0.0
+        if has_gps:
+            moved = g_orig @ A.T + b
+            gps_pen = 0.15 * float(np.mean(np.linalg.norm(moved - g_targ, axis=1)))
+
+        score = (-2.0 * r12 - 2.0 * r22 - 3.5 * abs(r02)) + below_bonus - gps_pen
+        if r22 > -0.05:
+            score -= 10.0
+        if r12 > 0.15:
+            score -= 10.0
+
+        if score > best_score:
+            best_score = score
+            best_A = A
+            best_b = b
+            best_deg = deg
+
+    return best_A, best_b, best_deg, best_score
+
+
 def install_fast_reconstruct_hooks(data: Any, tracks_manager: Any) -> Dict[str, Any]:
-    """Install strictly lossless accelerators on `opensfm.reconstruction` and return stats handle."""
-    from opensfm import multiview, pygeometry, reconstruction as rec_mod
+    """Install lossless accelerators and 3-layer bootstrap hardening hooks on `opensfm.reconstruction`."""
+    from opensfm import align, multiview, pygeometry, reconstruction as rec_mod
 
     cache = ShotCache(tracks_manager, data)
     err_table = IncrementalErrorTable()
@@ -696,14 +1007,27 @@ def install_fast_reconstruct_hooks(data: Any, tracks_manager: Any) -> Dict[str, 
         "resect_sec": 0.0,
         "recon_pts_calls": 0,
         "recon_pts_sec": 0.0,
+        "bootstrap_pairs_reranked": 0,
+        "plane_dual_tiebreaks": 0,
+        "bootstrap_dual_rejected": 0,
+        "collinear_align_guards": 0,
+        "early_seed_align_fixes": 0,
         "cpp_enabled": use_cpp,
     }
     seed_counter = [1000]
+    bootstrap_upright_orient = [True]
 
-    orig_bundle = rec_mod.bundle
-    orig_bundle_local = rec_mod.bundle_local
-    orig_retriangulate = rec_mod.retriangulate
-    orig_tri_shot = rec_mod.triangulate_shot_features
+    def _unwrap(fn: Any) -> Any:
+        return getattr(fn, "__fast_recon_orig__", fn)
+
+    orig_bundle = _unwrap(rec_mod.bundle)
+    orig_bundle_local = _unwrap(rec_mod.bundle_local)
+    orig_retriangulate = _unwrap(rec_mod.retriangulate)
+    orig_tri_shot = _unwrap(rec_mod.triangulate_shot_features)
+    orig_compute_image_pairs = _unwrap(rec_mod.compute_image_pairs)
+    orig_two_view_plane = _unwrap(rec_mod.two_view_reconstruction_plane_based)
+    orig_bootstrap = _unwrap(rec_mod.bootstrap_reconstruction)
+    orig_align_reconstruction = _unwrap(rec_mod.align_reconstruction)
 
     # 1. Hook global `bundle` so err_table knows all errors changed
     def fast_bundle(reconstruction, camera_priors, rig_camera_priors, gcp, config):
@@ -1049,6 +1373,265 @@ def install_fast_reconstruct_hooks(data: Any, tracks_manager: Any) -> Dict[str, 
             args.append((im1, im2, p1, p2, camera1, camera2, threshold))
         return args
 
+    # 9. Non-collinear bootstrap pair re-ranking (`compute_image_pairs`)
+    def hardened_compute_image_pairs(track_dict, data_arg):
+        pairs = orig_compute_image_pairs(track_dict, data_arg)
+        if not pairs:
+            return pairs
+        try:
+            ref = data_arg.load_reference()
+        except Exception:
+            return pairs
+        if ref is None:
+            return pairs
+
+        seen_images: Set[str] = set()
+        for a, b in track_dict:
+            seen_images.add(a)
+            seen_images.add(b)
+
+        gps_map: Dict[str, np.ndarray] = {}
+        for im in seen_images:
+            try:
+                ex = cache.get_exif(im)
+            except Exception:
+                continue
+            g = ex.get("gps")
+            if g and "latitude" in g and "longitude" in g:
+                alt = float(g.get("altitude", 0.0))
+                gps_map[im] = np.array(
+                    ref.to_topocentric(float(g["latitude"]), float(g["longitude"]), alt),
+                    dtype=np.float64,
+                )
+
+        if not gps_map:
+            return pairs
+
+        pair_counts = {pair: len(val[0]) for pair, val in track_dict.items()}
+        reranked = rerank_bootstrap_pairs_by_gps_spread(
+            pairs,
+            pair_counts,
+            gps_map,
+            top_k=400,
+            min_neighbor_tracks=150,
+            min_baseline_m=10.0,
+            max_baseline_m=120.0,
+            min_perp_rms_m=4.0,
+        )
+        if reranked and reranked[0] != pairs[0]:
+            stats["bootstrap_pairs_reranked"] += 1
+            rec_mod.logger.info(
+                "Bootstrap pair re-ranking: promoted %s <-> %s (was %s <-> %s)",
+                reranked[0][0],
+                reranked[0][1],
+                pairs[0][0],
+                pairs[0][1],
+            )
+        return reranked
+
+    # 10a. Planar-homography tie-breaking (`two_view_reconstruction_plane_based`)
+    def hardened_two_view_reconstruction_plane_based(b1, b2, threshold):
+        import cv2
+
+        x1 = multiview.euclidean(b1)
+        x2 = multiview.euclidean(b2)
+
+        H, _ = cv2.findHomography(x1, x2, cv2.RANSAC, threshold)
+        if H is None:
+            return None, None, []
+        motions = multiview.motion_from_plane_homography(H)
+        if not motions:
+            return None, None, []
+
+        motion_inliers = []
+        for R, t, _, _ in motions:
+            inliers = rec_mod._two_view_reconstruction_inliers(
+                b1, b2, R.T, -R.T.dot(t), threshold
+            )
+            motion_inliers.append(inliers)
+
+        inlier_counts = [len(inl) for inl in motion_inliers]
+        stock_best = int(np.argmax(inlier_counts))
+        best = select_best_plane_motion(
+            motions,
+            inlier_counts,
+            upright_exif_orientation=bootstrap_upright_orient[0],
+        )
+        if best != stock_best:
+            stats["plane_dual_tiebreaks"] += 1
+            n_old = np.asarray(motions[stock_best][2], dtype=np.float64).ravel()
+            n_old = n_old / max(float(np.linalg.norm(n_old)), 1e-12)
+            if n_old[2] < 0.0:
+                n_old = -n_old
+            n_new = np.asarray(motions[best][2], dtype=np.float64).ravel()
+            n_new = n_new / max(float(np.linalg.norm(n_new)), 1e-12)
+            if n_new[2] < 0.0:
+                n_new = -n_new
+            rec_mod.logger.info(
+                "Planar homography tie-break: motion %d (inl=%d, n_y=%+.3f) -> "
+                "motion %d (inl=%d, n_y=%+.3f)",
+                stock_best,
+                inlier_counts[stock_best],
+                float(n_old[1]),
+                best,
+                inlier_counts[best],
+                float(n_new[1]),
+            )
+
+        R, t, _n, _d = motions[best]
+        inliers = motion_inliers[best]
+        return cv2.Rodrigues(R)[0].ravel(), t, inliers
+
+    # 10b. Planar-dual bootstrap rejection safety net (`bootstrap_reconstruction`)
+    def hardened_bootstrap_reconstruction(data_arg, tm, im1, im2, p1, p2):
+        try:
+            o1 = cache.get_exif(im1).get("orientation", 1)
+            o2 = cache.get_exif(im2).get("orientation", 1)
+            upright_orient = (o1 in (None, 1)) and (o2 in (None, 1))
+        except Exception:
+            upright_orient = True
+
+        prev_orient = bootstrap_upright_orient[0]
+        bootstrap_upright_orient[0] = upright_orient
+        try:
+            rec, rep = orig_bootstrap(data_arg, tm, im1, im2, p1, p2)
+        finally:
+            bootstrap_upright_orient[0] = prev_orient
+
+        if rec is None or im1 not in rec.shots or im2 not in rec.shots:
+            return rec, rep
+
+        s1, s2 = rec.shots[im1], rec.shots[im2]
+        g1 = (
+            np.array(s1.metadata.gps_position.value, dtype=np.float64)
+            if s1.metadata.gps_position.has_value
+            else None
+        )
+        g2 = (
+            np.array(s2.metadata.gps_position.value, dtype=np.float64)
+            if s2.metadata.gps_position.has_value
+            else None
+        )
+        pts = (
+            np.array([p.coordinates for p in rec.points.values()], dtype=np.float64)
+            if rec.points
+            else np.empty((0, 3), dtype=np.float64)
+        )
+        is_dual, info = is_planar_dual_bootstrap(
+            s1.pose.get_origin(),
+            s1.pose.get_rotation_matrix(),
+            s2.pose.get_origin(),
+            pts,
+            gps1=g1,
+            gps2=g2,
+            upright_exif_orientation=upright_orient,
+        )
+        if is_dual:
+            stats["bootstrap_dual_rejected"] += 1
+            n_c1 = info.get("n_c1")
+            u_c1 = info.get("u_c1")
+            rec_mod.logger.warning(
+                "Rejecting Faugeras-Lustman planar-dual bootstrap (%s, %s): "
+                "n_c1=%s u_c1=%s uy*uz=%.3f",
+                im1,
+                im2,
+                np.round(n_c1, 3).tolist() if n_c1 is not None else None,
+                np.round(u_c1, 3).tolist() if u_c1 is not None else None,
+                float(info.get("uy_uz", 0.0)),
+            )
+            rep["decision"] = "Rejected planar-dual bootstrap"
+            return None, rep
+        return rec, rep
+
+    # 11. Collinear alignment guard (`align_reconstruction`)
+    def _apply_collinear_upright_fix(reconstruction, base_res):
+        if len(reconstruction.shots) < 2:
+            return base_res
+        shots = list(reconstruction.shots.values())
+        Cs = np.array([s.pose.get_origin() for s in shots], dtype=np.float64)
+        Rs = np.array([s.pose.get_rotation_matrix() for s in shots], dtype=np.float64)
+        pts_list = list(reconstruction.points.values())[:500]
+        pts_sample = (
+            np.array([p.coordinates for p in pts_list], dtype=np.float64)
+            if pts_list
+            else np.empty((0, 3), dtype=np.float64)
+        )
+        g_orig_list = []
+        g_targ_list = []
+        for s in shots:
+            if s.metadata.gps_position.has_value:
+                g_orig_list.append(s.pose.get_origin())
+                g_targ_list.append(np.array(s.metadata.gps_position.value, dtype=np.float64))
+        g_orig = np.array(g_orig_list, dtype=np.float64) if g_orig_list else None
+        g_targ = np.array(g_targ_list, dtype=np.float64) if g_targ_list else None
+
+        best_A, best_b, best_deg, _ = score_collinear_axis_rotation(
+            Cs, Rs, points_world=pts_sample, gps_origins=g_orig, gps_targets=g_targ
+        )
+        if best_deg != 0:
+            align.apply_similarity(reconstruction, 1.0, best_A, best_b)
+            if base_res is not None:
+                s0, A0, b0 = base_res
+                return s0, best_A @ A0, best_A @ b0 + best_b
+        return base_res
+
+    def hardened_align_reconstruction(
+        reconstruction, gcp, config, use_gps=True, bias_override=False
+    ):
+        gpts = [
+            np.array(s.metadata.gps_position.value, dtype=np.float64)
+            for s in reconstruction.shots.values()
+            if s.metadata.gps_position.has_value
+        ]
+        perp_rms, ev_ratio = _gps_cloud_perp_rms(gpts)
+        has_full_gcp = bool(gcp) and len(gcp) >= 3
+        collinear = (not has_full_gcp) and (
+            (len(gpts) < 3) or (perp_rms < 4.0) or (ev_ratio > 100.0)
+        )
+
+        if collinear:
+            stats["collinear_align_guards"] += 1
+            cfg_safe = dict(config)
+            cfg_safe["align_method"] = "orientation_prior"
+            cfg_safe["align_orientation_prior"] = "no_roll"
+            res = orig_align_reconstruction(
+                reconstruction, gcp, cfg_safe, use_gps=use_gps, bias_override=bias_override
+            )
+            return _apply_collinear_upright_fix(reconstruction, res)
+
+        res = orig_align_reconstruction(
+            reconstruction, gcp, config, use_gps=use_gps, bias_override=bias_override
+        )
+        if len(reconstruction.shots) <= 25:
+            shots = list(reconstruction.shots.values())
+            Rs = [s.pose.get_rotation_matrix() for s in shots]
+            r12_med = float(np.median([R[1, 2] for R in Rs])) if Rs else 0.0
+            r22_med = float(np.median([R[2, 2] for R in Rs])) if Rs else 0.0
+            inverted = (r22_med > 0.0) or (r12_med > 0.15)
+            if not inverted and len(reconstruction.points) >= 20:
+                cz_med = float(np.median([s.pose.get_origin()[2] for s in shots]))
+                pz = np.fromiter(
+                    (p.coordinates[2] for p in reconstruction.points.values()),
+                    dtype=np.float64,
+                    count=len(reconstruction.points),
+                )
+                below_pct = 100.0 * float(np.mean(pz < cz_med - 5.0))
+                if below_pct < 50.0:
+                    inverted = True
+            if inverted:
+                stats["early_seed_align_fixes"] += 1
+                res = _apply_collinear_upright_fix(reconstruction, res)
+        return res
+
+    fast_bundle.__fast_recon_orig__ = orig_bundle  # type: ignore[attr-defined]
+    fast_bundle_local.__fast_recon_orig__ = orig_bundle_local  # type: ignore[attr-defined]
+    fast_retriangulate.__fast_recon_orig__ = orig_retriangulate  # type: ignore[attr-defined]
+    fast_triangulate_shot_features.__fast_recon_orig__ = orig_tri_shot  # type: ignore[attr-defined]
+    hardened_compute_image_pairs.__fast_recon_orig__ = orig_compute_image_pairs  # type: ignore[attr-defined]
+    hardened_two_view_reconstruction_plane_based.__fast_recon_orig__ = orig_two_view_plane  # type: ignore[attr-defined]
+    hardened_bootstrap_reconstruction.__fast_recon_orig__ = orig_bootstrap  # type: ignore[attr-defined]
+    hardened_align_reconstruction.__fast_recon_orig__ = orig_align_reconstruction  # type: ignore[attr-defined]
+
     rec_mod.bundle = fast_bundle
     rec_mod.bundle_local = fast_bundle_local
     rec_mod.remove_outliers = fast_remove_outliers
@@ -1057,6 +1640,10 @@ def install_fast_reconstruct_hooks(data: Any, tracks_manager: Any) -> Dict[str, 
     rec_mod.reconstructed_points_for_images = fast_reconstructed_points_for_images
     rec_mod.resect = fast_resect
     rec_mod._pair_reconstructability_arguments = fast_pair_reconstructability_arguments
+    rec_mod.compute_image_pairs = hardened_compute_image_pairs
+    rec_mod.two_view_reconstruction_plane_based = hardened_two_view_reconstruction_plane_based
+    rec_mod.bootstrap_reconstruction = hardened_bootstrap_reconstruction
+    rec_mod.align_reconstruction = hardened_align_reconstruction
     return stats
 
 
@@ -1084,7 +1671,8 @@ def run_fast_reconstruct(opensfm_dir: str) -> Dict[str, Any]:
     stats["total_sec"] = total_sec
     logger.info(
         "fast_reconstruct done in %.2fs | retri=%d (%.2fs), tri_shot=%d (%.2fs), "
-        "remove_outliers=%d (%.2fs), resect=%d (%.2fs), recon_pts=%d (%.2fs), cpp=%s",
+        "remove_outliers=%d (%.2fs), resect=%d (%.2fs), recon_pts=%d (%.2fs), "
+        "rerank=%d, plane_tie=%d, dual_rej=%d, collin_align=%d, seed_fix=%d, cpp=%s",
         total_sec,
         stats["retriangulate_calls"],
         stats["retriangulate_sec"],
@@ -1096,6 +1684,11 @@ def run_fast_reconstruct(opensfm_dir: str) -> Dict[str, Any]:
         stats["resect_sec"],
         stats["recon_pts_calls"],
         stats["recon_pts_sec"],
+        stats["bootstrap_pairs_reranked"],
+        stats["plane_dual_tiebreaks"],
+        stats["bootstrap_dual_rejected"],
+        stats["collinear_align_guards"],
+        stats["early_seed_align_fixes"],
         stats["cpp_enabled"],
     )
     return stats

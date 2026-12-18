@@ -739,3 +739,369 @@ def test_runner_stage8_and_stage10_openmvs_flow_and_provenance(tmp_path: Path, m
     assert prov["texrecon_datacost_summary"]["nnz"] == 123
     assert prov["radiometric_norm_summary"]["active_views"] == 10
     assert prov["atlas_repack_summary"]["repacked_atlases"] == 20
+
+
+# ---------------------------------------------------------------------------
+# 4. Hardened Dense + Mesh Trimming Tests (Kokav Forensic Audit Fixes)
+# ---------------------------------------------------------------------------
+def _write_fake_recon_json(path: Path, cam_centers: np.ndarray) -> None:
+    """Write a minimal OpenSfM reconstruction.json with identity-rotated cameras at `cam_centers`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shots = {}
+    for i, c in enumerate(cam_centers):
+        # For R = I, C = -R^T t => t = -C
+        shots[f"img_{i:04d}.jpg"] = {
+            "rotation": [0.0, 0.0, 0.0],
+            "translation": [-float(c[0]), -float(c[1]), -float(c[2])],
+        }
+    path.write_text(json.dumps([{"shots": shots, "points": {}}]), encoding="utf-8")
+
+
+def _write_rich_binary_ply_points(path: Path, xyz: np.ndarray, rgb: np.ndarray, views: np.ndarray) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    dt = np.dtype([
+        ("x", "<f4"), ("y", "<f4"), ("z", "<f4"),
+        ("red", "u1"), ("green", "u1"), ("blue", "u1"),
+        ("views", "u1"),
+    ])
+    arr = np.empty(len(xyz), dtype=dt)
+    arr["x"] = xyz[:, 0]
+    arr["y"] = xyz[:, 1]
+    arr["z"] = xyz[:, 2]
+    arr["red"] = rgb[:, 0]
+    arr["green"] = rgb[:, 1]
+    arr["blue"] = rgb[:, 2]
+    arr["views"] = views
+    hdr = (
+        "ply\n"
+        "format binary_little_endian 1.0\n"
+        f"element vertex {len(arr)}\n"
+        "property float32 x\nproperty float32 y\nproperty float32 z\n"
+        "property uint8 red\nproperty uint8 green\nproperty uint8 blue\n"
+        "property uint8 views\n"
+        "end_header\n"
+    ).encode("ascii")
+    with path.open("wb") as fp:
+        fp.write(hdr)
+        arr.tofile(fp)
+
+
+def test_trim_mesh_camera_altitude_ceiling_and_takeoff_resilience(tmp_path: Path):
+    """Auto-discovered reconstruction.json enforces cruise camera ceiling while ignoring low takeoff shots."""
+    odm_in = tmp_path / "odm_input"
+    # Ground terrain [0..160] x [0..160] at z=100 m + sky-ghost point cloud points at z=190..230 m
+    px, py = np.meshgrid(
+        np.arange(0.0, 161.0, 2.0, dtype=np.float32),
+        np.arange(0.0, 161.0, 2.0, dtype=np.float32),
+    )
+    gnd_pts = np.stack([px.ravel(), py.ravel(), np.full(px.size, 100.0, dtype=np.float32)], axis=1)
+    sky_pts = np.stack([
+        px.ravel()[::8],
+        py.ravel()[::8],
+        np.full(len(px.ravel()[::8]), 210.0, dtype=np.float32),
+    ], axis=1)
+    pc_ply = odm_in / "odm_filterpoints" / "point_cloud.ply"
+    _write_binary_ply_points(pc_ply, np.vstack([gnd_pts, sky_pts]))
+
+    # Cruise cameras at z=185 m across [0..160] + ONE low takeoff shot at (20, 20, 112 m)
+    cx, cy = np.meshgrid(np.arange(10.0, 155.0, 20.0), np.arange(10.0, 155.0, 20.0))
+    cams = np.column_stack([cx.ravel(), cy.ravel(), np.full(cx.size, 185.0)])
+    cams = np.vstack([cams, np.array([[20.0, 20.0, 112.0]])])
+    _write_fake_recon_json(odm_in / "opensfm" / "undistorted" / "reconstruction.json", cams)
+
+    # Primary ground mesh (z=100 m, plus a 10 m tall tree at (20, 20, z=110 m) right near takeoff!)
+    v_main, f_main = _build_grid_mesh(41, 41, x0=0.0, y0=0.0, step=4.0, z_base=100.0)
+    near_tree = (np.abs(v_main[:, 0] - 20.0) <= 6.0) & (np.abs(v_main[:, 1] - 20.0) <= 6.0)
+    v_main[near_tree, 2] = 110.0
+
+    # Floating sky-ghost shell above drone altitude (z=210 m, 600+ faces -> would survive old min_component_faces!)
+    v_sky, f_sky = _build_grid_mesh(20, 20, x0=40.0, y0=40.0, step=3.0, z_base=210.0)
+    f_sky = f_sky[:, ::-1] + len(v_main)  # upside-down normals too
+
+    in_mesh = odm_in / "odm_meshing" / "raw.ply"
+    out_mesh = odm_in / "odm_meshing" / "trimmed.ply"
+    openmvs_mesh.write_binary_ply_mesh(in_mesh, np.vstack([v_main, v_sky]), np.vstack([f_main, f_sky]))
+
+    rep = openmvs_mesh.trim_mesh_outer_skirt(in_mesh, pc_ply, out_mesh)
+    assert rep["camera_ceiling_applied"] is True
+    assert rep["camera_count"] == len(cams)
+    # 100% of sky-ghost shell stripped; 100% of ground + tree near takeoff preserved!
+    assert rep["out_faces"] == len(f_main)
+    assert rep["z_max_before"] == pytest.approx(210.0, abs=1e-2)
+    assert rep["z_max_after"] == pytest.approx(110.0, abs=1e-2)
+    assert rep["components_kept"] == 1
+
+
+def test_trim_mesh_smart_component_rejection_and_legitimate_island_preservation(tmp_path: Path):
+    """Smart component filter rejects inverted, high, and small overlapping shells while keeping legitimate islands."""
+    # Point cloud covers two non-overlapping terrain patches:
+    #   Patch A (primary): [0..160] x [0..160] at z=100 m
+    #   Patch B (legitimate terrain island): [176..230] x [0..60] at z=100 m (within close_radius_m=16 so in main_comp!)
+    px1, py1 = np.meshgrid(np.arange(0.0, 161.0, 2.0, dtype=np.float32), np.arange(0.0, 161.0, 2.0, dtype=np.float32))
+    px2, py2 = np.meshgrid(np.arange(176.0, 231.0, 2.0, dtype=np.float32), np.arange(0.0, 61.0, 2.0, dtype=np.float32))
+    pc_xyz = np.vstack([
+        np.stack([px1.ravel(), py1.ravel(), np.full(px1.size, 100.0, dtype=np.float32)], axis=1),
+        np.stack([px2.ravel(), py2.ravel(), np.full(px2.size, 100.0, dtype=np.float32)], axis=1),
+    ])
+    pc_ply = tmp_path / "pc.ply"
+    _write_binary_ply_points(pc_ply, pc_xyz)
+
+    # 1. Primary terrain component (40x40 cells -> 3200 faces, 25,600 m2)
+    v_prim, f_prim = _build_grid_mesh(41, 41, x0=0.0, y0=0.0, step=4.0, z_base=100.0)
+    verts_list = [v_prim]
+    faces_list = [f_prim]
+    off = len(v_prim)
+
+    # 2. Legitimate non-overlapping terrain island (18x18 cells -> 648 faces >= 500, upward, z=100 m, non-overlapping!)
+    v_legit, f_legit = _build_grid_mesh(19, 19, x0=176.0, y0=4.0, step=2.8, z_base=100.0)
+    verts_list.append(v_legit)
+    faces_list.append(f_legit + off)
+    off += len(v_legit)
+
+    # 3. Upside-down floating shell (18x18 cells -> 648 faces >= 500, inverted normals, z=104 m -> within z_ceil!)
+    v_inv, f_inv = _build_grid_mesh(19, 19, x0=10.0, y0=10.0, step=1.5, z_base=104.0)
+    verts_list.append(v_inv)
+    faces_list.append(f_inv[:, ::-1] + off)
+    off += len(v_inv)
+
+    # 4. Small overlapping duplicate upward sheet (18x18 cells -> 648 faces >= 500, area=100 m2 < 2% of 28,000 m2, 100% XY overlap)
+    v_dup, f_dup = _build_grid_mesh(19, 19, x0=80.0, y0=80.0, step=0.5, z_base=103.0)
+    verts_list.append(v_dup)
+    faces_list.append(f_dup + off)
+    off += len(v_dup)
+
+    # 5. High floating upward shell (18x18 cells -> 648 faces >= 500, z=125 m > ground+20 m; raise above_max_m so z_ceil lets it reach comp filter)
+    v_hi, f_hi = _build_grid_mesh(19, 19, x0=110.0, y0=20.0, step=1.5, z_base=125.0)
+    verts_list.append(v_hi)
+    faces_list.append(f_hi + off)
+
+    in_mesh = tmp_path / "in.ply"
+    out_mesh = tmp_path / "out.ply"
+    openmvs_mesh.write_binary_ply_mesh(in_mesh, np.vstack(verts_list), np.vstack(faces_list))
+
+    rep = openmvs_mesh.trim_mesh_outer_skirt(
+        in_mesh,
+        pc_ply,
+        out_mesh,
+        above_max_m=30.0,
+        min_component_faces=500,
+    )
+    assert rep["components_kept"] == 2  # Primary + legitimate non-overlapping island!
+    assert rep["rejected_components_by_reason"]["inverted_normals"] == 1
+    assert rep["rejected_components_by_reason"]["overlapping_sheet"] == 1
+    assert rep["rejected_components_by_reason"]["high_above_ground"] == 1
+    assert rep["out_faces"] == len(f_prim) + len(f_legit)
+
+
+def test_trim_mesh_tighter_max_edge_deletes_boundary_and_bisects_interior_flat(tmp_path: Path):
+    """Default max_edge_m=12m deletes outer >12m spanning tris and conformingly bisects manifold interior flat tris."""
+    px, py = np.meshgrid(np.arange(0.0, 121.0, 2.0, dtype=np.float32), np.arange(0.0, 121.0, 2.0, dtype=np.float32))
+    pc_xyz = np.stack([px.ravel(), py.ravel(), np.full(px.size, 100.0, dtype=np.float32)], axis=1)
+    pc_ply = tmp_path / "pc.ply"
+    _write_binary_ply_points(pc_ply, pc_xyz)
+
+    # Manifold 7x7 grid with step=20 m -> interior faces have 20*sqrt(2)=28.3 m > 12 m edges,
+    # outer border faces have boundary edges -> interior flat faces get bisected cleanly, outer rim deleted!
+    # Better: build a 120x120 grid with coarse 16 m interior cell surrounded by 6 m rim so deep interior faces are manifold & >12m
+    xs = np.array([0, 6, 12, 18, 24, 30, 46, 62, 78, 94, 100, 106, 112, 120], dtype=np.float32)
+    ys = xs.copy()
+    xx, yy = np.meshgrid(xs, ys)
+    verts = np.stack([xx.ravel(), yy.ravel(), np.full(xx.size, 100.0, dtype=np.float32)], axis=1)
+    nx = len(xs)
+    faces = []
+    for j in range(nx - 1):
+        for i in range(nx - 1):
+            v00 = j * nx + i
+            v10 = j * nx + i + 1
+            v01 = (j + 1) * nx + i
+            v11 = (j + 1) * nx + i + 1
+            faces.append((v00, v10, v11))
+            faces.append((v00, v11, v01))
+    faces_arr = np.asarray(faces, dtype=np.int32)
+
+    # Also add an outer boundary-bridging 20 m triangle near the rim
+    v_bnd = np.array([[0.0, 0.0, 100.0], [20.0, 0.0, 100.0], [0.0, 10.0, 100.0]], dtype=np.float32)
+    off = len(verts)
+    f_bnd = np.array([[off, off + 1, off + 2]], dtype=np.int32)
+
+    in_mesh = tmp_path / "in.ply"
+    out_mesh = tmp_path / "out.ply"
+    openmvs_mesh.write_binary_ply_mesh(in_mesh, np.vstack([verts, v_bnd]), np.vstack([faces_arr, f_bnd]))
+
+    rep = openmvs_mesh.trim_mesh_outer_skirt(in_mesh, pc_ply, out_mesh, max_edge_m=12.0, min_component_faces=50)
+    assert rep["trimmed_by_max_edge_faces"] >= 1
+    assert rep["subdivided_interior_long_edge_faces"] > 0
+
+    diag = openmvs_mesh.compute_mesh_diagnostics(out_mesh)
+    assert diag["max_edge_m"] <= 12.0 + 1e-3
+    assert diag["down_normal_area_pct"] == 0.0
+    # Verify watertight conforming split: 0 non-manifold edges!
+    from scene_recon.region.odm_v2.mesh_quality import compute_mesh_topology
+
+    vo, fo = read_ply_mesh(out_mesh)
+    topo = compute_mesh_topology(vo, fo)
+    assert topo["n_nonmanifold_edges"] == 0
+
+
+def test_build_openmvs_mesh_reuses_unified_dense_mvs_and_logs_intermediate_stats(tmp_path: Path):
+    """When Stage 7 wrote scene_dense_full.mvs, Stage 8 reuses it (skipping DensifyPointCloud) and logs intermediate_stats."""
+    ws = tmp_path / "ws"
+    mvs_dir = ws / "odm_input" / "opensfm" / "undistorted" / "openmvs"
+    (mvs_dir / "depthmaps").mkdir(parents=True)
+    (mvs_dir / "scene.mvs").write_bytes(b"MVS")
+    (mvs_dir / "depthmaps" / "depth0000.dmap").write_bytes(b"DMAP")
+    # Pre-built unified dense archive from run_openmvs_dense.py
+    (mvs_dir / "scene_dense_full.mvs").write_bytes(b"UNIFIED_DENSE_MVS_ARCHIVE")
+
+    pc_xyz = np.stack(
+        list(
+            np.meshgrid(
+                np.arange(0.0, 41.0, 2.0, dtype=np.float32),
+                np.arange(0.0, 41.0, 2.0, dtype=np.float32),
+            )
+        )
+        + [np.full((21, 21), 50.0, dtype=np.float32)],
+        axis=-1,
+    ).reshape(-1, 3)
+    _write_binary_ply_points(ws / "odm_input" / "odm_filterpoints" / "point_cloud.ply", pc_xyz)
+
+    calls: list[tuple[str, list[str]]] = []
+
+    def fake_docker(image, workspace, inner_cmd, *, entrypoint, gpus, memory, log_path):
+        calls.append((entrypoint, inner_cmd))
+        work_host = ws / ".tmp" / "openmvs_mesh"
+        if entrypoint == openmvs_mesh.OPENMVS_RECONSTRUCT_BIN:
+            (work_host / "graphcut.mvs").write_bytes(b"GC_MVS")
+            v, f = _build_grid_mesh(25, 25, x0=0.0, y0=0.0, step=1.5, z_base=50.0)
+            openmvs_mesh.write_binary_ply_mesh(work_host / "graphcut.ply", v, f)
+        elif entrypoint == openmvs_mesh.OPENMVS_REFINE_BIN:
+            (work_host / "refined_L1.mvs").write_bytes(b"REF_MVS")
+            v, f = _build_grid_mesh(25, 25, x0=0.0, y0=0.0, step=1.5, z_base=50.0)
+            openmvs_mesh.write_binary_ply_mesh(work_host / "refined_L1.ply", v, f)
+
+    summary = openmvs_mesh.build_openmvs_mesh(
+        ws,
+        target_faces=1000,
+        refine_mesh=True,
+        trim_outer_skirt=True,
+        cleanup_intermediates=True,
+        docker_exec=fake_docker,
+    )
+    # DensifyPointCloud MUST be skipped because scene_dense_full.mvs was reused!
+    assert [c[0] for c in calls] == [
+        openmvs_mesh.OPENMVS_RECONSTRUCT_BIN,
+        openmvs_mesh.OPENMVS_REFINE_BIN,
+    ]
+    assert "/datasets/odm_input/opensfm/undistorted/openmvs/scene_dense_full.mvs" in calls[0][1]
+    assert summary["reused_dense_mvs"] == str(mvs_dir / "scene_dense_full.mvs")
+    # Intermediate diagnostics recorded BEFORE cleanup_intermediates removed .tmp/openmvs_mesh!
+    assert not (ws / ".tmp" / "openmvs_mesh").exists()
+    istats = summary["intermediate_stats"]
+    for stage in ("graphcut", "graphcut_taubin", "refined_L1"):
+        assert stage in istats
+        for key in (
+            "n_verts",
+            "n_faces",
+            "z_p01",
+            "z_p50",
+            "z_p99",
+            "z_max",
+            "down_normal_area_pct",
+            "huge_tri_gt5m_area_pct",
+            "max_edge_m",
+            "n_components",
+        ):
+            assert key in istats[stage]
+    assert summary["final_mesh_stats"]["n_faces"] == 24 * 24 * 2
+
+
+def test_run_openmvs_dense_subscene_failure_triggers_unified_fallback_and_ceiling_filter(tmp_path: Path):
+    """Failed sub-scene tile triggers automatic unified DensifyPointCloud fallback + camera ceiling filter."""
+    import subprocess
+    from scene_recon.region.odm_v2 import run_openmvs_dense as rod
+
+    odm_in = tmp_path / "odm_input"
+    mvs_dir = odm_in / "opensfm" / "undistorted" / "openmvs"
+    dmaps_dir = mvs_dir / "depthmaps"
+    dmaps_dir.mkdir(parents=True)
+    (mvs_dir / "scene.mvs").write_bytes(b"SCENE_MVS")
+    (dmaps_dir / "depth0000.dmap").write_bytes(b"DMAP")
+
+    # Cruise cameras at z=185 m
+    cams = np.array([[0.0, 0.0, 185.0], [50.0, 0.0, 185.0], [0.0, 50.0, 185.0], [50.0, 50.0, 185.0]])
+    _write_fake_recon_json(odm_in / "opensfm" / "undistorted" / "reconstruction.json", cams)
+
+    def _make_cloud(path: Path, n_gnd: int, n_sky: int) -> None:
+        g_xyz = np.column_stack([
+            np.linspace(0.0, 50.0, n_gnd),
+            np.linspace(0.0, 50.0, n_gnd),
+            np.full(n_gnd, 100.0),
+        ]).astype(np.float32)
+        s_xyz = np.column_stack([
+            np.linspace(5.0, 45.0, n_sky),
+            np.linspace(5.0, 45.0, n_sky),
+            np.full(n_sky, 210.0),
+        ]).astype(np.float32)
+        xyz = np.vstack([g_xyz, s_xyz]) if n_sky > 0 else g_xyz
+        rgb = np.full((len(xyz), 3), 128, dtype=np.uint8)
+        views = np.full(len(xyz), 4, dtype=np.uint8)
+        _write_rich_binary_ply_points(path, xyz, rgb, views)
+
+    invoked: list[list[str]] = []
+
+    def fake_run(cmd: list[str]) -> None:
+        invoked.append(list(cmd))
+        if "--fusion-mode" in cmd:
+            return
+        if "--sub-scene-area" in cmd and cmd[cmd.index("--sub-scene-area") + 1] != "0":
+            # Emit 3 sub-scenes; scene_0001.mvs will fail fusion!
+            (mvs_dir / "scene_0000.mvs").write_bytes(b"TILE0" * 100)
+            (mvs_dir / "scene_0001.mvs").write_bytes(b"BAD")
+            (mvs_dir / "scene_0002.mvs").write_bytes(b"TILE2" * 100)
+            return
+        if "-o" in cmd and cmd[cmd.index("-o") + 1].endswith("scene_dense_full.mvs"):
+            # Unified fallback fusion writes both scene_dense_full.mvs and scene_dense_full.ply (with 900 ground + 100 sky pts)
+            (mvs_dir / "scene_dense_full.mvs").write_bytes(b"UNIFIED_MVS_ARCHIVE")
+            _make_cloud(mvs_dir / "scene_dense_full.ply", n_gnd=900, n_sky=100)
+            return
+        # Per-tile fusion
+        sf = Path(cmd[1])
+        if sf.name == "scene_0001.mvs":
+            raise subprocess.CalledProcessError(1, cmd)
+        _make_cloud(sf.with_name(sf.stem + "_dense.ply"), n_gnd=300, n_sky=0)
+        sf.with_name(sf.stem + "_dense.mvs").write_bytes(b"TILE_DENSE_MVS")
+
+    sum_path = tmp_path / "openmvs_dense_summary.json"
+    ap = rod.build_arg_parser()
+    args = ap.parse_args([
+        "--openmvs-dir", str(mvs_dir),
+        "--depthmap-resolution", "1280",
+        "--summary-json", str(sum_path),
+    ])
+    summary = rod.run_dense_pipeline(args, run_cmd_fn=fake_run, densify_bin="/fake/DensifyPointCloud")
+
+    assert summary["subscenes_total"] == 3
+    assert summary["failed_subscenes"] == ["scene_0001.mvs"]
+    assert summary["used_unified_fallback"] is True
+    assert summary["subscenes_merged"] == 1
+    assert summary["unified_dense_mvs"] == str(mvs_dir / "scene_dense_full.mvs")
+    assert (mvs_dir / "scene_dense_full.mvs").is_file()
+    # Camera ceiling filter stripped all 100 sky-ghost points (10%) and kept all 900 ground points!
+    assert summary["ceiling_filter_applied"] is True
+    assert summary["ceiling_stripped_pts"] == 100
+    assert summary["ceiling_stripped_pct"] == pytest.approx(10.0, abs=1e-3)
+    assert summary["raw_vertices"] == 900
+    assert summary["filtered_vertices"] == 900
+    assert rod.ply_vertex_count(mvs_dir / "scene_dense.ply") == 900
+    assert rod.ply_vertex_count(mvs_dir / "scene_dense_dense_filtered.ply") == 900
+
+    # Verify --no-unified-fallback refuses to silently skip a failed tile
+    args_strict = ap.parse_args([
+        "--openmvs-dir", str(mvs_dir),
+        "--depthmap-resolution", "1280",
+        "--no-unified-fallback",
+        "--summary-json", str(sum_path),
+    ])
+    with pytest.raises(RuntimeError, match="scene_0001.mvs"):
+        rod.run_dense_pipeline(args_strict, run_cmd_fn=fake_run, densify_bin="/fake/DensifyPointCloud")
+
