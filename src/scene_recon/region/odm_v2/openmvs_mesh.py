@@ -1183,6 +1183,30 @@ def _resolve_dense_res_args(depthmap_resolution: int, max_dim: int = 1920) -> tu
     return 0, dres
 
 
+def resolve_trim_point_cloud(odm_input: Path | str) -> Path:
+    """Resolve the reference point cloud for `trim_mesh_outer_skirt`.
+
+    Prefers the camera-ceiling-cleaned OpenMVS dense cloud
+    (`opensfm/undistorted/openmvs/scene_dense.ply`) whenever it exists and is non-empty so
+    statistical kNN pruning in `odm_filterpoints` cannot erase valid low-density
+    (1-6 pts/m^2) ground patches from the trim footprint. `estimate_ground_and_footprint`
+    already applies camera-altitude ceiling filtering, per-cell p05 ground estimation,
+    3x3 median filtering, and 60 m morphological opening, so it does not rely on FPCFilter
+    for outlier rejection. Falls back to `odm_filterpoints/point_cloud.ply` only when
+    `scene_dense.ply` is absent.
+    """
+    root = Path(odm_input)
+    dense_ply = root / "opensfm" / "undistorted" / "openmvs" / "scene_dense.ply"
+    if dense_ply.is_file() and dense_ply.stat().st_size > 0:
+        return dense_ply
+    filt_ply = root / "odm_filterpoints" / "point_cloud.ply"
+    if filt_ply.is_file() and filt_ply.stat().st_size > 0:
+        return filt_ply
+    raise FileNotFoundError(
+        f"Missing reference point cloud for skirt trim: checked {dense_ply} and {filt_ply}"
+    )
+
+
 def build_openmvs_mesh(
     workspace: Path | str,
     *,
@@ -1485,9 +1509,7 @@ def build_openmvs_mesh(
     trim_summary: dict[str, Any] | None = None
     t3 = time.monotonic()
     if trim_outer_skirt:
-        pc_ply = odm_input / "odm_filterpoints" / "point_cloud.ply"
-        if not pc_ply.is_file():
-            raise FileNotFoundError(f"Missing filtered point cloud for skirt trim: {pc_ply}")
+        pc_ply = resolve_trim_point_cloud(odm_input)
         trim_summary = trim_mesh_outer_skirt(
             raw_mesh_ply,
             pc_ply,

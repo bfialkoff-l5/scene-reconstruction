@@ -205,6 +205,271 @@ def _slugify_variant(text: str) -> str:
     return s or "odm_v2_main"
 
 
+_STANDALONE_4K_RE = re.compile(r"(?<![0-9×xX])(?<![×xX] )\b4K\b")
+
+
+def count_textured_atlases(workspace: Path | str) -> int:
+    """Count `odm_textured_model_geo_material*_map_Kd.png` texture atlases under `workspace` or `odm_input`."""
+    root = Path(workspace)
+    for tex_dir in (root / "odm_input" / "odm_texturing", root / "odm_texturing"):
+        if tex_dir.is_dir():
+            return sum(
+                1
+                for p in tex_dir.glob("odm_textured_model_geo_material*_map_Kd.png")
+                if p.is_file()
+            )
+    return 0
+
+
+def format_review_label_with_atlas_count(label: str, workspace: Path | str) -> str:
+    """Format a WebODM task display label with the exact `N×4K` texture atlas count.
+
+    Counts `odm_input/odm_texturing/odm_textured_model_geo_material*_map_Kd.png` (or
+    `odm_texturing/...` if `odm_input` is passed directly).
+
+    When `n_atlases > 0`:
+      - Replaces `{n_atlases}` with `str(n_atlases)` if present.
+      - Else replaces standalone `4K` (not already preceded by a digit or `×`/`x`) with
+        `f"{n_atlases}×4K"`.
+    """
+    if not label:
+        return label
+    n_atlases = count_textured_atlases(workspace)
+    if n_atlases <= 0:
+        return label
+    if "{n_atlases}" in label:
+        return label.replace("{n_atlases}", str(n_atlases))
+    return _STANDALONE_4K_RE.sub(f"{n_atlases}×4K", label)
+
+
+def _run_webapp_django_shell(
+    rev_dir: Path,
+    inline_script: str,
+    *,
+    env_vars: Mapping[str, str],
+) -> subprocess.CompletedProcess[str]:
+    cmd = [
+        "docker", "compose", "-f", str(rev_dir / "compose.yml"),
+        "exec", "-T",
+    ]
+    for k, v in env_vars.items():
+        cmd += ["-e", f"{k}={v}"]
+    cmd += ["webapp", "python", "manage.py", "shell", "-c", inline_script]
+    proc = subprocess.run(cmd, cwd=str(rev_dir), capture_output=True, text=True)
+    if proc.returncode != 0 and "permission denied" in (proc.stderr or "").lower():
+        proc = subprocess.run(["sudo", *cmd], cwd=str(rev_dir), capture_output=True, text=True)
+    return proc
+
+
+def _parse_trailing_json(stdout: str, default: Mapping[str, Any]) -> dict[str, Any]:
+    for line_idx in range(len(stdout) - 1, -1, -1):
+        if stdout[line_idx] == "{":
+            try:
+                parsed = json.loads(stdout[line_idx:])
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                continue
+    return dict(default)
+
+
+def ensure_reference_ortho_task(
+    site: str,
+    reference_ortho_gpkg: Path | str | None,
+    *,
+    review_dir: Path | str = DEFAULT_REVIEW_DIR,
+    site_label: Optional[str] = None,
+    project_pk: Optional[int] = None,
+) -> dict[str, Any]:
+    """Idempotently import a site's reference orthophoto as a WebODM COG task (`tasks.reference`).
+
+    Does nothing (preserving any existing reference task untouched) if:
+      - `reference_ortho_gpkg` is omitted or does not exist on disk,
+      - `review_dir` does not exist or has no `compose.yml`,
+      - `<site>.json` or `sites.json` already contains a `tasks.reference` entry, or
+      - the WebODM Project already contains a `01 · Reference ortho` task in Django DB.
+    """
+    if not reference_ortho_gpkg:
+        return {"status": "skipped", "reason": "no reference_ortho_gpkg provided"}
+
+    ref_path = Path(reference_ortho_gpkg).resolve()
+    if not ref_path.is_file():
+        return {"status": "skipped", "reason": f"reference ortho not found: {ref_path}"}
+
+    rev_dir = Path(review_dir).resolve()
+    if not rev_dir.is_dir() or not (rev_dir / "compose.yml").is_file():
+        return {"status": "skipped", "reason": f"WebODM review dir not found: {rev_dir}"}
+
+    media_root = rev_dir / "data" / "media"
+    catalog_dir = media_root / "review-sites"
+    catalog_dir.mkdir(parents=True, exist_ok=True)
+
+    # Fast host-side idempotency check against <site>.json and sites.json
+    site_rec_path = catalog_dir / f"{site}.json"
+    if site_rec_path.is_file():
+        try:
+            site_rec = json.loads(site_rec_path.read_text(encoding="utf-8"))
+            if project_pk is None and site_rec.get("project") is not None:
+                project_pk = int(site_rec["project"])
+            existing_ref = (site_rec.get("tasks") or {}).get("reference")
+            if isinstance(existing_ref, Mapping) and existing_ref.get("id"):
+                return {
+                    "status": "already_exists",
+                    "reason": "site manifest already has tasks.reference",
+                    "site": site,
+                    "project": project_pk,
+                    "task": str(existing_ref["id"]),
+                    "name": existing_ref.get("name"),
+                }
+        except Exception:
+            pass
+
+    sites_json_path = catalog_dir / "sites.json"
+    if sites_json_path.is_file():
+        try:
+            sites_data = json.loads(sites_json_path.read_text(encoding="utf-8"))
+            for rec in sites_data.get("sites") or []:
+                if isinstance(rec, Mapping) and rec.get("site") == site:
+                    if project_pk is None and rec.get("project") is not None:
+                        project_pk = int(rec["project"])
+                    existing_ref = (rec.get("tasks") or {}).get("reference")
+                    if isinstance(existing_ref, Mapping) and existing_ref.get("id"):
+                        return {
+                            "status": "already_exists",
+                            "reason": "sites.json already has tasks.reference",
+                            "site": site,
+                            "project": project_pk,
+                            "task": str(existing_ref["id"]),
+                            "name": existing_ref.get("name"),
+                        }
+        except Exception:
+            pass
+
+    s_label = site_label or site.capitalize()
+    ref_name = f"01 · Reference ortho — {ref_path.name}"
+
+    staging_root = media_root / "_staging_import"
+    staging_root.mkdir(parents=True, exist_ok=True)
+    stage_name = f"{_slugify_variant(site)}_reference"
+    stage_dir = staging_root / stage_name
+    if stage_dir.exists():
+        shutil.rmtree(stage_dir)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    spec_path = staging_root / f"spec_{stage_name}.json"
+
+    try:
+        staged_ref = stage_dir / ref_path.name
+        try:
+            os.link(ref_path, staged_ref)
+        except OSError:
+            shutil.copy2(ref_path, staged_ref)
+
+        spec = {
+            "site": site,
+            "site_label": s_label,
+            "project": project_pk,
+            "name": ref_name,
+            "staged_source": f"/webodm/app/media/_staging_import/{stage_name}/{ref_path.name}",
+            "original_source": str(ref_path),
+        }
+        spec_path.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
+
+        inline_script = "\n".join([
+            "import json, os, subprocess, time",
+            "from pathlib import Path",
+            "from django.conf import settings",
+            "from django.contrib.auth.models import User",
+            "from app.models import Project, Task",
+            "from app import pending_actions",
+            "from nodeodm import status_codes",
+            "from worker.tasks import process_task",
+            "sp = Path(os.environ['REVIEW_REF_IMPORT_SPEC'])",
+            "spec = json.loads(sp.read_text())",
+            "cat = Path(settings.MEDIA_ROOT) / 'review-sites'",
+            "cat.mkdir(parents=True, exist_ok=True)",
+            "rec_path = cat / (spec['site'] + '.json')",
+            "if spec.get('project'):",
+            "    project = Project.objects.get(pk=spec['project'])",
+            "elif rec_path.exists():",
+            "    project = Project.objects.get(pk=json.loads(rec_path.read_text())['project'])",
+            "else:",
+            "    owner = User.objects.filter(username='admin').first() or User.objects.filter(is_superuser=True).first() or User.objects.first()",
+            "    project, _ = Project.objects.get_or_create(name=spec['site_label'], defaults={'owner': owner})",
+            "existing = Task.objects.filter(project=project, name__startswith='01 \\u00b7 Reference ortho', partial=False).first()",
+            "if existing is not None:",
+            "    print(json.dumps({'status': 'already_exists', 'project': project.pk, 'task': str(existing.pk), 'name': existing.name}), flush=True)",
+            "else:",
+            "    task = Task.objects.create(project=project, name=spec['name'], auto_processing_node=False, partial=True, import_url='file://external')",
+            "    try:",
+            "        task.create_task_directories()",
+            "        ortho = Path(task.assets_path('odm_orthophoto', 'odm_orthophoto.tif'))",
+            "        ortho.parent.mkdir(parents=True, exist_ok=True)",
+            "        subprocess.run(['gdal_translate', '-of', 'COG', '-co', 'COMPRESS=DEFLATE', '-co', 'NUM_THREADS=2', '-co', 'BIGTIFF=IF_SAFER', spec['staged_source'], str(ortho)], check=True)",
+            "        provenance = {'source': spec['original_source'], 'viewer_only': True, 'notes': 'Reference orthophoto imported cleanly as COG; coordinates preserved.'}",
+            "        Path(task.assets_path('review-import.json')).write_text(json.dumps(provenance, indent=2))",
+            "        task.partial = False",
+            "        task.status = status_codes.RUNNING",
+            "        task.pending_action = pending_actions.IMPORT",
+            "        task.save()",
+            "    except Exception:",
+            "        task.delete()",
+            "        raise",
+            "    process_task.delay(str(task.pk))",
+            "    deadline = time.monotonic() + 1800",
+            "    while task.status != status_codes.COMPLETED:",
+            "        if task.last_error:",
+            "            raise RuntimeError(task.last_error)",
+            "        if time.monotonic() > deadline:",
+            "            raise TimeoutError('Reference ortho viewer import timed out')",
+            "        time.sleep(2)",
+            "        task.refresh_from_db()",
+            "    site_rec = json.loads(rec_path.read_text()) if rec_path.exists() else {'site': spec['site'], 'label': spec['site_label'], 'project': project.pk, 'tasks': {}}",
+            "    site_rec.setdefault('site', spec['site'])",
+            "    site_rec.setdefault('label', spec['site_label'])",
+            "    site_rec.setdefault('project', project.pk)",
+            "    ref_entry = {'id': str(task.pk), 'name': task.name, 'map': f'/map/project/{project.pk}/task/{task.pk}/', 'model': f'/3d/project/{project.pk}/task/{task.pk}/'}",
+            "    old_tasks = site_rec.get('tasks') or {}",
+            "    new_tasks = {'reference': ref_entry}",
+            "    for k, v in old_tasks.items():",
+            "        if k != 'reference':",
+            "            new_tasks[k] = v",
+            "    site_rec['tasks'] = new_tasks",
+            "    tmp_rec = rec_path.with_suffix('.json.tmp')",
+            "    tmp_rec.write_text(json.dumps(site_rec, indent=2))",
+            "    tmp_rec.replace(rec_path)",
+            "    base = ['eitan', 'bislah', 'dvira']",
+            "    extra = sorted(p.stem for p in cat.glob('*.json') if p.stem not in base and p.stem != 'sites' and not p.stem.endswith('-videos'))",
+            "    recs = [json.loads((cat / (n + '.json')).read_text()) for n in base + extra if (cat / (n + '.json')).exists()]",
+            "    tmp_sites = cat / 'sites.json.tmp'",
+            "    tmp_sites.write_text(json.dumps({'sites': recs}, indent=2))",
+            "    tmp_sites.replace(cat / 'sites.json')",
+            "    print(json.dumps({'status': 'imported', 'project': project.pk, 'task': str(task.pk), 'name': task.name, 'entry': ref_entry}), flush=True)",
+        ])
+
+        proc = _run_webapp_django_shell(
+            rev_dir,
+            inline_script,
+            env_vars={
+                "REVIEW_REF_IMPORT_SPEC": f"/webodm/app/media/_staging_import/spec_{stage_name}.json"
+            },
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"WebODM reference ortho import failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+            )
+
+        return _parse_trailing_json(
+            proc.stdout,
+            {"status": "imported", "stdout_tail": proc.stdout[-500:]},
+        )
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        try:
+            spec_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def publish_workspace_to_review_viewer(
     workspace: Path,
     site: str,
@@ -214,6 +479,7 @@ def publish_workspace_to_review_viewer(
     label: str = "",
     site_label: Optional[str] = None,
     publish_videos: bool = True,
+    reference_ortho_gpkg: Path | str | None = None,
 ) -> dict[str, Any]:
     """Publish 3D mesh, point cloud, 5 cm ortho, and flight videos into WebODM review stack.
 
@@ -234,7 +500,8 @@ def publish_workspace_to_review_viewer(
     videos_root.mkdir(parents=True, exist_ok=True)
 
     variant_key = _slugify_variant(variant)
-    display_label = label.strip() or f"ODM v2 Main ({variant_key})"
+    raw_label = label.strip() or f"ODM v2 Main ({variant_key})"
+    display_label = format_review_label_with_atlas_count(raw_label, ws)
     s_label = site_label or site.capitalize()
 
     result: dict[str, Any] = {
@@ -314,6 +581,14 @@ def publish_workspace_to_review_viewer(
                             "task": existing_id,
                             "variant": variant_key,
                         }
+                        if reference_ortho_gpkg is not None:
+                            result["reference_import"] = ensure_reference_ortho_task(
+                                site,
+                                reference_ortho_gpkg,
+                                review_dir=rev_dir,
+                                site_label=s_label,
+                                project_pk=project_pk,
+                            )
                         result["viewer_url"] = f"http://localhost:8000/static/review/index.html#site={site}&variant={variant_key}&view=ortho"
                         return result
                 except Exception:
@@ -387,29 +662,35 @@ def publish_workspace_to_review_viewer(
             "(cat / 'sites.json.tmp').write_text(json.dumps({'sites': recs}, indent=2))",
             "(cat / 'sites.json.tmp').replace(cat / 'sites.json')",
         ])
-        cmd = [
-            "docker", "compose", "-f", str(rev_dir / "compose.yml"),
-            "exec", "-T",
-            "-e", f"REVIEW_IMPORT_SPEC=/webodm/app/media/_staging_import/spec_{stage_name}.json",
-            "webapp", "python", "manage.py", "shell", "-c", inline_script,
-        ]
-        # Try without sudo first, fall back to sudo if needed
-        proc = subprocess.run(cmd, cwd=str(rev_dir), capture_output=True, text=True)
-        if proc.returncode != 0 and "permission denied" in (proc.stderr or "").lower():
-            proc = subprocess.run(["sudo", *cmd], cwd=str(rev_dir), capture_output=True, text=True)
+        proc = _run_webapp_django_shell(
+            rev_dir,
+            inline_script,
+            env_vars={
+                "REVIEW_IMPORT_SPEC": f"/webodm/app/media/_staging_import/spec_{stage_name}.json"
+            },
+        )
         if proc.returncode != 0:
             raise RuntimeError(f"WebODM import failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
 
         # Parse JSON result emitted by import_experiment.py
-        import_res = {"status": "imported", "stdout_tail": proc.stdout[-500:]}
-        for line_idx in range(len(proc.stdout) - 1, -1, -1):
-            if proc.stdout[line_idx] == "{":
-                try:
-                    import_res = json.loads(proc.stdout[line_idx:])
-                    break
-                except Exception:
-                    continue
+        import_res = _parse_trailing_json(
+            proc.stdout,
+            {"status": "imported", "stdout_tail": proc.stdout[-500:]},
+        )
         result["viewer_import"] = import_res
+        if reference_ortho_gpkg is not None:
+            resolved_pk = (
+                int(import_res["project"])
+                if isinstance(import_res.get("project"), int)
+                else project_pk
+            )
+            result["reference_import"] = ensure_reference_ortho_task(
+                site,
+                reference_ortho_gpkg,
+                review_dir=rev_dir,
+                site_label=s_label,
+                project_pk=resolved_pk,
+            )
         result["viewer_url"] = f"http://localhost:8000/static/review/index.html#site={site}&variant={variant_key}&view=ortho"
         return result
     finally:

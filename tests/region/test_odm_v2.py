@@ -416,7 +416,7 @@ def test_runner_best_effort_dense_mesh_texturing_defaults():
     assert args.depthmap_resolution == 1280
     assert args.number_views_fuse == 3
     assert args.openmvs_filter_th == 0
-    assert args.pc_filter == pytest.approx(3.0)
+    assert args.pc_filter == pytest.approx(15.0)
     assert args.texturing_keep_unseen_faces is True
 
     dense_src = (PKG / "run_openmvs_dense.py").read_text()

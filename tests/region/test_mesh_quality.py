@@ -816,3 +816,220 @@ def test_sky_ghost_end_to_end_immunity_and_dtm_check(tmp_path):
     assert rep_no_dtm["dtm_check"] == {"available": False}
 
 
+def test_dtm_check_robust_plane_tilt_with_outliers(tmp_path):
+    """Verify plane_tilt recovers an exact 0.50 deg east tilt within 0.02 deg even with 10% outlier spikes."""
+    pytest.importorskip("rasterio")
+    from rasterio.transform import from_origin
+
+    origin_e, origin_n = 660000.0, 3500000.0
+    origin = np.array([origin_e, origin_n, 0.0], dtype=np.float64)
+
+    # Non-square pixel spacing (dx=2.0 m, dy=2.5 m) flat DTM at z=100 m
+    dx_dtm, dy_dtm = 2.0, 2.5
+    dtm_w, dtm_h = 130, 104  # 260 m x 260 m covering [-30..230]
+    dtm_arr = np.full((dtm_h, dtm_w), 100.0, dtype=np.float32)
+    dtm_tif = tmp_path / "flat_dtm.tif"
+    tf = from_origin(origin_e - 30.0, origin_n + 230.0, dx_dtm, dy_dtm)
+    with mq.rasterio.open(
+        dtm_tif,
+        "w",
+        driver="GTiff",
+        height=dtm_h,
+        width=dtm_w,
+        count=1,
+        dtype="float32",
+        crs="EPSG:32636",
+        transform=tf,
+    ) as dst:
+        dst.write(dtm_arr, 1)
+
+    # 200 m x 200 m mesh at 2 m grid step with exact 0.50 deg East tilt + 5.0 m datum offset
+    true_tilt_deg = 0.50
+    true_slope_e = float(np.tan(np.radians(true_tilt_deg)))
+    rng = np.random.default_rng(42)
+
+    def tilted_z_with_spikes(x, y):
+        z = 105.0 + true_slope_e * (x - 100.0) + rng.normal(0.0, 0.02, size=x.shape)
+        # Inject 10% large asymmetric outlier spikes (canopy / sky-ghosts / plunges)
+        spike_mask = rng.random(x.shape) < 0.10
+        spikes = np.where(rng.random(x.shape) < 0.75, 25.0, -18.0)
+        z = np.where(spike_mask, z + spikes, z)
+        return z
+
+    verts, faces = _make_grid_mesh(100, 100, 2.0, tilted_z_with_spikes)
+    grid = {"x0": 0.0, "y0": 0.0, "res": 1.0, "nx": 200, "ny": 200}
+    core_mask = np.zeros((200, 200), dtype=bool)
+    core_mask[10:190, 10:190] = True
+    local_ground = np.full((200, 200), 105.0, dtype=np.float32)
+
+    pair = mq.sample_dtm_and_slope_to_grid(dtm_tif, grid, origin)
+    assert pair is not None
+    dtm_z, dtm_slope = pair
+    assert float(np.nanmax(dtm_slope)) == pytest.approx(0.0, abs=1e-3)
+
+    dc = mq.compute_dtm_check(
+        verts,
+        faces,
+        dtm_z,
+        local_ground,
+        core_mask,
+        grid,
+        dtm_path=dtm_tif,
+        dtm_slope_deg=dtm_slope,
+    )
+    assert dc["available"] is True
+    pt = dc["plane_tilt"]
+    assert pt["tilt_deg"] == pytest.approx(true_tilt_deg, abs=0.02)
+    assert pt["slope_e_m_per_km"] == pytest.approx(true_slope_e * 1000.0, abs=0.35)
+    assert pt["slope_n_m_per_km"] == pytest.approx(0.0, abs=0.35)
+    assert pt["offset_m"] == pytest.approx(5.0, abs=0.2)
+    assert pt["n_cells_used"] > 20000
+
+    # All flat cells (<5 deg); moderate & steep strata empty
+    ss = dc["slope_strata"]
+    assert ss["flat_lt5deg"]["count"] > 25000
+    assert ss["moderate_5_20deg"]["count"] == 0
+    assert ss["steep_ge20deg"]["count"] == 0
+    assert ss["dtm_relief_m"] == pytest.approx(0.0, abs=0.05)
+
+
+def test_dtm_check_canyon_slope_stratification_and_steep_fallback(tmp_path):
+    """Verify canyon/steep-slope DTM cleanly separates flat accuracy from steep slope-bridging
+    and that plane_tilt ignores steep canyon bias (and falls back cleanly if <50 flat cells)."""
+    pytest.importorskip("rasterio")
+    from rasterio.transform import from_origin
+
+    origin_e, origin_n = 670000.0, 3510000.0
+    origin = np.array([origin_e, origin_n, 0.0], dtype=np.float64)
+
+    # Non-square DTM pixels (dx=2.0 m, dy=2.5 m) covering [-20..180] in E and N
+    dx_dtm, dy_dtm = 2.0, 2.5
+    dtm_w, dtm_h = 100, 80  # 200 m x 200 m
+    e_left, n_top = origin_e - 20.0, origin_n + 180.0
+    tf = from_origin(e_left, n_top, dx_dtm, dy_dtm)
+
+    # Pixel center coordinates in local [E - origin_e, N - origin_n]
+    cols = np.arange(dtm_w, dtype=np.float64)
+    rows = np.arange(dtm_h, dtype=np.float64)
+    cc, rr = np.meshgrid(cols, rows)
+    e_loc = (e_left + (cc + 0.5) * dx_dtm) - origin_e
+    n_loc = (n_top - (rr + 0.5) * dy_dtm) - origin_n
+
+    # Construct 3 distinct slope zones along E:
+    #   [0..50 m]:   flat plateau at z = 200 m (slope = 0 deg)
+    #   [50..90 m]:  moderate 10 deg ramp dropping from 200 m down to ~192.9 m
+    #   [90..130 m]: steep ~35 deg canyon dropping 28 m (down to 164.9 m) and rising back up
+    #   [130..160 m]: flat eastern shelf at z = 192.9 m (slope = 0 deg)
+    tan10 = float(np.tan(np.radians(10.0)))
+    tan35 = float(np.tan(np.radians(35.0)))
+
+    def dtm_profile(x_m):
+        z = np.full_like(x_m, 200.0, dtype=np.float64)
+        # Moderate ramp x in [50, 90]
+        m_ramp = (x_m >= 50.0) & (x_m < 90.0)
+        z[m_ramp] = 200.0 - tan10 * (x_m[m_ramp] - 50.0)
+        z_shelf = 200.0 - tan10 * 40.0
+        # Steep canyon x in [90, 130]: drops from 90->110 at 35 deg, rises 110->130 at 35 deg
+        m_c1 = (x_m >= 90.0) & (x_m < 110.0)
+        m_c2 = (x_m >= 110.0) & (x_m < 130.0)
+        z[m_c1] = z_shelf - tan35 * (x_m[m_c1] - 90.0)
+        z[m_c2] = (z_shelf - tan35 * 20.0) + tan35 * (x_m[m_c2] - 110.0)
+        z[x_m >= 130.0] = z_shelf
+        return z
+
+    dtm_arr = dtm_profile(e_loc).astype(np.float32)
+    dtm_tif = tmp_path / "canyon_dtm.tif"
+    with mq.rasterio.open(
+        dtm_tif,
+        "w",
+        driver="GTiff",
+        height=dtm_h,
+        width=dtm_w,
+        count=1,
+        dtype="float32",
+        crs="EPSG:32636",
+        transform=tf,
+    ) as dst:
+        dst.write(dtm_arr, 1)
+
+    # Build 160 m x 160 m mesh (+4.0 m datum offset):
+    #   - Accurate on flat & moderate terrain (~0 m error)
+    #   - Severe -8.0 m drop/plunge error on steep canyon walls (92 <= x <= 128)
+    def mesh_z_fn(x, y):
+        z = dtm_profile(x) + 4.0
+        steep_err = (x >= 92.0) & (x <= 128.0)
+        z = np.where(steep_err, z - 8.0, z)
+        return z
+
+    verts, faces = _make_grid_mesh(160, 160, 1.0, mesh_z_fn)
+    grid = {"x0": 0.0, "y0": 0.0, "res": 1.0, "nx": 160, "ny": 160}
+    core_mask = np.zeros((160, 160), dtype=bool)
+    core_mask[5:155, 5:155] = True
+    local_ground = dtm_profile(np.meshgrid(np.arange(160) + 0.5, np.arange(160) + 0.5)[0]).astype(np.float32) + 4.0
+
+    pair = mq.sample_dtm_and_slope_to_grid(dtm_tif, grid, origin)
+    assert pair is not None
+    dtm_z, dtm_slope = pair
+
+    dc = mq.compute_dtm_check(
+        verts,
+        faces,
+        dtm_z,
+        local_ground,
+        core_mask,
+        grid,
+        dtm_path=dtm_tif,
+        dtm_slope_deg=dtm_slope,
+    )
+    assert dc["available"] is True
+    ss = dc["slope_strata"]
+
+    # Flat cells must stay tight & free of >5m drops despite the steep canyon errors
+    flat = ss["flat_lt5deg"]
+    mod = ss["moderate_5_20deg"]
+    steep = ss["steep_ge20deg"]
+    assert flat["count"] > 5000
+    assert mod["count"] > 3000
+    assert steep["count"] > 2000
+    assert flat["area_ha"] > 0.5
+    assert abs(flat["med_m"]) < 0.25
+    assert flat["std_m"] < 0.35
+    assert flat["frac_gt5m_below"] == 0.0
+
+    # Steep canyon cells must capture the -8 m slope error & high frac_gt5m_below
+    assert steep["med_m"] < -5.0
+    assert steep["frac_gt5m_below"] > 0.65
+
+    # Relief across canyon is ~20 m (from 200 m plateau to ~179 m canyon floor)
+    assert ss["dtm_relief_m"] >= 15.0
+
+    # Global plane_tilt fits on slope < 10 deg so steep canyon plunge does NOT create fake tilt
+    assert dc["plane_tilt"]["tilt_deg"] < 0.15
+
+    # Also verify fallback when < 50 cells have slope < 10 deg (all-steep 25 deg terrain + 0.40 deg tilt)
+    steep_tilt_deg = 0.40
+    steep_a = float(np.tan(np.radians(steep_tilt_deg)))
+    xs_g = np.arange(80, dtype=np.float64) + 0.5
+    ys_g = np.arange(80, dtype=np.float64) + 0.5
+    xx_g, yy_g = np.meshgrid(xs_g, ys_g)
+    dtm_all_steep = (100.0 + float(np.tan(np.radians(25.0))) * xx_g).astype(np.float32)
+    slope_all_steep = np.full((80, 80), 25.0, dtype=np.float32)
+    v_s, f_s = _make_grid_mesh(
+        80,
+        80,
+        1.0,
+        lambda x, y: 103.0 + float(np.tan(np.radians(25.0))) * x + steep_a * (x - 40.0),
+    )
+    dc_steep = mq.compute_dtm_check(
+        v_s,
+        f_s,
+        dtm_all_steep,
+        dtm_all_steep + 3.0,
+        np.ones((80, 80), dtype=bool),
+        {"x0": 0.0, "y0": 0.0, "res": 1.0, "nx": 80, "ny": 80},
+        dtm_slope_deg=slope_all_steep,
+    )
+    assert dc_steep["plane_tilt"]["tilt_deg"] == pytest.approx(steep_tilt_deg, abs=0.02)
+    assert dc_steep["plane_tilt"]["n_cells_used"] > 5000
+
+

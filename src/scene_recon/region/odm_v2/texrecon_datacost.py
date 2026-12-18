@@ -29,7 +29,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import cv2
 import numpy as np
@@ -635,6 +635,253 @@ def _project_and_score(
     return fids[unm], q_unm, unm_rgb, fids[is_masked], q_msk
 
 
+def pass3_zero_hit_rescue_faces(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    cents: np.ndarray,
+    normals: np.ndarray,
+    valid_face: np.ndarray,
+    cams: Sequence[dict[str, Any]],
+    W: int,
+    H: int,
+    best_q: np.ndarray,
+    best_v: np.ndarray,
+    fb_q: np.ndarray,
+    fb_v: np.ndarray,
+    *,
+    render_depth_fn: Callable[[int, dict[str, Any]], np.ndarray],
+    max_angle_deg: float = 88.5,
+    border_margin: float = 1.0,
+    min_nz: float = 0.05,
+    far: float = 2500.0,
+    max_depth_tol_m: float = 3.5,
+    angle_power: float = 1.40,
+    vignette_strength: float = 0.10,
+    prop_tl_x: float = 390.0,
+    prop_tl_y: float = 345.0,
+    prop_tr_x: float = 390.0,
+    prop_tr_y: float = 345.0,
+    bottom_margin: float = 22.0,
+) -> dict[str, int]:
+    """Pass-3 zero-hit rescue strictly for upward faces (`nz > min_nz`) with 0 Pass-1/2 views.
+
+    Zero-regression invariant: faces with `>= 1` candidate view in `best_q` or `fb_q` are
+    NEVER modified. Only remaining zero-hit upward faces are tested against a relaxed frustum
+    (`border_margin=1 px`, `max_angle_deg=88.5 deg`, grazing-slope-aware Z-buffer occlusion
+    tolerance, and propeller/bottom soft-fallback at `~0.99` cost via `fb_q`/`fb_v`).
+    """
+    has_any = (np.max(best_q, axis=1) > 0.0) | (np.max(fb_q, axis=1) > 0.0)
+    p3_fids = np.flatnonzero(valid_face & (~has_any) & (normals[:, 2] > float(min_nz))).astype(np.int32)
+    n_elig = int(len(p3_fids))
+    if n_elig == 0 or len(cams) == 0:
+        return {
+            "eligible_unseen_upward": n_elig,
+            "rescued_unmasked": 0,
+            "rescued_fallback": 0,
+            "rescued_total": 0,
+            "views_rendered": 0,
+        }
+
+    p3_cents = cents[p3_fids]
+    p3_normals = normals[p3_fids]
+    K_top = best_q.shape[1]
+    K_fb = fb_q.shape[1]
+    p3_unm_q = np.zeros((n_elig, K_top), dtype=np.float32)
+    p3_unm_v = np.full((n_elig, K_top), -1, dtype=np.int32)
+    p3_fb_q = np.zeros((n_elig, K_fb), dtype=np.float32)
+    p3_fb_v = np.full((n_elig, K_fb), -1, dtype=np.int32)
+
+    cos_min_p3 = np.float32(math.cos(math.radians(float(max_angle_deg))))
+    b_margin = np.float32(border_margin)
+    cx = np.float32(W * 0.5)
+    cy = np.float32(H * 0.5)
+    far32 = np.float32(far)
+    max_tol32 = np.float32(max_depth_tol_m)
+    n_views_rendered = 0
+
+    for vi, cam in enumerate(cams):
+        focal = float(cam["focal"])
+        f32 = np.float32(focal)
+        C32 = np.asarray(cam["C"], dtype=np.float32)
+        R32 = np.asarray(cam["R_w2c"], dtype=np.float32)
+
+        # 1. Centroid depth & relaxed border frustum pre-filter
+        rel = p3_cents - C32[None, :]
+        cam_c = rel @ R32.T
+        zc = cam_c[:, 2]
+        ok_z = (zc > np.float32(1.0)) & (zc < far32)
+        if not np.any(ok_z):
+            continue
+        idx1 = np.flatnonzero(ok_z)
+        inv_z = f32 / zc[idx1]
+        uc = cam_c[idx1, 0] * inv_z + cx
+        vc = cam_c[idx1, 1] * inv_z + cy
+        ok_cuv = (
+            (uc >= b_margin)
+            & (uc <= (np.float32(W) - b_margin))
+            & (vc >= b_margin)
+            & (vc <= (np.float32(H) - b_margin))
+        )
+        if not np.any(ok_cuv):
+            continue
+        idx2 = idx1[ok_cuv]
+        uc2 = uc[ok_cuv]
+        vc2 = vc[ok_cuv]
+        zc2 = zc[idx2]
+
+        # 2. Grazing incidence filter (up to max_angle_deg = 88.5 deg)
+        vec = -rel[idx2]
+        d2 = np.sum(vec * vec, axis=1)
+        ok_d = d2 > np.float32(1.0)
+        if not np.any(ok_d):
+            continue
+        idx2 = idx2[ok_d]
+        uc2 = uc2[ok_d]
+        vc2 = vc2[ok_d]
+        zc2 = zc2[ok_d]
+        vec = vec[ok_d]
+        d2 = d2[ok_d]
+
+        cos_t = np.sum(p3_normals[idx2] * vec, axis=1) / np.sqrt(d2)
+        ok_a = cos_t >= cos_min_p3
+        if not np.any(ok_a):
+            continue
+        idx3 = idx2[ok_a]
+        uc3 = uc2[ok_a]
+        vc3 = vc2[ok_a]
+        zc3 = zc2[ok_a]
+        d2_3 = d2[ok_a]
+        cos3 = cos_t[ok_a]
+
+        # 3. All-3-vertices depth & relaxed border check (keeps texrecon UV sampling in-bounds)
+        tri_idx = faces[p3_fids[idx3]]
+        M = len(idx3)
+        pts = (verts[tri_idx] - C32[None, None, :]).reshape(M * 3, 3)
+        cam_v = (pts @ R32.T).reshape(M, 3, 3)
+        zv = cam_v[:, :, 2]
+        ok_vz = np.all(zv > np.float32(1.0), axis=1)
+        if not np.any(ok_vz):
+            continue
+        idx4 = idx3[ok_vz]
+        uc4 = uc3[ok_vz]
+        vc4 = vc3[ok_vz]
+        zc4 = zc3[ok_vz]
+        d2_4 = d2_3[ok_vz]
+        cos4 = cos3[ok_vz]
+        cam_v = cam_v[ok_vz]
+        zv = zv[ok_vz]
+
+        inv_zv = f32 / zv
+        uv = cam_v[:, :, 0] * inv_zv + cx
+        vv = cam_v[:, :, 1] * inv_zv + cy
+        ok_vuv = (
+            np.all(uv >= b_margin, axis=1)
+            & np.all(uv <= (np.float32(W) - b_margin), axis=1)
+            & np.all(vv >= b_margin, axis=1)
+            & np.all(vv <= (np.float32(H) - b_margin), axis=1)
+        )
+        if not np.any(ok_vuv):
+            continue
+        idx5 = idx4[ok_vuv]
+        uc5 = uc4[ok_vuv]
+        vc5 = vc4[ok_vuv]
+        zc5 = zc4[ok_vuv]
+        d2_5 = d2_4[ok_vuv]
+        cos5 = cos4[ok_vuv]
+        uv5 = uv[ok_vuv]
+        vv5 = vv[ok_vuv]
+
+        # 4. Z-buffer occlusion check (exact floor pixel center + grazing-slope tolerance)
+        dep_img = render_depth_fn(vi, cam)
+        n_views_rendered += 1
+        ui = np.clip(np.floor(uc5).astype(np.int32), 0, W - 1)
+        vi_px = np.clip(np.floor(vc5).astype(np.int32), 0, H - 1)
+        z_buf = dep_img[vi_px, ui]
+
+        sin5 = np.sqrt(np.maximum(np.float32(0.0), np.float32(1.0) - cos5 * cos5))
+        slope_tol = (
+            np.float32(0.75)
+            * (zc5 / np.float32(max(1.0, focal)))
+            * (sin5 / np.maximum(cos5, np.float32(0.04)))
+        )
+        base_tol = np.maximum(np.float32(0.35), np.float32(0.005) * zc5)
+        tol = np.minimum(max_tol32, base_tol + slope_tol)
+        vis_ok = (z_buf <= np.float32(0.0)) | (zc5 <= (z_buf + tol))
+        if not np.any(vis_ok):
+            continue
+
+        idx_ok = idx5[vis_ok]
+        uv_ok = uv5[vis_ok]
+        vv_ok = vv5[vis_ok]
+        cos_ok = cos5[vis_ok]
+        d2_ok = d2_5[vis_ok]
+
+        # 5. Soft-mask split: prefer unmasked views; allow prop/bottom corners only as ~0.99 fallback
+        is_masked = apply_propeller_soft_mask(
+            uv_ok,
+            vv_ok,
+            W,
+            H,
+            prop_tl_x=prop_tl_x,
+            prop_tl_y=prop_tl_y,
+            prop_tr_x=prop_tr_x,
+            prop_tr_y=prop_tr_y,
+            bottom_margin=bottom_margin,
+        )
+        unm = ~is_masked
+        if np.any(unm):
+            q_unm = compute_oblique_gsd_quality(
+                uv_ok[unm],
+                vv_ok[unm],
+                W,
+                H,
+                focal,
+                cos_ok[unm],
+                d2_ok[unm],
+                gmag_vals=None,
+                angle_power=angle_power,
+                vignette_strength=vignette_strength,
+                sharpness_weight=0.0,
+            )
+            _update_topk_with_rgb(p3_unm_q, p3_unm_v, None, idx_ok[unm], q_unm, None, vi)
+        if np.any(is_masked):
+            q_msk = compute_oblique_gsd_quality(
+                uv_ok[is_masked],
+                vv_ok[is_masked],
+                W,
+                H,
+                focal,
+                cos_ok[is_masked],
+                d2_ok[is_masked],
+                gmag_vals=None,
+                angle_power=angle_power,
+                vignette_strength=vignette_strength,
+                sharpness_weight=0.0,
+            )
+            _update_topk_with_rgb(p3_fb_q, p3_fb_v, None, idx_ok[is_masked], q_msk, None, vi)
+
+    res_unm_mask = np.max(p3_unm_q, axis=1) > 0.0
+    res_fb_mask = (~res_unm_mask) & (np.max(p3_fb_q, axis=1) > 0.0)
+    if np.any(res_unm_mask):
+        u_fids = p3_fids[res_unm_mask]
+        best_q[u_fids] = p3_unm_q[res_unm_mask]
+        best_v[u_fids] = p3_unm_v[res_unm_mask]
+    if np.any(res_fb_mask):
+        f_fids = p3_fids[res_fb_mask]
+        fb_q[f_fids] = p3_fb_q[res_fb_mask]
+        fb_v[f_fids] = p3_fb_v[res_fb_mask]
+
+    n_res_unm = int(np.sum(res_unm_mask))
+    n_res_fb = int(np.sum(res_fb_mask))
+    return {
+        "eligible_unseen_upward": n_elig,
+        "rescued_unmasked": n_res_unm,
+        "rescued_fallback": n_res_fb,
+        "rescued_total": n_res_unm + n_res_fb,
+        "views_rendered": n_views_rendered,
+    }
+
+
 # ---------------------------------------------------------------------------
 # GPU ModernGL Worker (runs inside scene-recon-render container)
 # ---------------------------------------------------------------------------
@@ -956,17 +1203,7 @@ def run_worker(args: argparse.Namespace) -> dict[str, Any]:
             flush=True,
         )
 
-    fbo.release()
-    fid_tex.release()
-    dep_tex.release()
-    dep_rb.release()
-    vao.release()
-    vbo.release()
-    ibo.release()
-    prog.release()
-    ctx.release()
-
-    # Pass 3: Gross photometric outlier consensus
+    # Gross photometric outlier consensus (runs on Pass 1 + Pass 2 unmasked views only)
     n_photo_rej = 0
     n_photo_faces = 0
     if args.photo_outlier_sigma > 0.0 and best_rgb is not None:
@@ -985,6 +1222,84 @@ def run_worker(args: argparse.Namespace) -> dict[str, Any]:
             flush=True,
         )
         del best_rgb
+
+    # Pass 3: Zero-hit rescue strictly for upward faces (nz > pass3_min_nz) with 0 Pass-1/2 views
+    p3_stats = {
+        "eligible_unseen_upward": 0,
+        "rescued_unmasked": 0,
+        "rescued_fallback": 0,
+        "rescued_total": 0,
+        "views_rendered": 0,
+    }
+    if args.pass3_zero_hit_rescue:
+        t_p3 = time.monotonic()
+
+        def _render_depth_pass3(_vi: int, cam: dict[str, Any]) -> np.ndarray:
+            focal_c = cam["focal"]
+            R_c = cam["R_w2c"]
+            C_c = cam["C"]
+            P_c = np.array(
+                [
+                    [2.0 * focal_c / W, 0.0, 0.0, 0.0],
+                    [0.0, -2.0 * focal_c / H, 0.0, 0.0],
+                    [0.0, 0.0, (far + near) / (far - near), -2.0 * far * near / (far - near)],
+                    [0.0, 0.0, 1.0, 0.0],
+                ],
+                dtype=np.float32,
+            )
+            vm_c = np.eye(4, dtype=np.float32)
+            vm_c[:3, :3] = R_c.astype(np.float32)
+            vm_c[:3, 3] = (-R_c @ C_c).astype(np.float32)
+            fbo.use()
+            fbo.clear(0.0, 0.0, 0.0, 0.0, depth=1.0)
+            prog["view"].write(vm_c.T.tobytes())
+            prog["projection"].write(P_c.T.tobytes())
+            vao.render(moderngl.TRIANGLES)
+            return np.frombuffer(dep_tex.read(), dtype=np.float32).reshape(H, W)[::-1]
+
+        p3_stats = pass3_zero_hit_rescue_faces(
+            verts,
+            faces,
+            cents,
+            normals,
+            valid_face,
+            cams,
+            W,
+            H,
+            best_q,
+            best_v,
+            fb_q,
+            fb_v,
+            render_depth_fn=_render_depth_pass3,
+            max_angle_deg=args.pass3_max_angle_deg,
+            border_margin=args.pass3_border_margin,
+            min_nz=args.pass3_min_nz,
+            far=far,
+            angle_power=args.angle_power,
+            vignette_strength=args.vignette_strength,
+            prop_tl_x=args.prop_tl_x,
+            prop_tl_y=args.prop_tl_y,
+            prop_tr_x=args.prop_tr_x,
+            prop_tr_y=args.prop_tr_y,
+            bottom_margin=args.bottom_margin,
+        )
+        print(
+            f"[datacost] Pass-3 zero-hit rescue: rescued {p3_stats['rescued_total']:,} / "
+            f"{p3_stats['eligible_unseen_upward']:,} previously unseen upward faces "
+            f"(unmasked={p3_stats['rescued_unmasked']:,}, fallback={p3_stats['rescued_fallback']:,}, "
+            f"views={p3_stats['views_rendered']:,}) in {time.monotonic() - t_p3:.1f}s",
+            flush=True,
+        )
+
+    fbo.release()
+    fid_tex.release()
+    dep_tex.release()
+    dep_rb.release()
+    vao.release()
+    vbo.release()
+    ibo.release()
+    prog.release()
+    ctx.release()
 
     t_w = time.monotonic()
     all_fids, all_views, all_costs, counts = normalize_potts_costs(
@@ -1029,6 +1344,10 @@ def run_worker(args: argparse.Namespace) -> dict[str, Any]:
         "upward_faces_covered_pct": round(100.0 * n_upward_cov / max(1, n_upward), 3),
         "rescued_unmasked_pass2": rescued_unm,
         "rescued_fallback_pass2": rescued_fb,
+        "pass3_eligible_unseen_upward_faces": p3_stats["eligible_unseen_upward"],
+        "rescued_unmasked_pass3": p3_stats["rescued_unmasked"],
+        "rescued_fallback_pass3": p3_stats["rescued_fallback"],
+        "rescued_total_pass3": p3_stats["rescued_total"],
         "photo_outliers_rejected_entries": n_photo_rej,
         "photo_outliers_filtered_faces": n_photo_faces,
         "spt_size_mb": round(spt_meta["size_bytes"] / (1024 * 1024), 1),
@@ -1050,6 +1369,10 @@ def run_worker(args: argparse.Namespace) -> dict[str, Any]:
             "border_margin": float(args.border_margin),
             "vignette_strength": float(args.vignette_strength),
             "subpixel_rescue": bool(args.subpixel_rescue),
+            "pass3_zero_hit_rescue": bool(args.pass3_zero_hit_rescue),
+            "pass3_max_angle_deg": float(args.pass3_max_angle_deg),
+            "pass3_border_margin": float(args.pass3_border_margin),
+            "pass3_min_nz": float(args.pass3_min_nz),
         },
     }
     stats_path = out_spt.with_suffix(".stats.json")
@@ -1124,6 +1447,10 @@ def build_texrecon_datacost_in_docker(
     photo_outlier_sigma: float = 3.5,
     photo_min_rgb_thresh: float = 55.0,
     subpixel_rescue: bool = True,
+    pass3_zero_hit_rescue: bool = True,
+    pass3_max_angle_deg: float = 88.5,
+    pass3_border_margin: float = 1.0,
+    pass3_min_nz: float = 0.05,
     log_path: Path | str | None = None,
 ) -> dict[str, Any]:
     """Launch the GPU ModernGL datacost worker inside `scene-recon-render` and return its stats JSON."""
@@ -1163,9 +1490,14 @@ def build_texrecon_datacost_in_docker(
         "--top-k", str(int(top_k)),
         "--photo-outlier-sigma", str(float(photo_outlier_sigma)),
         "--photo-min-rgb-thresh", str(float(photo_min_rgb_thresh)),
+        "--pass3-max-angle-deg", str(float(pass3_max_angle_deg)),
+        "--pass3-border-margin", str(float(pass3_border_margin)),
+        "--pass3-min-nz", str(float(pass3_min_nz)),
     ]
     if not subpixel_rescue:
         cmd.append("--no-subpixel-rescue")
+    if not pass3_zero_hit_rescue:
+        cmd.append("--no-pass3-zero-hit-rescue")
 
     print(f"[datacost] EXEC: {' '.join(cmd)}", flush=True)
     if log_path is not None:
@@ -1221,6 +1553,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--border-margin", type=float, default=4.0)
     ap.add_argument("--vignette-strength", type=float, default=0.10)
     ap.add_argument("--no-subpixel-rescue", dest="subpixel_rescue", action="store_false", default=True)
+    ap.add_argument("--no-pass3-zero-hit-rescue", dest="pass3_zero_hit_rescue", action="store_false", default=True)
+    ap.add_argument("--pass3-max-angle-deg", type=float, default=88.5)
+    ap.add_argument("--pass3-border-margin", type=float, default=1.0)
+    ap.add_argument("--pass3-min-nz", type=float, default=0.05)
     return ap
 
 
@@ -1252,6 +1588,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         photo_outlier_sigma=args.photo_outlier_sigma,
         photo_min_rgb_thresh=args.photo_min_rgb_thresh,
         subpixel_rescue=args.subpixel_rescue,
+        pass3_zero_hit_rescue=args.pass3_zero_hit_rescue,
+        pass3_max_angle_deg=args.pass3_max_angle_deg,
+        pass3_border_margin=args.pass3_border_margin,
+        pass3_min_nz=args.pass3_min_nz,
     )
     print(json.dumps(rep, indent=2))
 

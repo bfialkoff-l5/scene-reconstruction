@@ -858,7 +858,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--depthmap-resolution", type=int, default=1280)
     ap.add_argument("--number-views-fuse", type=int, default=3)
     ap.add_argument("--openmvs-filter-th", type=int, default=0, help="OpenMVS --filter-point-cloud threshold (0 = skip -20 canopy-loss filter)")
-    ap.add_argument("--pc-filter", type=float, default=3.0, help="ODM FPCFilter --std threshold")
+    ap.add_argument(
+        "--pc-filter",
+        type=float,
+        default=15.0,
+        help=(
+            "ODM FPCFilter --std threshold (default: 15.0; preserves 98.9-99.98%% of valid "
+            "1-6 pts/m^2 ground patches while stripping isolated sub-ceiling floaters and deep "
+            "underground spikes, and keeps point_cloud_stats.json spacing populated; 0 disables)"
+        ),
+    )
     ap.add_argument(
         "--mesh-method",
         choices=("openmvs_graphcut", "poisson"),
@@ -1545,7 +1554,7 @@ def main(argv: Sequence[str] | None = None):
             )
             if args.trim_outer_skirt:
                 mesh_ply = Path(odm_input) / "odm_meshing" / "odm_mesh.ply"
-                pc_ply = Path(odm_input) / "odm_filterpoints" / "point_cloud.ply"
+                pc_ply = openmvs_mesh.resolve_trim_point_cloud(odm_input)
                 tmp_trimmed = mesh_ply.with_suffix(".trimmed.tmp.ply")
                 openmvs_mesh.trim_mesh_outer_skirt(mesh_ply, pc_ply, tmp_trimmed)
                 os.replace(tmp_trimmed, mesh_ply)
@@ -1986,6 +1995,11 @@ def main(argv: Sequence[str] | None = None):
             variant=args.review_variant,
             label=args.review_label,
             publish_videos=True,
+            reference_ortho_gpkg=(
+                Path(os.path.abspath(args.reference_ortho_gpkg))
+                if args.reference_ortho_gpkg
+                else None
+            ),
         )
         print(f"[{ts()}] Viewer publish result: {json.dumps(pub_res)}", flush=True)
         if pub_res.get("viewer_url"):

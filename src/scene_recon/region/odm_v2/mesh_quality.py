@@ -847,12 +847,17 @@ def estimate_local_ground_surface(
     return ground_full
 
 
-def sample_dtm_to_grid(
+def sample_dtm_and_slope_to_grid(
     dtm_path: Path,
     grid: dict[str, Any],
     origin: np.ndarray,
-) -> np.ndarray | None:
-    """Bilinearly sample an external GeoTIFF/GPKG DTM onto the local 0.5 m grid."""
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Bilinearly sample an external GeoTIFF/GPKG DTM and its terrain slope (deg) onto the local grid.
+
+    Terrain slope is computed in degrees via central finite differences on the native DTM
+    raster grid using its actual metric pixel spacing `(dx, dy)`, then bilinearly sampled
+    at exact pixel centers onto the local `(ny, nx)` grid.
+    """
     if rasterio is None or not dtm_path.is_file():
         return None
     x0, y0, res, nx, ny = grid["x0"], grid["y0"], grid["res"], grid["nx"], grid["ny"]
@@ -870,10 +875,10 @@ def sample_dtm_to_grid(
                 return None
             r0, c0 = ds.index(e_min, n_max)
             r1, c1 = ds.index(e_max, n_min)
-            r_lo = max(0, min(r0, r1) - 2)
-            r_hi = min(ds.height, max(r0, r1) + 3)
-            c_lo = max(0, min(c0, c1) - 2)
-            c_hi = min(ds.width, max(c0, c1) + 3)
+            r_lo = max(0, min(r0, r1) - 3)
+            r_hi = min(ds.height, max(r0, r1) + 4)
+            c_lo = max(0, min(c0, c1) - 3)
+            c_hi = min(ds.width, max(c0, c1) + 4)
             if r_hi <= r_lo or c_hi <= c_lo:
                 return None
             win = Window(c_lo, r_lo, c_hi - c_lo, r_hi - r_lo)
@@ -884,22 +889,176 @@ def sample_dtm_to_grid(
                 return None
             w_tf = ds.window_transform(win)
 
-            # Sample on 2 m coarse grid then upsample (DTM is ~25 m so exact & instant)
-            step = max(1, int(round(2.0 / res)))
-            xs_c = ox + x0 + (np.arange(0, nx, step) + 0.5) * res
-            ys_c = oy + y0 + (np.arange(0, ny, step) + 0.5) * res
+            # Fill isolated nodata via nearest finite neighbor so gradients have no artificial step
+            nan_mask = ~np.isfinite(arr)
+            if np.any(nan_mask):
+                _, nearest_idx = ndimage.distance_transform_edt(nan_mask, return_indices=True)
+                arr_clean = arr[tuple(nearest_idx)]
+            else:
+                arr_clean = arr
+
+            # Actual pixel spacing (dx, dy) in meters on the DTM raster grid
+            dx_m = math.hypot(float(w_tf.a), float(w_tf.d))
+            dy_m = math.hypot(float(w_tf.b), float(w_tf.e))
+            if ds.crs is not None and ds.crs.is_geographic:
+                lat_mid = 0.5 * (n_min + n_max)
+                dy_m *= 111320.0
+                dx_m *= 111320.0 * max(math.cos(math.radians(lat_mid)), 1e-6)
+            dx_m = max(dx_m, 1e-6)
+            dy_m = max(dy_m, 1e-6)
+
+            # Central finite differences on native DTM grid -> slope in degrees
+            dz_drow = (
+                np.gradient(arr_clean, dy_m, axis=0)
+                if arr_clean.shape[0] >= 2
+                else np.zeros_like(arr_clean)
+            )
+            dz_dcol = (
+                np.gradient(arr_clean, dx_m, axis=1)
+                if arr_clean.shape[1] >= 2
+                else np.zeros_like(arr_clean)
+            )
+            slope_deg_arr = np.degrees(np.arctan(np.hypot(dz_dcol, dz_drow)))
+
+            # Use coarse 2 m grid only when DTM pixels are much coarser than local grid;
+            # keep native local grid when DTM is fine (e.g. <= 2 m synthetic/LiDAR DTMs).
+            coarse_target = min(2.0, 0.5 * min(dx_m, dy_m))
+            step = max(1, int(round(coarse_target / res)))
+            nx_c = max(1, (nx + step - 1) // step) if step > 1 else nx
+            ny_c = max(1, (ny + step - 1) // step) if step > 1 else ny
+
+            # Align coarse pixel centers exactly to OpenCV cv2.resize geometry
+            xs_c = ox + x0 + (np.arange(nx_c, dtype=np.float64) + 0.5) * (nx / nx_c) * res
+            ys_c = oy + y0 + (np.arange(ny_c, dtype=np.float64) + 0.5) * (ny / ny_c) * res
             ee, nn = np.meshgrid(xs_c, ys_c)
             inv = ~w_tf
             cols_f, rows_f = inv * (ee, nn)
-            dtm_c = ndimage.map_coordinates(
-                np.nan_to_num(arr, nan=float(np.nanmedian(arr))),
-                [rows_f, cols_f],
-                order=1,
-                mode="nearest",
-            ).astype(np.float32)
-            return cv2.resize(dtm_c, (nx, ny), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+            # Pixel-center convention (GDAL AREA_OR_POINT=Area): pixel (r, c) center is (c+0.5, r+0.5)
+            coords = [rows_f - 0.5, cols_f - 0.5]
+            dtm_c = ndimage.map_coordinates(arr_clean, coords, order=1, mode="nearest").astype(np.float32)
+            slope_c = ndimage.map_coordinates(slope_deg_arr, coords, order=1, mode="nearest").astype(np.float32)
+            if nx_c != nx or ny_c != ny:
+                dtm_full = cv2.resize(dtm_c, (nx, ny), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+                slope_full = cv2.resize(slope_c, (nx, ny), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+            else:
+                dtm_full = dtm_c
+                slope_full = slope_c
+            return dtm_full, slope_full
     except Exception:
         return None
+
+
+def sample_dtm_to_grid(
+    dtm_path: Path,
+    grid: dict[str, Any],
+    origin: np.ndarray,
+) -> np.ndarray | None:
+    """Bilinearly sample an external GeoTIFF/GPKG DTM onto the local 0.5 m grid."""
+    res_pair = sample_dtm_and_slope_to_grid(dtm_path, grid, origin)
+    return res_pair[0] if res_pair is not None else None
+
+
+def _fit_robust_plane_tilt(
+    e_coords: np.ndarray,
+    n_coords: np.ndarray,
+    dz_vals: np.ndarray,
+    slope_deg: np.ndarray,
+) -> dict[str, Any]:
+    """Fit `dz = a*(E - E0) + b*(N - N0) + c` via Huber + Tukey biweight IRLS.
+
+    Prefers `slope < 10 deg` cells when >= 50 are available, falling back to all cells
+    otherwise so steep-slope artifacts, canopy, and outlier spikes do not bias the tilt.
+    """
+    n_all = len(dz_vals)
+    if n_all < 3:
+        return {
+            "tilt_deg": None,
+            "slope_e_m_per_km": None,
+            "slope_n_m_per_km": None,
+            "offset_m": None,
+            "n_cells_used": 0,
+        }
+
+    flat_mask = slope_deg < 10.0
+    if int(np.sum(flat_mask)) >= 50:
+        e_use = e_coords[flat_mask]
+        n_use = n_coords[flat_mask]
+        y = dz_vals[flat_mask]
+    else:
+        e_use = e_coords
+        n_use = n_coords
+        y = dz_vals
+
+    e0 = float(np.mean(e_use))
+    n0 = float(np.mean(n_use))
+    de = e_use - e0
+    dn = n_use - n0
+    A = np.column_stack([de, dn, np.ones_like(de)])
+
+    def _solve_weighted(weights: np.ndarray) -> np.ndarray:
+        Aw = A * weights[:, None]
+        AtWA = Aw.T @ A
+        AtWy = Aw.T @ y
+        try:
+            return np.linalg.solve(AtWA, AtWy)
+        except np.linalg.LinAlgError:
+            sw = np.sqrt(np.maximum(weights, 0.0))
+            beta_ls, *_ = np.linalg.lstsq(A * sw[:, None], y * sw, rcond=None)
+            return beta_ls
+
+    # Robust initial guess: trim extreme raw outliers (>3.5*MAD or top/bottom 5%)
+    med_y = float(np.median(y))
+    mad_y = 1.4826 * float(np.median(np.abs(y - med_y)))
+    keep = np.abs(y - med_y) <= max(3.5 * mad_y, 2.0)
+    if int(np.sum(keep)) < max(3, int(0.5 * len(y))):
+        lo, hi = np.percentile(y, [5.0, 95.0])
+        keep = (y >= lo) & (y <= hi)
+    if int(np.sum(keep)) < 3:
+        keep = np.ones(len(y), dtype=bool)
+    beta = _solve_weighted(keep.astype(np.float64))
+
+    # Stage 1: Globally convergent Huber IRLS
+    for _ in range(10):
+        r = y - A @ beta
+        r_med = float(np.median(r))
+        sigma = max(1.4826 * float(np.median(np.abs(r - r_med))), 1e-4)
+        delta = 1.345 * sigma
+        ar = np.abs(r)
+        w = np.where(ar <= delta, 1.0, delta / np.maximum(ar, 1e-12))
+        beta_new = _solve_weighted(w)
+        if float(np.max(np.abs(beta_new - beta))) < 1e-9:
+            beta = beta_new
+            break
+        beta = beta_new
+
+    # Stage 2: Redescending Tukey biweight IRLS to completely reject asymmetric spikes/canopy
+    w_final = np.ones(len(y), dtype=np.float64)
+    for _ in range(6):
+        r = y - A @ beta
+        r_med = float(np.median(r))
+        sigma = max(1.4826 * float(np.median(np.abs(r - r_med))), 1e-4)
+        c_tuk = 4.685 * sigma
+        u = r / c_tuk
+        w_tuk = np.where(np.abs(u) < 1.0, (1.0 - u * u) ** 2, 0.0)
+        if int(np.sum(w_tuk > 0.0)) < max(3, int(0.3 * len(y))):
+            break
+        beta_new = _solve_weighted(w_tuk)
+        w_final = w_tuk
+        if float(np.max(np.abs(beta_new - beta))) < 1e-9:
+            beta = beta_new
+            break
+        beta = beta_new
+
+    a, b, c = float(beta[0]), float(beta[1]), float(beta[2])
+    tilt_deg = math.degrees(math.atan(math.hypot(a, b)))
+    n_used = int(np.sum(w_final > 0.0))
+    return {
+        "tilt_deg": round(tilt_deg, 4),
+        "slope_e_m_per_km": round(a * 1000.0, 3),
+        "slope_n_m_per_km": round(b * 1000.0, 3),
+        "offset_m": round(c, 3),
+        "n_cells_used": n_used,
+    }
 
 
 def compute_dtm_check(
@@ -911,8 +1070,10 @@ def compute_dtm_check(
     grid: dict[str, Any],
     *,
     dtm_path: Path | None = None,
+    dtm_slope_deg: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Independent datum-aligned `mesh - DTM` and `local_ground_z - DTM` cross-check."""
+    """Independent datum-aligned `mesh - DTM` and `local_ground_z - DTM` cross-check,
+    with slope-stratified residuals and robust global 2D plane tilt."""
     if len(verts) == 0 or len(faces) == 0 or dtm_z is None:
         return {"available": False}
     x0, y0, res, nx, ny = grid["x0"], grid["y0"], grid["res"], grid["nx"], grid["ny"]
@@ -962,6 +1123,137 @@ def compute_dtm_check(
         out["ground_est_vs_dtm_p50_err_m"] = round(float(np.median(g_err)), 2)
     else:
         out["ground_est_vs_dtm_max_err_m"] = None
+
+    # Resolve DTM slope grid (prefer native-DTM central differences; fallback to dtm_z grid)
+    if dtm_slope_deg is not None and dtm_slope_deg.shape == (ny, nx):
+        slope_grid = dtm_slope_deg.astype(np.float64)
+    else:
+        dtm_f64 = dtm_z.astype(np.float64)
+        nan_m = ~np.isfinite(dtm_f64)
+        if np.any(nan_m) and np.any(~nan_m):
+            _, near_idx = ndimage.distance_transform_edt(nan_m, return_indices=True)
+            dtm_clean = dtm_f64[tuple(near_idx)]
+        else:
+            dtm_clean = np.nan_to_num(dtm_f64, nan=0.0)
+        dz_dy = np.gradient(dtm_clean, float(res), axis=0) if ny >= 2 else np.zeros_like(dtm_clean)
+        dz_dx = np.gradient(dtm_clean, float(res), axis=1) if nx >= 2 else np.zeros_like(dtm_clean)
+        slope_grid = np.degrees(np.arctan(np.hypot(dz_dx, dz_dy)))
+        slope_grid[nan_m] = np.nan
+
+    # Aggregate mesh elevation per local grid cell (area-weighted face centroids, with
+    # vertex/edge-midpoint fallback only for uncovered cells on coarser meshes).
+    n_cells = nx * ny
+    flat_c = iy[in_g] * nx + ix[in_g]
+    w_c = np.maximum(a_f, 1e-12)
+    w_sum = np.bincount(flat_c, weights=w_c, minlength=n_cells)
+    zw_sum = np.bincount(flat_c, weights=cz_f * w_c, minlength=n_cells)
+    has_cell = w_sum > 0.0
+    mesh_z_flat = np.full(n_cells, np.nan, dtype=np.float64)
+    mesh_z_flat[has_cell] = zw_sum[has_cell] / w_sum[has_cell]
+
+    # Fill cells spanned by coarse triangles without centroids (e.g. 1 m quads on 0.5 m grid)
+    if np.any(~has_cell):
+        p0_g = p0[in_g]
+        p1_g = p1[in_g]
+        p2_g = p2[in_g]
+        aux_sum = np.zeros(n_cells, dtype=np.float64)
+        aux_cnt = np.zeros(n_cells, dtype=np.int64)
+        for pts_sample in (
+            p0_g,
+            p1_g,
+            p2_g,
+            0.5 * (p0_g + p1_g),
+            0.5 * (p1_g + p2_g),
+            0.5 * (p2_g + p0_g),
+        ):
+            sx = np.floor((pts_sample[:, 0] - x0) / res).astype(np.int64)
+            sy = np.floor((pts_sample[:, 1] - y0) / res).astype(np.int64)
+            sz = pts_sample[:, 2].astype(np.float64)
+            ok_s = (sx >= 0) & (sx < nx) & (sy >= 0) & (sy < ny) & np.isfinite(sz)
+            if np.any(ok_s):
+                sf = sy[ok_s] * nx + sx[ok_s]
+                need = ~has_cell[sf]
+                if np.any(need):
+                    sf_n = sf[need]
+                    aux_sum += np.bincount(sf_n, weights=sz[ok_s][need], minlength=n_cells)
+                    aux_cnt += np.bincount(sf_n, minlength=n_cells)
+        fill_m = (~has_cell) & (aux_cnt > 0)
+        if np.any(fill_m):
+            mesh_z_flat[fill_m] = aux_sum[fill_m] / aux_cnt[fill_m]
+            has_cell[fill_m] = True
+
+    mesh_z_grid = mesh_z_flat.reshape(ny, nx)
+    cell_valid = has_cell.reshape(ny, nx) & np.isfinite(dtm_z) & np.isfinite(slope_grid)
+    if core_mask is not None and np.any(cell_valid & core_mask):
+        cell_valid = cell_valid & core_mask
+
+    cell_area = float(res) * float(res)
+    if np.any(cell_valid):
+        vy, vx = np.nonzero(cell_valid)
+        z_mesh_v = mesh_z_grid[vy, vx]
+        z_dtm_v = dtm_z[vy, vx].astype(np.float64)
+        slope_v = slope_grid[vy, vx]
+        raw_cell_diff = z_mesh_v - z_dtm_v
+        dz_cell = raw_cell_diff - datum_offset_m
+
+        def _stratum_stats(mask: np.ndarray) -> dict[str, Any]:
+            cnt = int(np.sum(mask))
+            if cnt == 0:
+                return {
+                    "count": 0,
+                    "area_ha": 0.0,
+                    "med_m": None,
+                    "std_m": None,
+                    "p01_m": None,
+                    "p99_m": None,
+                    "frac_gt5m_below": None,
+                }
+            d = dz_cell[mask]
+            return {
+                "count": cnt,
+                "area_ha": round(float(cnt) * cell_area / 1e4, 4),
+                "med_m": round(float(np.median(d)), 3),
+                "std_m": round(float(np.std(d)), 3),
+                "p01_m": round(float(np.percentile(d, 1)), 2),
+                "p99_m": round(float(np.percentile(d, 99)), 2),
+                "frac_gt5m_below": round(float(np.mean(d < -5.0)), 4),
+            }
+
+        dtm_relief_m = round(float(np.percentile(z_dtm_v, 99) - np.percentile(z_dtm_v, 1)), 2)
+        out["slope_strata"] = {
+            "flat_lt5deg": _stratum_stats(slope_v < 5.0),
+            "moderate_5_20deg": _stratum_stats((slope_v >= 5.0) & (slope_v < 20.0)),
+            "steep_ge20deg": _stratum_stats(slope_v >= 20.0),
+            "dtm_relief_m": dtm_relief_m,
+        }
+
+        e_cell = x0 + (vx.astype(np.float64) + 0.5) * res
+        n_cell = y0 + (vy.astype(np.float64) + 0.5) * res
+        out["plane_tilt"] = _fit_robust_plane_tilt(e_cell, n_cell, raw_cell_diff, slope_v)
+    else:
+        empty_stratum = {
+            "count": 0,
+            "area_ha": 0.0,
+            "med_m": None,
+            "std_m": None,
+            "p01_m": None,
+            "p99_m": None,
+            "frac_gt5m_below": None,
+        }
+        out["slope_strata"] = {
+            "flat_lt5deg": dict(empty_stratum),
+            "moderate_5_20deg": dict(empty_stratum),
+            "steep_ge20deg": dict(empty_stratum),
+            "dtm_relief_m": None,
+        }
+        out["plane_tilt"] = {
+            "tilt_deg": None,
+            "slope_e_m_per_km": None,
+            "slope_n_m_per_km": None,
+            "offset_m": None,
+            "n_cells_used": 0,
+        }
+
     return out
 
 
@@ -2176,7 +2468,9 @@ def evaluate_workspace(
         resolved_dtm = Path(dtm_gpkg)
     elif DEFAULT_DTM_PATH.is_file():
         resolved_dtm = DEFAULT_DTM_PATH
-    dtm_z = sample_dtm_to_grid(resolved_dtm, grid, origin) if resolved_dtm is not None else None
+    dtm_pair = sample_dtm_and_slope_to_grid(resolved_dtm, grid, origin) if resolved_dtm is not None else None
+    dtm_z = dtm_pair[0] if dtm_pair is not None else None
+    dtm_slope_deg = dtm_pair[1] if dtm_pair is not None else None
 
     # Height above local ground: use non-ghost z_mean of raw_dense (if >=3 pts) falling back to surf z_mean
     # so canopies killed by -20 filter are STILL classified as canopy while sky-ghosts are NEVER canopy!
@@ -2455,8 +2749,33 @@ def evaluate_workspace(
         else:
             dtm_v, dtm_f = m3_verts, m3_faces
         dtm_check = compute_dtm_check(
-            dtm_v, dtm_f, dtm_z, local_ground_z, core_mask, grid, dtm_path=resolved_dtm
+            dtm_v,
+            dtm_f,
+            dtm_z,
+            local_ground_z,
+            core_mask,
+            grid,
+            dtm_path=resolved_dtm,
+            dtm_slope_deg=dtm_slope_deg,
         )
+        if dtm_check.get("available"):
+            ss = dtm_check.get("slope_strata") or {}
+            pt = dtm_check.get("plane_tilt") or {}
+            flat_s = ss.get("flat_lt5deg") or {}
+            steep_s = ss.get("steep_ge20deg") or {}
+            flat_std = f"{flat_s['std_m']:.2f}m" if flat_s.get("std_m") is not None else "n/a"
+            flat_gt5 = (
+                f"{flat_s['frac_gt5m_below'] * 100.0:.1f}%"
+                if flat_s.get("frac_gt5m_below") is not None
+                else "n/a"
+            )
+            steep_med = f"{steep_s['med_m']:+.2f}m" if steep_s.get("med_m") is not None else "n/a"
+            tilt_str = f"{pt['tilt_deg']:.2f}°" if pt.get("tilt_deg") is not None else "n/a"
+            print(
+                f"[mesh_quality] DTM slope-stratified: flat<5° std={flat_std} (gt5m_below={flat_gt5}), "
+                f"steep>=20° med={steep_med}, global tilt={tilt_str}",
+                flush=True,
+            )
     else:
         dtm_check = {"available": False}
 
@@ -2610,6 +2929,14 @@ def format_markdown_report(
         ("DTM check — mesh >5m below DTM (ha)", "dtm_check.mesh_below_dtm_5m_ha", "lower"),
         ("DTM check — mesh >40m above DTM (ha)", "dtm_check.mesh_above_dtm_40m_ha", "lower"),
         ("DTM check — ground est max err vs DTM (m)", "dtm_check.ground_est_vs_dtm_max_err_m", "lower"),
+        ("DTM check — terrain relief p99-p01 (m)", "dtm_check.slope_strata.dtm_relief_m", "info"),
+        ("DTM check — flat <5° residual std (m)", "dtm_check.slope_strata.flat_lt5deg.std_m", "lower"),
+        ("DTM check — flat <5° >5m below frac", "dtm_check.slope_strata.flat_lt5deg.frac_gt5m_below", "lower"),
+        ("DTM check — moderate 5–20° residual med (m)", "dtm_check.slope_strata.moderate_5_20deg.med_m", "info"),
+        ("DTM check — steep >=20° residual med (m)", "dtm_check.slope_strata.steep_ge20deg.med_m", "info"),
+        ("DTM check — global plane tilt (deg)", "dtm_check.plane_tilt.tilt_deg", "lower"),
+        ("DTM check — plane tilt E (m/km)", "dtm_check.plane_tilt.slope_e_m_per_km", "info"),
+        ("DTM check — plane tilt N (m/km)", "dtm_check.plane_tilt.slope_n_m_per_km", "info"),
         ("2.5D mesh interior holes (%)", "meshes.mesh_25d.holes.total_hole_pct", "lower"),
         ("Canopy thickness p90-p10 raw (m med)", "canopy_structure.raw_dense.thickness_p90_p10_m.median", "info"),
         ("Canopy thickness p90-p10 after -20 (m med)", "canopy_structure.filt_m20.thickness_p90_p10_m.median", "higher"),
