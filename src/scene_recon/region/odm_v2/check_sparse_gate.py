@@ -627,6 +627,11 @@ def main():
                 pp_ref_source = "precal"
         except Exception:
             pass
+    if pp_drift_px is None:
+        cx0 = (float(cam["width"]) - 1.0) * 0.5
+        cy0 = (float(cam["height"]) - 1.0) * 0.5
+        pp_drift_px = float(max(abs(cam_conv_px["cx_px"] - cx0), abs(cam_conv_px["cy_px"] - cy0)))
+        pp_ref_source = "sensor_center"
     max_abs_p = float(max(abs(cam_conv_px.get("p1", 0.0)), abs(cam_conv_px.get("p2", 0.0))))
 
     gate_result = evaluate_sparse_gate(

@@ -35,11 +35,12 @@ from typing import Any, Mapping
 import numpy as np
 
 try:
-    from opensfm import dataset, io, pybundle, reconstruction as osfm_rec, types
+    from opensfm import dataset, io, pybundle, pygeometry, reconstruction as osfm_rec, types
 except ImportError:  # Allows importing pure-Python helpers outside the ODM container
     dataset = None  # type: ignore[assignment]
     io = None  # type: ignore[assignment]
     pybundle = None  # type: ignore[assignment]
+    pygeometry = None  # type: ignore[assignment]
     osfm_rec = None  # type: ignore[assignment]
     types = None  # type: ignore[assignment]
 
@@ -707,8 +708,47 @@ def main():
 
     # --- Step 1b: Free Brown intrinsics self-calibration warm-started from Step 1a ---
     shot_flight_map = {sid: _parse_flight_id(sid) for sid in r0.shots.keys()}
+    # Build physical prior camera for Stage 1b regularization.
+    # If `cam0` came from a clean promoted `precal` (centered PP, small tangential/k3),
+    # anchor directly on `cam0`. If `cam0` is a noisy lab seed (e.g. |cy| > 25px,
+    # |p1| > 0.002, or |k3| > 0.15 like Kfar Saba's lab calibration), anchor the
+    # principal point & tangential/k3 priors on the physical sensor center (0, 0)
+    # so BA can converge cleanly away from corrupted lab terms instead of being
+    # pinned to them.
+    cam_prior = pygeometry.Camera.create_brown(
+        float(cam0.focal),
+        float(cam0.aspect_ratio),
+        [float(cam0.principal_point[0]), float(cam0.principal_point[1])],
+        [float(cam0.k1), float(cam0.k2), float(cam0.k3), float(cam0.p1), float(cam0.p2)],
+    )
+    cam_prior.id = cid
+    cam_prior.width = width
+    cam_prior.height = height
+    seed_is_clean = (
+        abs(float(cam0.principal_point[0]) * scale) <= 25.0
+        and abs(float(cam0.principal_point[1]) * scale) <= 25.0
+        and max(abs(float(cam0.p1)), abs(float(cam0.p2))) <= 0.002
+        and abs(float(cam0.k3)) <= 0.15
+    )
+    if not seed_is_clean:
+        cam_prior = pygeometry.Camera.create_brown(
+            float(cam0.focal),
+            float(cam0.aspect_ratio),
+            [0.0, 0.0],
+            [float(cam0.k1), float(cam0.k2), 0.0, 0.0, 0.0],
+        )
+        cam_prior.id = cid
+        cam_prior.width = width
+        cam_prior.height = height
+        print(
+            f"[Stage 1b] Lab seed has extreme distortion/PP offset "
+            f"(cx={seed_px['cx']:.1f}, cy={seed_px['cy']:.1f}, p1={seed_px['p1']:.5f}, k3={seed_px['k3']:.3f}); "
+            f"anchoring regularized prior on physical sensor center (0, 0, p=0, k3=0)."
+        )
+    prior_px = cam_to_px_dict(cam_prior, width, height)
+
     ba1 = pybundle.BundleAdjuster()
-    ba1.add_camera(cid, cam0, cam0, False)  # OPTIMIZE CAMERA
+    ba1.add_camera(cid, cam0, cam_prior, False)  # OPTIMIZE CAMERA
     added_rc = set()
     gps_errs_1a = []
     for sid, shot in r0.shots.items():
@@ -759,9 +799,9 @@ def main():
             gps_errs_1b.append(float(np.linalg.norm(pose_1b.get_origin() - gps)))
     gps_med_1b = float(np.median(gps_errs_1b)) if gps_errs_1b else 0.0
 
-    cam_sane, sanity_reason, sanity_metrics = check_camera_selfcal_sanity(seed_px, conv_px)
+    cam_sane, sanity_reason, sanity_metrics = check_camera_selfcal_sanity(prior_px, conv_px)
     should_fb, fb_reasons, fb_metrics = evaluate_selfcal_fallback(
-        seed_px, conv_px, gps_med_1a, gps_med_1b
+        prior_px, conv_px, gps_med_1a, gps_med_1b
     )
     used_precal_fallback = False
     if (not cam_sane) or should_fb:
