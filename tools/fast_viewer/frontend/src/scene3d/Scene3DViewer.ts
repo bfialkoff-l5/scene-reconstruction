@@ -117,6 +117,8 @@ export class Scene3DViewer {
   private nativeTexOverride: { tex: THREE.Texture; materials: Map<THREE.Material, THREE.Texture | null> } | null = null;
   private ktxCache = new Map<string, Promise<THREE.CompressedTexture>>();
   private ktxTextures: THREE.CompressedTexture[] = [];
+  private ktxEpoch = 0;
+  private showToken = 0;
   private initialized = false;
 
   constructor() {
@@ -168,10 +170,24 @@ export class Scene3DViewer {
     this.controls.screenSpacePanning = false;
     this.controls.maxPolarAngle = Math.PI * 0.96;
 
-    // Shared decoders (100% local, zero CDN requests) + deduplicated KTX2 GPU texture cache
-    THREE.Cache.enabled = true;
+    // Shared decoders (100% local, zero CDN requests) + deduplicated KTX2 GPU texture cache.
+    // Keep THREE.Cache disabled: KTX2Loader transfers FileLoader ArrayBuffers to its BasisU
+    // worker via postMessage(..., [buffer]), which detaches cached ArrayBuffers and breaks any
+    // revisit to a site. Browser HTTP Cache-Control (immutable) handles disk/memory caching safely.
+    THREE.Cache.enabled = false;
+    this.dracoLoader = new DRACOLoader();
+    this.dracoLoader.setDecoderPath('/decoders/draco/');
+    this.createGltfLoaders();
+
+    this.bindUi();
+    this.resize();
+    window.addEventListener('resize', () => this.resize());
+  }
+
+  private createGltfLoaders() {
     this.ktx2Loader = new KTX2Loader();
     this.ktx2Loader.setTranscoderPath('/decoders/basis/');
+    this.ktx2Loader.setWorkerLimit(Math.min(4, navigator.hardwareConcurrency || 4));
     this.ktx2Loader.detectSupport(this.renderer);
     const rawKtxLoad = this.ktx2Loader.load.bind(this.ktx2Loader);
     (this.ktx2Loader as any).load = (
@@ -180,12 +196,17 @@ export class Scene3DViewer {
       onProgress?: (ev: ProgressEvent) => void,
       onError?: (err: unknown) => void,
     ) => {
+      const epoch = this.ktxEpoch;
       let prom = this.ktxCache.get(url);
       if (!prom) {
         prom = new Promise<THREE.CompressedTexture>((res, rej) => {
           rawKtxLoad(
             url,
             (tex) => {
+              if (epoch !== this.ktxEpoch) {
+                tex.dispose();
+                return;
+              }
               tex.colorSpace = THREE.SRGBColorSpace;
               const origDispose = tex.dispose.bind(tex);
               (tex as any).__realDispose = origDispose;
@@ -195,6 +216,7 @@ export class Scene3DViewer {
             },
             onProgress,
             (err) => {
+              if (epoch !== this.ktxEpoch) return;
               this.ktxCache.delete(url);
               rej(err);
             },
@@ -202,21 +224,20 @@ export class Scene3DViewer {
         });
         this.ktxCache.set(url, prom);
       }
-      prom.then((tex) => onLoad?.(tex)).catch((err) => onError?.(err));
+      prom
+        .then((tex) => {
+          if (epoch === this.ktxEpoch) onLoad?.(tex);
+        })
+        .catch((err) => {
+          if (epoch === this.ktxEpoch) onError?.(err);
+        });
       return new THREE.CompressedTexture([], 0, 0);
     };
-
-    this.dracoLoader = new DRACOLoader();
-    this.dracoLoader.setDecoderPath('/decoders/draco/');
 
     this.gltfLoader = new GLTFLoader();
     this.gltfLoader.setKTX2Loader(this.ktx2Loader);
     this.gltfLoader.setDRACOLoader(this.dracoLoader);
     this.gltfLoader.setMeshoptDecoder(MeshoptDecoder);
-
-    this.bindUi();
-    this.resize();
-    window.addEventListener('resize', () => this.resize());
   }
 
   private bindUi() {
@@ -526,11 +547,18 @@ export class Scene3DViewer {
   }
 
   private clearMesh() {
+    this.ktxEpoch++;
     this.releaseNative4k();
     if (this.tilesRenderer) {
       this.meshGroup.remove(this.tilesRenderer.group);
       this.tilesRenderer.dispose();
       this.tilesRenderer = null;
+    }
+    // Terminate any queued BasisU transcode workers from the previous site immediately so the
+    // newly selected site's L0/L1 tiles do not stall behind stale 4K texture transcodes.
+    if (this.ktx2Loader) {
+      this.ktx2Loader.dispose();
+      this.createGltfLoaders();
     }
     for (const tex of this.ktxTextures) {
       try {
@@ -541,6 +569,8 @@ export class Scene3DViewer {
     }
     this.ktxTextures = [];
     this.ktxCache.clear();
+    const hud = document.getElementById('scene3d-hud');
+    if (hud && this.mode === 'mesh') hud.textContent = 'Loading mesh…';
     if (this.legacyObjRoot) {
       this.meshGroup.remove(this.legacyObjRoot);
       this.legacyObjRoot.traverse((o) => {
@@ -556,13 +586,22 @@ export class Scene3DViewer {
     }
   }
 
-  private mount3DTiles(tilesetUrl: string): Promise<void> {
+  private mount3DTiles(tilesetUrl: string, token: number): Promise<void> {
     return new Promise((resolve, reject) => {
       const tiles = new TilesRenderer(tilesetUrl);
-      tiles.errorTarget = Number((document.getElementById('mesh-sse') as HTMLInputElement)?.value || 6);
+      tiles.errorTarget = Number((document.getElementById('mesh-sse') as HTMLInputElement)?.value || 10);
       tiles.maxDepth = 10;
       tiles.lruCache.minSize = 60;
       tiles.lruCache.maxSize = 180;
+      // Shared KTX2 GPU textures are deduplicated in this.ktxCache (16-35 textures total);
+      // 3d-tiles-renderer's default 400 MB byte estimator double-counts shared textures per tile
+      // and trips lruCache.isFull() after the first L2 tile, stalling all remaining tiles.
+      tiles.lruCache.minBytesSize = 0;
+      tiles.lruCache.maxBytesSize = Infinity;
+      tiles.downloadQueue.maxJobs = 12;
+      // Parse shallowest tile (L0 -> L1 -> L2) sequentially so L0's tiny 512px textures
+      // always render first instead of competing with L2's 4K BasisU transcodes.
+      tiles.parseQueue.maxJobs = 1;
       tiles.manager.addHandler(/\.gltf$|\.glb$/i, this.gltfLoader);
       tiles.setCamera(this.camera);
       tiles.setResolutionFromRenderer(this.camera, this.renderer);
@@ -576,12 +615,14 @@ export class Scene3DViewer {
       };
 
       tiles.addEventListener('load-model', (e: any) => {
+        if (token !== this.showToken) return;
         const sceneObj = e.scene as THREE.Object3D;
         if (this.wireframe) this.applyWireframe(sceneObj);
         if (this.clipEnabled) this.applyClipPlanesToObject(sceneObj);
         done();
       });
       tiles.addEventListener('load-tileset', () => {
+        if (token !== this.showToken) return;
         const box = new THREE.Box3();
         if (tiles.getBoundingBox(box)) {
           this.sceneBounds.copy(box);
@@ -591,6 +632,8 @@ export class Scene3DViewer {
         }
       });
       tiles.addEventListener('load-error', (e: any) => {
+        if (token !== this.showToken) return;
+        console.warn('[3DTiles] load-error:', e?.url || '', e?.error || e);
         if (!firstTileResolved) reject(new Error(e?.error?.message || 'Failed to load 3D Tiles'));
       });
 
@@ -603,16 +646,29 @@ export class Scene3DViewer {
     });
   }
 
-  private async mountLegacyObj(objUrl: string, mtlUrl?: string | null, texBase?: string): Promise<void> {
+  private async mountLegacyObj(objUrl: string, token: number, mtlUrl?: string | null, texBase?: string): Promise<void> {
     const objLoader = new OBJLoader();
     if (mtlUrl) {
       const mtlLoader = new MTLLoader();
       if (texBase) mtlLoader.setResourcePath(texBase);
       const mats = await mtlLoader.loadAsync(mtlUrl);
+      if (token !== this.showToken) return;
       mats.preload();
       objLoader.setMaterials(mats);
     }
     const obj = await objLoader.loadAsync(objUrl);
+    if (token !== this.showToken) {
+      obj.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) {
+          (o as THREE.Mesh).geometry?.dispose();
+          for (const m of this.meshMaterials(o as THREE.Mesh)) {
+            (m as THREE.MeshBasicMaterial).map?.dispose();
+            m.dispose();
+          }
+        }
+      });
+      return;
+    }
     this.legacyObjRoot = obj;
     this.meshGroup.add(obj);
     const box = new THREE.Box3().setFromObject(obj);
@@ -624,8 +680,10 @@ export class Scene3DViewer {
 
   public async show(site: SiteEntry, variant: VariantEntry, viewMode: 'mesh' | 'pointcloud'): Promise<void> {
     this.ensureInit();
+    const token = ++this.showToken;
     this.mode = viewMode;
     this.active = true;
+    this.resize();
     this.startLoop();
 
     const key = `${site.site}::${variant.key}`;
@@ -683,18 +741,22 @@ export class Scene3DViewer {
       // Load EPT or COPC point cloud metadata (fast JSON/Range header, ~5ms)
       if (variant.pointcloud?.mode === 'ept' && variant.pointcloud.ept_url) {
         await this.pointCloud.loadEpt(variant.pointcloud.ept_url, variant.origin_utm);
+        if (token !== this.showToken) return;
         if (!variant.mesh?.bounds_local && !this.pointCloud.boundsLocal.isEmpty()) {
           this.sceneBounds.copy(this.pointCloud.boundsLocal);
           if (!this.savedPoses.has(site.site)) this.resetCamera();
         }
       } else if ((variant.pointcloud as any)?.mode === 'copc' && (variant.pointcloud as any)?.copc_url) {
         await this.pointCloud.loadCopc((variant.pointcloud as any).copc_url, variant.origin_utm);
+        if (token !== this.showToken) return;
         if (!variant.mesh?.bounds_local && !this.pointCloud.boundsLocal.isEmpty()) {
           this.sceneBounds.copy(this.pointCloud.boundsLocal);
           if (!this.savedPoses.has(site.site)) this.resetCamera();
         }
       }
     }
+
+    if (token !== this.showToken) return;
 
     // Toggle visibility instantaneously (0 ms switch between Mesh & Point Cloud!)
     this.meshGroup.visible = viewMode === 'mesh';
@@ -708,11 +770,12 @@ export class Scene3DViewer {
     // Mount mesh lazily when entering Mesh view (or preloading)
     if (viewMode === 'mesh' && !this.tilesRenderer && !this.legacyObjRoot && variant.mesh) {
       if (variant.mesh.mode === '3dtiles' && variant.mesh.tileset_url) {
-        await this.mount3DTiles(variant.mesh.tileset_url);
+        await this.mount3DTiles(variant.mesh.tileset_url, token);
       } else if (variant.mesh.mode === 'obj_fallback' && variant.mesh.obj_url) {
-        await this.mountLegacyObj(variant.mesh.obj_url, variant.mesh.mtl_url, variant.mesh.tex_base_url);
+        await this.mountLegacyObj(variant.mesh.obj_url, token, variant.mesh.mtl_url, variant.mesh.tex_base_url);
       }
     }
+    if (token !== this.showToken) return;
     this.resize();
   }
 

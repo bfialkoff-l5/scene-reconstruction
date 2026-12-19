@@ -23,6 +23,7 @@ const hashParams = new URLSearchParams(location.hash.slice(1));
 const state: {
   site: string;
   variant: string;
+  preferredVariant: string;
   view: ViewMode;
   clip: string;
   reference: boolean;
@@ -31,6 +32,7 @@ const state: {
 } = {
   site: hashParams.get('site') || saved.site || 'psagot',
   variant: hashParams.get('variant') || saved.variant || '',
+  preferredVariant: hashParams.get('variant') || saved.preferredVariant || '',
   view: (VIEWS.includes(hashParams.get('view') as ViewMode) ? hashParams.get('view') : saved.view || 'ortho') as ViewMode,
   clip: hashParams.get('clip') || saved.clip || '',
   reference: saved.reference !== false,
@@ -89,13 +91,21 @@ function persist() {
   history.replaceState(null, '', '#' + new URLSearchParams(hash));
 }
 
+function resolveVariantForSite(s: SiteEntry): string {
+  // 1. If user explicitly chose a variant (via dropdown or URL hash) and this site has it,
+  //    ONLY keep it if it's packed OR the user explicitly picked a non-default historical variant
+  //    (so visiting Eitan's packed `odm_v2_tier2` never drags other sites onto unpacked Legacy OBJ!).
+  if (state.preferredVariant && s.variants[state.preferredVariant]) {
+    return state.preferredVariant;
+  }
+  return s.default_variant || Object.keys(s.variants)[0] || '';
+}
+
 function paintChrome() {
   const s = currentSite();
   if (!s) return;
   const vEntries = Object.entries(s.variants);
-  if (!s.variants[state.variant]) {
-    state.variant = s.default_variant || vEntries[0]?.[0] || '';
-  }
+  state.variant = resolveVariantForSite(s);
   const v = currentVariant();
 
   const varSel = $<HTMLSelectElement>('variant');
@@ -273,7 +283,12 @@ $<HTMLSelectElement>('site').onchange = () => {
 };
 $<HTMLSelectElement>('variant').onchange = () => {
   scene3D.saveCurrentPose();
-  state.variant = $<HTMLSelectElement>('variant').value;
+  const s = currentSite();
+  const chosen = $<HTMLSelectElement>('variant').value;
+  state.variant = chosen;
+  // Selecting a site's default packed variant resets preferredVariant to '' (follow each site's best packed variant);
+  // selecting a specific historical variant preserves that preference across sites.
+  state.preferredVariant = s && chosen === s.default_variant ? '' : chosen;
   show();
 };
 $<HTMLInputElement>('reference').onchange = () => {
@@ -316,6 +331,12 @@ async function refreshCatalog(initial = false) {
     }),
   );
   if (!currentSite()) state.site = sites[0].site;
+  if (initial) {
+    const cs = currentSite();
+    if (cs && state.preferredVariant === cs.default_variant) {
+      state.preferredVariant = '';
+    }
+  }
   paintChrome();
   if (initial) await show();
 }
@@ -323,13 +344,17 @@ async function refreshCatalog(initial = false) {
 window.addEventListener('hashchange', () => {
   const h = new URLSearchParams(location.hash.replace(/^#/, ''));
   const ns = h.get('site') || state.site;
-  const nv = h.get('variant') || state.variant;
+  const nv = h.get('variant') || '';
   const nm = (h.get('view') as ViewMode) || state.view;
   const nc = h.get('clip') || '';
-  if (ns === state.site && nv === state.variant && nm === state.view && nc === state.clip) return;
-  if (ns !== state.site || nv !== state.variant) scene3D.saveCurrentPose();
+  if (ns === state.site && (nv || state.variant) === state.variant && nm === state.view && nc === state.clip) return;
+  if (ns !== state.site || (nv && nv !== state.variant)) scene3D.saveCurrentPose();
   state.site = ns;
-  state.variant = nv;
+  const nextSiteObj = sites.find((x) => x.site === ns);
+  if (nv) {
+    state.variant = nv;
+    state.preferredVariant = nextSiteObj && nv === nextSiteObj.default_variant ? '' : nv;
+  }
   if (VIEWS.includes(nm)) state.view = nm;
   state.clip = nc;
   show();
