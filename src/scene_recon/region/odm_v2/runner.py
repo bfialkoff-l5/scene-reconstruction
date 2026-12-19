@@ -1443,32 +1443,39 @@ def main(argv: Sequence[str] | None = None):
         t0 = time.time()
         print(f"\n[{ts()}] ==================== STAGE 5: GEOLOCK (4-DOF) ====================", flush=True)
         if args.reference_ortho_gpkg:
-            from .geolock_4dof import run_geolock_4dof
+            from .geolock_4dof import GeoLockGateError, run_geolock_4dof
 
             ref_ortho = os.path.abspath(args.reference_ortho_gpkg)
             ref_dtm = os.path.abspath(args.reference_dtm_gpkg) if args.reference_dtm_gpkg else None
             out_json = os.path.join(workspace, "geolock_4dof_report.json")
             out_png = os.path.join(workspace, "geolock_4dof_verification.png")
-            res = run_geolock_4dof(
-                odm_input=odm_input,
-                reference_ortho_gpkg=ref_ortho,
-                images_dir=os.path.join(odm_input, "images"),
-                reference_dtm_gpkg=ref_dtm,
-                out_json=out_json,
-                out_png=out_png,
-                threads=min(args.threads, 8),
-            )
-            tf = res.transform
-            h = res.report["horizontal"]
-            ri = res.report["reprojection_invariance"]
-            print(
-                f"[{ts()}] Geo-lock PASS: dE={tf.de_m:+.3f}m dN={tf.dn_m:+.3f}m "
-                f"dZ={tf.dz_m:+.3f}m yaw={tf.yaw_deg:+.4f}deg | "
-                f"inliers={h['num_inliers']}/{h['num_matches']} hull={h['hull_coverage_pct']:.1f}% "
-                f"RMSE={h['rmse_before_m']}->{h['rmse_after_m']}m | "
-                f"max_reproj_delta={ri['max_reproj_delta_px']:.2e}px",
-                flush=True,
-            )
+            try:
+                res = run_geolock_4dof(
+                    odm_input=odm_input,
+                    reference_ortho_gpkg=ref_ortho,
+                    images_dir=os.path.join(odm_input, "images"),
+                    reference_dtm_gpkg=ref_dtm,
+                    out_json=out_json,
+                    out_png=out_png,
+                    threads=min(args.threads, 8),
+                )
+                tf = res.transform
+                h = res.report["horizontal"]
+                ri = res.report["reprojection_invariance"]
+                print(
+                    f"[{ts()}] Geo-lock PASS: dE={tf.de_m:+.3f}m dN={tf.dn_m:+.3f}m "
+                    f"dZ={tf.dz_m:+.3f}m yaw={tf.yaw_deg:+.4f}deg | "
+                    f"inliers={h['num_inliers']}/{h['num_matches']} hull={h['hull_coverage_pct']:.1f}% "
+                    f"RMSE={h['rmse_before_m']}->{h['rmse_after_m']}m | "
+                    f"max_reproj_delta={ri['max_reproj_delta_px']:.2e}px",
+                    flush=True,
+                )
+            except GeoLockGateError as exc:
+                print(
+                    f"[{ts()}] WARNING: Geo-lock safety gate did not pass ({exc}); "
+                    f"preserving raw GPS georeferencing safely.",
+                    flush=True,
+                )
             timings["4b_geolock_4dof"] = round(time.time() - t0, 2)
             save_timings(workspace, timings)
         else:
