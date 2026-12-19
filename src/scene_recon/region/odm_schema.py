@@ -22,7 +22,7 @@ SELECTION = dict(initial_backbone_spacing_m=4., coverage_grid_m=5., candidate_ti
                  target_independent_views=3, minimum_triangulation_angle_deg=2.,
                  desired_convergence_angle_deg=10.)
 EXECUTION = dict(threads=16, dense_threads=12, memory_gib=40, min_free_gb=30,
-                 max_images=3000, max_pairs=200000, estimated_fixed_storage_gib=20,
+                 max_images=2400, max_pairs=200000, estimated_fixed_storage_gib=20,
                  estimated_storage_mib_per_image=40)
 VALIDATION = dict(minimum_registered_fraction=.95, minimum_main_component_fraction=.95,
                   maximum_mean_reprojection_px=3.)

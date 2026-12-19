@@ -402,7 +402,7 @@ def build_tiled_refine_cmd(
     alternate_pair: int = 1,
     reduce_memory: int = 0,
     scales: int = 1,
-    regularity_weight: float = 0.035,
+    regularity_weight: float = 0.05,
     fixed_topology: bool = True,
     max_face_area: int = 32,
     threads: int = 12,
@@ -434,6 +434,34 @@ def build_tiled_refine_cmd(
     return cmd
 
 
+def apply_zero_mean_z_drift_guard(
+    verts_orig: np.ndarray,
+    verts_refined: np.ndarray,
+    *,
+    max_abs_z_drift_m: float = 0.15,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Enforce zero-mean vertical bias guard (`|Δz_p50| < max_abs_z_drift_m`) on refined mesh."""
+    v0 = np.asarray(verts_orig, dtype=np.float32)
+    v1 = np.asarray(verts_refined, dtype=np.float32).copy()
+    if len(v0) == 0 or len(v0) != len(v1):
+        return v1, {"z_drift_p50_before_m": 0.0, "z_drift_p50_after_m": 0.0, "z_drift_guard_triggered": False}
+    dz = v1[:, 2].astype(np.float64) - v0[:, 2].astype(np.float64)
+    finite = np.isfinite(dz)
+    if not np.any(finite):
+        return v1, {"z_drift_p50_before_m": 0.0, "z_drift_p50_after_m": 0.0, "z_drift_guard_triggered": False}
+    dz_p50 = float(np.median(dz[finite]))
+    triggered = abs(dz_p50) >= float(max_abs_z_drift_m)
+    if triggered:
+        v1[:, 2] = (v1[:, 2].astype(np.float64) - dz_p50).astype(np.float32)
+    dz_after = float(np.median((v1[finite, 2].astype(np.float64) - v0[finite, 2].astype(np.float64))))
+    return v1, {
+        "z_drift_p50_before_m": round(dz_p50, 4),
+        "z_drift_p50_after_m": round(dz_after, 4),
+        "max_abs_z_drift_m": float(max_abs_z_drift_m),
+        "z_drift_guard_triggered": triggered,
+    }
+
+
 def run_tiled_refine_mesh(
     workspace: Path | str,
     in_mesh_ply: Path | str,
@@ -444,7 +472,7 @@ def run_tiled_refine_mesh(
     threads: int = 12,
     resolution_level: int = 0,
     scales: int = 1,
-    regularity_weight: float = 0.035,
+    regularity_weight: float = 0.05,
     max_views: int = 4,
     alternate_pair: int = 1,
     reduce_memory: int = 0,
@@ -631,6 +659,16 @@ def run_tiled_refine_mesh(
         tile_results,
         fade_half_m=fade_half_m,
     )
+    verts_blended, z_guard_stats = apply_zero_mean_z_drift_guard(
+        verts, verts_blended, max_abs_z_drift_m=0.15
+    )
+    blend_stats.update(z_guard_stats)
+    if z_guard_stats["z_drift_guard_triggered"]:
+        print(
+            f"[tiled-refine] Zero-mean Z-drift guard triggered: "
+            f"dz_p50 {z_guard_stats['z_drift_p50_before_m']:+.4f}m -> {z_guard_stats['z_drift_p50_after_m']:+.4f}m",
+            flush=True,
+        )
     write_binary_ply_mesh(out_p, verts_blended, faces)
     blend_sec = round(time.monotonic() - t_bl, 2)
 

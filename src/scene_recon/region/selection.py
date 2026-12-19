@@ -16,10 +16,21 @@ import shutil
 import cv2
 import numpy as np
 
-from .consolidation import consolidate
+from .consolidation import consolidate, enforce_cruise_budget
 from .schema import atomic_json
 
-SCORING_VERSION = 'region-reduced-quality-v1'
+SCORING_VERSION = 'region-reduced-quality-v2-adaptive'
+
+# Unified adaptive visual-tracking backbone constants
+ADAPTIVE_ORB_FEATURES = 1000
+ADAPTIVE_LOWE_RATIO = 0.80
+ADAPTIVE_FMAT_RANSAC_PX = 2.0
+ADAPTIVE_MIN_INLIERS = 65
+ADAPTIVE_MIN_GRID_4X3 = 5
+ADAPTIVE_CONSOL_MIN_INLIERS = 120
+ADAPTIVE_CONSOL_MIN_GRID_4X3 = 7
+ADAPTIVE_MAX_DTHETA_DEG = 8.0
+ADAPTIVE_DEFAULT_MAX_IMAGES = 2400
 
 def digest_file(path: Path) -> str:
     h=hashlib.sha256()
@@ -144,6 +155,268 @@ def distance_backbone(centers, eligible, quality, frame_numbers, fps, spacing=4.
         chosen.append(best);cursor=int(np.searchsorted(candidates,best,side='right'))
     return chosen
 
+
+def agl_spacing_bounds(agl_m: float) -> tuple[float, float]:
+    """AGL-scaled physical spacing bounds [d_min, d_max] in meters."""
+    h = max(20.0, float(agl_m))
+    d_min = max(1.8, 0.025 * h)
+    d_max = min(6.5, 0.085 * h)
+    if d_max < d_min:
+        d_max = d_min
+    return d_min, d_max
+
+
+def rotation_angle_deg(R_a: np.ndarray, R_b: np.ndarray) -> float:
+    """3D angular change (degrees) between two 3x3 rotation matrices."""
+    tr = float(np.trace(np.asarray(R_a, dtype=np.float64).T @ np.asarray(R_b, dtype=np.float64)))
+    cos_a = max(-1.0, min(1.0, (tr - 1.0) * 0.5))
+    return float(math.degrees(math.acos(cos_a)))
+
+
+def build_selection_roi_mask(width: int, height: int) -> np.ndarray:
+    """Binary uint8 ROI mask excluding TL/TR propeller corners (390x345 @ 1080p) + top 20% horizon."""
+    mask = np.full((int(height), int(width)), 255, dtype=np.uint8)
+    top_cut = int(round(0.20 * height))
+    if top_cut > 0:
+        mask[:top_cut, :] = 0
+    prop_w = int(round((390.0 / 1920.0) * width))
+    prop_h = int(round((345.0 / 1080.0) * height))
+    if prop_w > 0 and prop_h > 0:
+        mask[:prop_h, :prop_w] = 0
+        mask[:prop_h, max(0, width - prop_w):] = 0
+    return mask
+
+
+def extract_orb_640(
+    image: np.ndarray,
+    *,
+    roi_mask: np.ndarray | None = None,
+    nfeatures: int = ADAPTIVE_ORB_FEATURES,
+) -> tuple[np.ndarray, np.ndarray | None, int, int]:
+    """Resize to max_side=640 and extract deterministic ORB keypoints (N,2 float32) & descriptors."""
+    h, w = image.shape[:2]
+    if max(w, h) > 640:
+        scale = 640.0 / float(max(w, h))
+        nw, nh = max(16, int(round(w * scale))), max(16, int(round(h * scale)))
+        image = cv2.resize(image, (nw, nh), interpolation=cv2.INTER_AREA)
+    else:
+        nw, nh = w, h
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    if roi_mask is None:
+        roi_mask = build_selection_roi_mask(nw, nh)
+    elif roi_mask.shape != (nh, nw):
+        roi_mask = cv2.resize(roi_mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
+    orb = cv2.ORB_create(nfeatures=int(nfeatures))
+    kps, des = orb.detectAndCompute(gray, roi_mask)
+    if not kps or des is None or len(kps) == 0:
+        return np.empty((0, 2), dtype=np.float32), None, nw, nh
+    pts = np.array([kp.pt for kp in kps], dtype=np.float32)
+    return pts, des, nw, nh
+
+
+def match_orb_fmat_pair(
+    pts1: np.ndarray,
+    des1: np.ndarray | None,
+    pts2: np.ndarray,
+    des2: np.ndarray | None,
+    width: int,
+    height: int,
+    *,
+    lowe_ratio: float = ADAPTIVE_LOWE_RATIO,
+    ransac_px: float = ADAPTIVE_FMAT_RANSAC_PX,
+) -> tuple[int, int]:
+    """Deterministic ORB(1000) + Lowe(0.80) + FMat(2.0px) match -> (n_inliers, grid_4x3_occupied)."""
+    if des1 is None or des2 is None or len(pts1) < 8 or len(pts2) < 8:
+        return 0, 0
+    bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=False)
+    knn = bf.knnMatch(des1, des2, k=2)
+    good_q = []
+    good_t = []
+    for pair in knn:
+        if len(pair) < 2:
+            continue
+        m, n = pair[0], pair[1]
+        if m.distance < float(lowe_ratio) * n.distance:
+            good_q.append(m.queryIdx)
+            good_t.append(m.trainIdx)
+    if len(good_q) < 8:
+        return 0, 0
+    p1 = pts1[np.asarray(good_q, dtype=np.int32)]
+    p2 = pts2[np.asarray(good_t, dtype=np.int32)]
+    cv2.setRNGSeed(0)
+    F, inliers = cv2.findFundamentalMat(p1, p2, cv2.FM_RANSAC, float(ransac_px), 0.99)
+    if F is None or inliers is None:
+        return 0, 0
+    mask = inliers.ravel().astype(bool)
+    n_inl = int(np.count_nonzero(mask))
+    if n_inl == 0:
+        return 0, 0
+    in_pts = p2[mask]
+    gx = np.clip((in_pts[:, 0] * (4.0 / max(1.0, float(width)))).astype(np.int32), 0, 3)
+    gy = np.clip((in_pts[:, 1] * (3.0 / max(1.0, float(height)))).astype(np.int32), 0, 2)
+    grid_occ = int(len(set(zip(gx.tolist(), gy.tolist()))))
+    return n_inl, grid_occ
+
+
+def adaptive_visual_backbone_from_features(
+    centers: np.ndarray,
+    rotations: np.ndarray,
+    eligible: np.ndarray,
+    quality: np.ndarray,
+    frame_numbers: np.ndarray,
+    ground_z: np.ndarray | float,
+    orb_features: dict[int, tuple[np.ndarray, np.ndarray | None]],
+    width: int,
+    height: int,
+    *,
+    min_inliers: int = ADAPTIVE_MIN_INLIERS,
+    min_grid: int = ADAPTIVE_MIN_GRID_4X3,
+    max_dtheta_deg: float = ADAPTIVE_MAX_DTHETA_DEG,
+    use_visual: bool = True,
+) -> tuple[list[int], list[dict]]:
+    """Online closed-loop adaptive backbone with lookahead hysteresis (`prev_safe`).
+
+    Returns `(selected_indices, meta_list)` where each metadata dict carries:
+    `role` (`tracking_bridge` | `turn_bridge` | `cruise`), `d_min_m`, `d_max_m`,
+    `orb_inliers_prev`, `orb_grid_prev`.
+    """
+    candidates = np.flatnonzero(eligible)
+    if len(candidates) == 0:
+        return [], []
+    if np.ndim(ground_z) == 0:
+        gz_arr = np.full(len(centers), float(ground_z), dtype=np.float64)
+    else:
+        gz_arr = np.asarray(ground_z, dtype=np.float64)
+
+    def _bounds(idx: int) -> tuple[float, float]:
+        return agl_spacing_bounds(float(centers[idx, 2]) - float(gz_arr[idx]))
+
+    anchor = int(candidates[0])
+    d_min0, d_max0 = _bounds(anchor)
+    chosen = [anchor]
+    metas: list[dict] = [
+        dict(role="cruise", d_min_m=round(d_min0, 3), d_max_m=round(d_max0, 3),
+             orb_inliers_prev=None, orb_grid_prev=None)
+    ]
+
+    pos = 0
+    n_cands = len(candidates)
+    while pos < n_cands - 1:
+        a = chosen[-1]
+        d_min, d_max = _bounds(a)
+        a_feat = orb_features.get(a)
+        prev_safe: int | None = None
+        prev_safe_stats: tuple[int, int] | None = None
+        emitted: int | None = None
+        emitted_role = "cruise"
+        emitted_stats: tuple[int, int] | None = None
+
+        scan = pos + 1
+        while scan < n_cands:
+            c = int(candidates[scan])
+            ds = float(np.linalg.norm(centers[c, :2] - centers[a, :2]))
+            dtheta = rotation_angle_deg(rotations[a], rotations[c])
+
+            if ds < d_min and dtheta < max_dtheta_deg:
+                scan += 1
+                continue
+
+            if use_visual and a_feat is not None and c in orb_features:
+                c_feat = orb_features[c]
+                n_inl, grid_occ = match_orb_fmat_pair(
+                    a_feat[0], a_feat[1], c_feat[0], c_feat[1], width, height
+                )
+                healthy = (n_inl >= int(min_inliers)) and (grid_occ >= int(min_grid))
+            else:
+                n_inl, grid_occ = int(min_inliers), int(min_grid)
+                healthy = True
+
+            if dtheta >= max_dtheta_deg:
+                if prev_safe is not None and not healthy:
+                    emitted, emitted_role, emitted_stats = prev_safe, "turn_bridge", prev_safe_stats
+                else:
+                    emitted, emitted_role, emitted_stats = c, "turn_bridge", (n_inl, grid_occ)
+                break
+
+            if not healthy:
+                if prev_safe is not None:
+                    emitted, emitted_role, emitted_stats = prev_safe, "tracking_bridge", prev_safe_stats
+                else:
+                    emitted, emitted_role, emitted_stats = c, "tracking_bridge", (n_inl, grid_occ)
+                break
+
+            if ds >= d_max:
+                emitted, emitted_role, emitted_stats = c, "cruise", (n_inl, grid_occ)
+                break
+
+            prev_safe = c
+            prev_safe_stats = (n_inl, grid_occ)
+            scan += 1
+
+        if emitted is None:
+            if prev_safe is not None and prev_safe != a:
+                emitted, emitted_role, emitted_stats = prev_safe, "cruise", prev_safe_stats
+            else:
+                break
+
+        d_min_e, d_max_e = _bounds(emitted)
+        chosen.append(emitted)
+        metas.append(
+            dict(
+                role=emitted_role,
+                d_min_m=round(d_min_e, 3),
+                d_max_m=round(d_max_e, 3),
+                orb_inliers_prev=emitted_stats[0] if emitted_stats is not None else None,
+                orb_grid_prev=emitted_stats[1] if emitted_stats is not None else None,
+            )
+        )
+        pos = int(np.searchsorted(candidates, emitted))
+
+    return chosen, metas
+
+
+def _extract_flight_orb_candidates(
+    flight: dict,
+    cand_indices: np.ndarray,
+) -> tuple[dict[int, tuple[np.ndarray, np.ndarray | None]], int, int]:
+    """Single sequential decode over candidate indices returning 640px ORB features."""
+    if len(cand_indices) == 0:
+        return {}, 640, 360
+    wanted = {int(flight["frame_numbers"][i]): int(i) for i in cand_indices}
+    cap = cv2.VideoCapture(flight["video_path"])
+    if not cap.isOpened():
+        raise ValueError(f"Cannot decode input video for adaptive selection: {flight['video_path']}")
+    start = min(wanted)
+    stop = max(wanted)
+    if start and not cap.set(cv2.CAP_PROP_POS_FRAMES, start):
+        start = 0
+    feats: dict[int, tuple[np.ndarray, np.ndarray | None]] = {}
+    nw, nh = 640, 360
+    roi_mask = None
+    try:
+        for frame in range(start, stop + 1):
+            if not cap.grab():
+                raise RuntimeError(f"Video ended before frame {frame}: {flight['video_path']}")
+            idx = wanted.get(frame)
+            if idx is None:
+                continue
+            ok, im = cap.retrieve()
+            if not ok:
+                raise RuntimeError(f"Failed frame decode {frame}")
+            if roi_mask is None:
+                h0, w0 = im.shape[:2]
+                if max(w0, h0) > 640:
+                    sc = 640.0 / float(max(w0, h0))
+                    nw, nh = max(16, int(round(w0 * sc))), max(16, int(round(h0 * sc)))
+                else:
+                    nw, nh = w0, h0
+                roi_mask = build_selection_roi_mask(nw, nh)
+            pts, des, nw, nh = extract_orb_640(im, roi_mask=roi_mask)
+            feats[idx] = (pts, des)
+    finally:
+        cap.release()
+    return feats, nw, nh
+
 def explicit_pairs(rows: list[dict], mission: dict) -> list[list[str]]:
     """Temporal continuity plus pooled per-flight footprint ties, never global frame rank."""
     if len({r['name'] for r in rows})!=len(rows):raise ValueError('Nonunique region image identities')
@@ -250,18 +523,68 @@ def prepare_selection(run: Path, mission: dict) -> dict:
         return raw
     with ThreadPoolExecutor(max_workers=min(len(flights),max(1,mission.get('execution',{}).get('threads',4)//2))) as pool:qualities=list(pool.map(score,range(len(flights))))
     rows=[];inventory=[];index_paths=[]
+    orb_by_name: dict[str, tuple[np.ndarray, np.ndarray | None, int, int]] = {}
     for fi,(f,raw) in enumerate(zip(flights,qualities)):
-        q=np.full(len(raw),-np.inf);valid=np.isfinite(raw).all(1);q[valid]=quality_value(raw[valid]);eligible=f['ground_eligible']&f['scope']&valid;selected=distance_backbone(f['values'][:,:3],eligible,q,f['frame_numbers'],f['fps'],params['initial_backbone_spacing_m']);indexfile=folder/f"{f['flight']}__{f['stream']}-index.npz";np.savez_compressed(indexfile,frame_numbers=f['frame_numbers'],values=f['values'],rotations_cam_to_utm=f['R'],quality_raw=raw,quality_score=q,scope=f['scope'],ground_eligible=f['ground_eligible'],coarse_bounds=f['bounds'],off_vertical_deg=f['angles']);index_paths.append(str(indexfile))
+        q=np.full(len(raw),-np.inf);valid=np.isfinite(raw).all(1);q[valid]=quality_value(raw[valid]);eligible=f['ground_eligible']&f['scope']&valid
+        use_visual = max(int(f['width']), int(f['height'])) >= 320
+        step = max(1, round(f['fps'] * params.get('candidate_time_step_s', 0.1)))
+        # Subsample eligible frames to candidate_time_step_s (keep first/last eligible too)
+        elig_all = np.flatnonzero(eligible)
+        if len(elig_all) > 0:
+            sub_mask = np.zeros(len(eligible), dtype=bool)
+            sub_mask[elig_all[::step]] = True
+            sub_mask[elig_all[-1]] = True
+            elig_sub = eligible & sub_mask
+        else:
+            elig_sub = eligible
+        cand_ix = np.flatnonzero(elig_sub)
+        if use_visual and len(cand_ix) > 0:
+            orb_feats, nw_orb, nh_orb = _extract_flight_orb_candidates(f, cand_ix)
+        else:
+            orb_feats, nw_orb, nh_orb = {}, int(f['width']), int(f['height'])
+        selected, sel_metas = adaptive_visual_backbone_from_features(
+            f['values'][:, :3],
+            f['R'],
+            elig_sub,
+            q,
+            f['frame_numbers'],
+            f['ground'],
+            orb_feats,
+            nw_orb,
+            nh_orb,
+            use_visual=use_visual,
+        )
+        indexfile=folder/f"{f['flight']}__{f['stream']}-index.npz";np.savez_compressed(indexfile,frame_numbers=f['frame_numbers'],values=f['values'],rotations_cam_to_utm=f['R'],quality_raw=raw,quality_score=q,scope=f['scope'],ground_eligible=f['ground_eligible'],coarse_bounds=f['bounds'],off_vertical_deg=f['angles']);index_paths.append(str(indexfile))
         # Detailed retrieval footprints only for retained backbone candidates.
         sb,sp=approximate_footprints(f['values'][selected,:3],f['R'][selected],f['camera'],planes,params['direct_view_max_off_vertical_deg'],params['direct_view_interior_margin_fraction'])
-        for k,i in enumerate(selected):
-            number=int(f['frame_numbers'][i]);direct=f['angles'][i]<=params['direct_view_max_off_vertical_deg'] and np.isfinite(sb[k]).all();rows.append(dict(name=frame_name(f['flight'],f['stream'],number),flight=f['flight'],stream=f['stream'],frame=number,video_path=f['video_path'],image_path=str(run/'images'/frame_name(f['flight'],f['stream'],number)),center_utm=f['values'][i,:3].tolist(),rotation_prior=cv2.Rodrigues(f['R'][i].T)[0].ravel().tolist(),timestamp=number/f['fps'],telemetry_timestamp=float(f['telemetry_time'][i]),camera=f['camera'],source_video_sha256=f['video_sha256'],quality=dict(feature_count=int(raw[i,0]),sharpness=float(raw[i,1]),exposure_fraction=float(raw[i,2]),score=float(q[i]),reduced_max_side=640),selection_role='backbone_direct' if direct else 'backbone_context',off_vertical_deg=float(f['angles'][i]),footprint_bounds_utm=sb[k].tolist() if np.isfinite(sb[k]).all() else [None]*4,footprint_utm=sp[k]))
-        inventory.append({k:v for k,v in f.items() if k not in ['frame_numbers','values','telemetry_time','R','angles','ground_eligible','bounds','polygons','scope'] }|dict(index_path=str(indexfile),quality_scored_frames=int(valid.sum()),ground_eligible_frames=int(sum(eligible)),initial_selected=len(selected)))
+        for k,(i,smeta) in enumerate(zip(selected,sel_metas)):
+            number=int(f['frame_numbers'][i]);nm=frame_name(f['flight'],f['stream'],number);direct=f['angles'][i]<=params['direct_view_max_off_vertical_deg'] and np.isfinite(sb[k]).all()
+            if use_visual and i in orb_feats:
+                orb_by_name[nm] = (orb_feats[i][0], orb_feats[i][1], nw_orb, nh_orb)
+            rows.append(dict(name=nm,flight=f['flight'],stream=f['stream'],frame=number,video_path=f['video_path'],image_path=str(run/'images'/nm),center_utm=f['values'][i,:3].tolist(),rotation_prior=cv2.Rodrigues(f['R'][i].T)[0].ravel().tolist(),timestamp=number/f['fps'],telemetry_timestamp=float(f['telemetry_time'][i]),camera=f['camera'],source_video_sha256=f['video_sha256'],quality=dict(feature_count=int(raw[i,0]),sharpness=float(raw[i,1]),exposure_fraction=float(raw[i,2]),score=float(q[i]),reduced_max_side=640),selection_role='backbone_direct' if direct else 'backbone_context',role=smeta['role'],d_min_m=smeta['d_min_m'],d_max_m=smeta['d_max_m'],orb_inliers_prev=smeta['orb_inliers_prev'],orb_grid_prev=smeta['orb_grid_prev'],off_vertical_deg=float(f['angles'][i]),footprint_bounds_utm=sb[k].tolist() if np.isfinite(sb[k]).all() else [None]*4,footprint_utm=sp[k]))
+        role_counts = {r_k: sum(1 for m in sel_metas if m['role'] == r_k) for r_k in ('cruise', 'tracking_bridge', 'turn_bridge')}
+        inventory.append({k:v for k,v in f.items() if k not in ['frame_numbers','values','telemetry_time','R','angles','ground_eligible','bounds','polygons','scope'] }|dict(index_path=str(indexfile),quality_scored_frames=int(valid.sum()),ground_eligible_frames=int(sum(eligible)),initial_selected=len(selected),role_counts=role_counts))
     if len({r['name'] for r in rows})!=len(rows):raise ValueError('Flight/stream/frame names collide; input IDs must be disambiguated')
     if smoke and limit is not None and len(rows)>limit:raise ValueError(f'Automatic smoke source scope still gives {len(rows)} backbone images > declared{limit}; narrow explicit smoke source scope rather than discard backbone')
     if not rows:raise ValueError('No eligible per-flight backbone images remain after ground/scope trimming')
     proposals=sorted(rows,key=lambda r:r['name'])
-    rows,consolidation=consolidate(proposals,aoi,planes,params)
+
+    def _verify_consol_pair(row_a: dict, row_b: dict) -> bool:
+        fa = orb_by_name.get(row_a['name'])
+        fb = orb_by_name.get(row_b['name'])
+        if fa is None or fb is None:
+            return True
+        n_inl, grid_occ = match_orb_fmat_pair(fa[0], fa[1], fb[0], fb[1], fa[2], fa[3])
+        return (n_inl >= ADAPTIVE_CONSOL_MIN_INLIERS) and (grid_occ >= ADAPTIVE_CONSOL_MIN_GRID_4X3)
+
+    verify_fn = _verify_consol_pair if orb_by_name else None
+    rows,consolidation=consolidate(proposals,aoi,planes,params,verify_pair_fn=verify_fn)
+    max_images=int(mission.get('execution',{}).get('max_images', ADAPTIVE_DEFAULT_MAX_IMAGES))
+    if not smoke and len(rows) > max_images:
+        rows, budget_report = enforce_cruise_budget(rows, max_images=max_images, verify_pair_fn=verify_fn)
+        consolidation['cruise_budget_guard'] = budget_report
+        consolidation['selected_count'] = len(rows)
+        consolidation['removed_count'] = len(proposals) - len(rows)
     atomic_json(folder/'backbone-candidates.json',proposals)
     atomic_json(folder/'consolidation.json',consolidation)
     selected_counts={}
@@ -271,7 +594,7 @@ def prepare_selection(run: Path, mission: dict) -> dict:
         entry['backbone_candidates']=entry['initial_selected']
         entry['initial_selected']=selected_counts.get((entry['flight'],entry['stream']),0)
     pairs=explicit_pairs(rows,mission)
-    max_images=mission['execution'].get('max_images',3000);max_pairs=mission['execution'].get('max_pairs',200000)
+    max_pairs=mission['execution'].get('max_pairs',200000)
     if not smoke and (len(rows)>max_images or len(pairs)>max_pairs):raise ValueError(f'Full scene {len(rows)} images/{len(pairs)} pairs exceeds declared {max_images} images/{max_pairs} pairs; explicit resource replan required, no backbone was trimmed')
     estimate_gb=(mission['execution']['estimated_fixed_storage_gib']*(1<<30)+len(rows)*mission['execution']['estimated_storage_mib_per_image']*(1<<20))/1e9 if mission.get('schema')=='region-odm-v1' else 40+len(rows)*.12+len(pairs)*.00005;free_gb=shutil.disk_usage(run).free/1e9;reserve=float(mission.get('execution',{}).get('min_free_gb',30))
     if estimate_gb>free_gb-reserve:raise ValueError(f'Region cost estimate {len(rows)}images/{len(pairs)}pairs/{estimate_gb:.1f}GB peak exceeds free{free_gb:.1f}GB minus reserve{reserve}; explicitresource replan required, coverage was not silently reduced')

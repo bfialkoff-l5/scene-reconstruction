@@ -1076,6 +1076,7 @@ def test_run_openmvs_dense_subscene_failure_triggers_unified_fallback_and_ceilin
     args = ap.parse_args([
         "--openmvs-dir", str(mvs_dir),
         "--depthmap-resolution", "1280",
+        "--sub-scene-area", "120000",
         "--summary-json", str(sum_path),
     ])
     summary = rod.run_dense_pipeline(args, run_cmd_fn=fake_run, densify_bin="/fake/DensifyPointCloud")
@@ -1099,6 +1100,7 @@ def test_run_openmvs_dense_subscene_failure_triggers_unified_fallback_and_ceilin
     args_strict = ap.parse_args([
         "--openmvs-dir", str(mvs_dir),
         "--depthmap-resolution", "1280",
+        "--sub-scene-area", "120000",
         "--no-unified-fallback",
         "--summary-json", str(sum_path),
     ])

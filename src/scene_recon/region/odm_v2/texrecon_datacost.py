@@ -237,6 +237,168 @@ def read_spt_file(spt_path: Path | str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Exact 2D Curved Undistortion Valid-Pixel Mask & Distance Transform
+# ---------------------------------------------------------------------------
+def _analytical_brown_valid_mask(
+    cameras_json_path: Path | str | None,
+    width: int,
+    height: int,
+) -> np.ndarray | None:
+    """Compute exact OpenSfM Brown->centered-pinhole valid-pixel mask from `cameras.json`."""
+    if not cameras_json_path:
+        return None
+    p = Path(cameras_json_path)
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not data:
+            return None
+        cam = next(iter(data.values()))
+        cw = int(cam.get("width", 0))
+        ch = int(cam.get("height", 0))
+        if cw != int(width) or ch != int(height):
+            return None
+        sc = float(max(cw, ch))
+        fx = float(cam.get("focal_x", cam.get("focal", 0.0))) * sc
+        fy = float(cam.get("focal_y", cam.get("focal", 0.0))) * sc
+        if fx <= 1.0 or fy <= 1.0:
+            return None
+        cx = (cw - 1) * 0.5 + float(cam.get("c_x", 0.0)) * sc
+        cy = (ch - 1) * 0.5 + float(cam.get("c_y", 0.0)) * sc
+        K = np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+        D = np.array(
+            [
+                float(cam.get("k1", 0.0)),
+                float(cam.get("k2", 0.0)),
+                float(cam.get("p1", 0.0)),
+                float(cam.get("p2", 0.0)),
+                float(cam.get("k3", 0.0)),
+            ],
+            dtype=np.float64,
+        )
+        K_new = np.array([[fx, 0.0, (cw - 1) * 0.5], [0.0, fy, (ch - 1) * 0.5], [0.0, 0.0, 1.0]], dtype=np.float64)
+        map1, map2 = cv2.initUndistortRectifyMap(K, D, None, K_new, (cw, ch), cv2.CV_32FC1)
+        return (map1 >= 0.0) & (map1 <= float(cw - 1)) & (map2 >= 0.0) & (map2 <= float(ch - 1))
+    except Exception:
+        return None
+
+
+def compute_undistort_valid_mask(
+    img_paths: Sequence[Path | str],
+    width: int,
+    height: int,
+    *,
+    cameras_json: Path | str | None = None,
+    erosion_px: int = 10,
+    n_sample: int = 8,
+    zero_thresh: int = 2,
+) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    """Detect exact 2D curved undistortion valid mask + Euclidean distance-to-border map.
+
+    Intersects empirical non-zero pixel union (`im > zero_thresh` across up to `n_sample`
+    sampled undistorted images) with the exact analytical Brown-to-pinhole remap mask
+    when `cameras_json` is available, then zeroes the 1-px outer boundary and erodes by
+    `erosion_px` using an elliptical structuring element to clear bilinear edge darkening.
+
+    Returns `(eroded_valid_bool (H, W), dist_to_border_f32 (H, W), stats_dict)`.
+    """
+    W, H = int(width), int(height)
+    emp_union: np.ndarray | None = None
+    paths_list = [Path(p) for p in img_paths if Path(p).is_file()]
+    n_used = 0
+    if paths_list and int(n_sample) > 0:
+        pick_idx = np.linspace(0, len(paths_list) - 1, min(int(n_sample), len(paths_list)), dtype=int)
+        for idx in pick_idx:
+            im = cv2.imread(str(paths_list[int(idx)]), cv2.IMREAD_COLOR)
+            if im is None:
+                continue
+            if im.shape[1] != W or im.shape[0] != H:
+                im = cv2.resize(im, (W, H), interpolation=cv2.INTER_NEAREST)
+            nz = np.any(im > int(zero_thresh), axis=2)
+            emp_union = nz if emp_union is None else (emp_union | nz)
+            n_used += 1
+
+    ana_mask = _analytical_brown_valid_mask(cameras_json, W, H)
+
+    if emp_union is not None and ana_mask is not None:
+        raw_valid = emp_union & ana_mask
+        source = "empirical_and_analytical"
+    elif emp_union is not None:
+        raw_valid = emp_union
+        source = "empirical_union"
+    elif ana_mask is not None:
+        raw_valid = ana_mask
+        source = "analytical"
+    else:
+        raw_valid = np.ones((H, W), dtype=np.bool_)
+        source = "full_frame_fallback"
+
+    # Measure raw 4-edge black border widths (pure <2% valid and curved <99% valid)
+    row_frac = raw_valid.mean(axis=1)
+    col_frac = raw_valid.mean(axis=0)
+    top_blk = int(np.argmax(row_frac > 0.02)) if np.any(row_frac > 0.02) else H
+    bot_blk = int(np.argmax(row_frac[::-1] > 0.02)) if np.any(row_frac > 0.02) else H
+    lft_blk = int(np.argmax(col_frac > 0.02)) if np.any(col_frac > 0.02) else W
+    rgt_blk = int(np.argmax(col_frac[::-1] > 0.02)) if np.any(col_frac > 0.02) else W
+    top_99 = int(np.argmax(row_frac >= 0.99)) if np.any(row_frac >= 0.99) else H
+    bot_99 = int(np.argmax(row_frac[::-1] >= 0.99)) if np.any(row_frac >= 0.99) else H
+    lft_99 = int(np.argmax(col_frac >= 0.99)) if np.any(col_frac >= 0.99) else W
+    rgt_99 = int(np.argmax(col_frac[::-1] >= 0.99)) if np.any(col_frac >= 0.99) else W
+
+    valid_u8 = raw_valid.astype(np.uint8) * 255
+    valid_u8[0, :] = 0
+    valid_u8[-1, :] = 0
+    valid_u8[:, 0] = 0
+    valid_u8[:, -1] = 0
+
+    er_px = max(0, int(erosion_px))
+    if er_px > 0:
+        ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * er_px + 1, 2 * er_px + 1))
+        eroded_u8 = cv2.erode(valid_u8, ker)
+    else:
+        eroded_u8 = valid_u8
+
+    eroded_bool = eroded_u8 > 0
+    dist_f32 = cv2.distanceTransform(eroded_u8, cv2.DIST_L2, 3).astype(np.float32)
+    leaked_black_px = int(np.count_nonzero(eroded_bool & (~raw_valid)))
+
+    stats = {
+        "source": source,
+        "sampled_images": n_used,
+        "erosion_px": er_px,
+        "pure_black_tblr_px": [top_blk, bot_blk, lft_blk, rgt_blk],
+        "curved_lt99_tblr_px": [top_99, bot_99, lft_99, rgt_99],
+        "raw_black_pct": round(100.0 * float(1.0 - raw_valid.mean()), 3),
+        "eroded_valid_pct": round(100.0 * float(eroded_bool.mean()), 3),
+        "leaked_black_px": leaked_black_px,
+    }
+    return eroded_bool, dist_f32, stats
+
+
+def check_vertices_in_valid_mask(
+    u: np.ndarray,
+    v: np.ndarray,
+    valid_mask_2d: np.ndarray | None,
+) -> np.ndarray:
+    """Return boolean `(M,)` True iff all vertices of each face project inside `valid_mask_2d`."""
+    u_arr = np.asarray(u, dtype=np.float32)
+    v_arr = np.asarray(v, dtype=np.float32)
+    if valid_mask_2d is None:
+        return np.ones(u_arr.shape[0], dtype=np.bool_)
+    H, W = valid_mask_2d.shape[:2]
+    ui = np.floor(u_arr).astype(np.int32)
+    vi = np.floor(v_arr).astype(np.int32)
+    in_b = (ui >= 0) & (ui < W) & (vi >= 0) & (vi < H)
+    ui_c = np.clip(ui, 0, W - 1)
+    vi_c = np.clip(vi, 0, H - 1)
+    ok = in_b & valid_mask_2d[vi_c, ui_c]
+    if ok.ndim == 1:
+        return ok
+    return np.all(ok, axis=1)
+
+
+# ---------------------------------------------------------------------------
 # Pure-NumPy Scoring, Soft-Fallback Masking & Photometric Consensus
 # ---------------------------------------------------------------------------
 def apply_propeller_soft_mask(
@@ -250,11 +412,12 @@ def apply_propeller_soft_mask(
     prop_tr_x: float = 390.0,
     prop_tr_y: float = 345.0,
     bottom_margin: float = 22.0,
+    valid_mask_2d: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Return boolean mask `(M,)` marking faces with any vertex in TL/TR prop or bottom border.
+    """Return boolean mask `(M,)` marking faces with any vertex in TL/TR prop or invalid border.
 
-    Coordinates `prop_tl_x/y`, `prop_tr_x/y`, and `bottom_margin` are defined at native
-    1920x1080 and scaled proportionally for any other `(width, height)`.
+    When `valid_mask_2d` is supplied, invalid undistortion border pixels are handled by
+    `check_vertices_in_valid_mask` (hard exclusion) and also flagged here for compatibility.
     """
     sx = float(width) / 1920.0
     sy = float(height) / 1080.0
@@ -268,11 +431,15 @@ def apply_propeller_soft_mask(
     v_arr = np.asarray(v, dtype=np.float32)
     in_tl = (u_arr <= tl_x) & (v_arr <= tl_y)
     in_tr = (u_arr >= (float(width) - tr_x)) & (v_arr <= tr_y)
-    in_bot = v_arr >= bot_y
+    in_bot = v_arr >= bot_y if valid_mask_2d is None else np.zeros_like(in_tl)
     hit = in_tl | in_tr | in_bot
     if hit.ndim == 1:
-        return hit
-    return np.any(hit, axis=1)
+        out = hit
+    else:
+        out = np.any(hit, axis=1)
+    if valid_mask_2d is not None:
+        out = out | (~check_vertices_in_valid_mask(u_arr, v_arr, valid_mask_2d))
+    return out
 
 
 def compute_oblique_gsd_quality(
@@ -288,8 +455,12 @@ def compute_oblique_gsd_quality(
     angle_power: float = 1.40,
     vignette_strength: float = 0.10,
     sharpness_weight: float = 0.40,
+    border_dist_vals: np.ndarray | None = None,
+    border_ramp_px: float = 24.0,
+    border_min_weight: float = 0.55,
+    ray_depression_deg: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Compute oblique-camera exact GSD quality (bottom unpenalized) + bounded sharpness boost."""
+    """Compute oblique-camera exact GSD quality + 4-edge soft border feather + grazing downweight."""
     u_arr = np.asarray(u, dtype=np.float32)
     v_arr = np.asarray(v, dtype=np.float32)
     uc = np.mean(u_arr, axis=1) if u_arr.ndim == 2 else u_arr
@@ -299,7 +470,7 @@ def compute_oblique_gsd_quality(
     cy = np.float32(height * 0.5)
     f32 = np.float32(focal)
 
-    # Oblique-camera vignette: ONLY taper left/right/top edges (NEVER penalize close-up bottom!)
+    # Oblique-camera vignette on left/right/top; 4-edge interior feather is applied via border_dist_vals
     rx = np.abs(uc - cx) / max(1.0, float(cx))
     rtop = np.maximum(0.0, (cy - vc) / max(1.0, float(cy)))
     rn = np.maximum(rx, rtop)
@@ -308,6 +479,23 @@ def compute_oblique_gsd_quality(
     cos_a = np.maximum(np.asarray(cos_theta, dtype=np.float32), 1e-6)
     d2 = np.maximum(np.asarray(dist2, dtype=np.float32), 1.0)
     q = ((f32 * f32) * np.power(cos_a, np.float32(angle_power)) / d2) * w_vig
+
+    if border_dist_vals is not None and float(border_ramp_px) > 0.0:
+        w_edge = np.clip(
+            np.asarray(border_dist_vals, dtype=np.float32) / np.float32(border_ramp_px),
+            np.float32(border_min_weight),
+            np.float32(1.0),
+        )
+        q = q * w_edge
+
+    if ray_depression_deg is not None:
+        # Downweight ultra-oblique far-horizon strips (<18 deg depression, e.g. Dvira 6.6-18 deg)
+        w_depr = np.clip(
+            (np.asarray(ray_depression_deg, dtype=np.float32) - np.float32(8.0)) / np.float32(10.0),
+            np.float32(0.15),
+            np.float32(1.0),
+        )
+        q = q * w_depr
 
     if gmag_vals is not None and sharpness_weight > 0.0:
         g_norm = np.clip(np.asarray(gmag_vals, dtype=np.float32) / 45.0, 0.0, 1.5)
@@ -515,6 +703,10 @@ def _project_and_score(
     prop_tr_y: float,
     bottom_margin: float,
     vignette_strength: float,
+    valid_mask_2d: np.ndarray | None = None,
+    border_dist_2d: np.ndarray | None = None,
+    border_ramp_px: float = 24.0,
+    border_min_weight: float = 0.55,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray, np.ndarray]:
     empty_i = np.empty(0, dtype=np.int32)
     empty_f = np.empty(0, dtype=np.float32)
@@ -537,13 +729,16 @@ def _project_and_score(
     fids = fids[ok_d]
     vec = vec[ok_d]
     dist2 = dist2[ok_d]
-    cos_theta = np.sum(normals[fids] * vec, axis=1) / np.sqrt(dist2)
+    inv_d = 1.0 / np.sqrt(dist2)
+    cos_theta = np.sum(normals[fids] * vec, axis=1) * inv_d
     ok_a = cos_theta >= cos_min
     if not np.any(ok_a):
         return empty_i, empty_f, empty_rgb, empty_i, empty_f
 
     fids = fids[ok_a]
+    vec = vec[ok_a]
     dist2 = dist2[ok_a]
+    inv_d = inv_d[ok_a]
     cos_theta = cos_theta[ok_a]
 
     tri_idx = faces[fids]
@@ -556,7 +751,9 @@ def _project_and_score(
         return empty_i, empty_f, empty_rgb, empty_i, empty_f
 
     fids = fids[ok_z]
+    vec = vec[ok_z]
     dist2 = dist2[ok_z]
+    inv_d = inv_d[ok_z]
     cos_theta = cos_theta[ok_z]
     cam = cam[ok_z]
     z = z[ok_z]
@@ -571,14 +768,22 @@ def _project_and_score(
         & np.all(v >= margin, axis=1)
         & np.all(v <= (H - margin), axis=1)
     )
+    if valid_mask_2d is not None:
+        # HARD-EXCLUDE any face touching undistortion black border (never enters even fallback!)
+        ok_uv = ok_uv & check_vertices_in_valid_mask(u, v, valid_mask_2d)
     if not np.any(ok_uv):
         return empty_i, empty_f, empty_rgb, empty_i, empty_f
 
     fids = fids[ok_uv]
+    vec = vec[ok_uv]
     dist2 = dist2[ok_uv]
+    inv_d = inv_d[ok_uv]
     cos_theta = cos_theta[ok_uv]
     u = u[ok_uv]
     v = v[ok_uv]
+
+    # Ray depression angle (deg above horizontal from surface to camera)
+    depr_deg = np.degrees(np.arcsin(np.clip(vec[:, 2] * inv_d, -1.0, 1.0))).astype(np.float32)
 
     is_masked = apply_propeller_soft_mask(
         u,
@@ -590,8 +795,18 @@ def _project_and_score(
         prop_tr_x=prop_tr_x,
         prop_tr_y=prop_tr_y,
         bottom_margin=bottom_margin,
+        valid_mask_2d=valid_mask_2d,
     )
     unm = ~is_masked
+
+    bdist_unm = None
+    bdist_msk = None
+    if border_dist_2d is not None:
+        uc_all = np.clip(np.mean(u, axis=1).astype(np.int32), 0, W - 1)
+        vc_all = np.clip(np.mean(v, axis=1).astype(np.int32), 0, H - 1)
+        bdist_all = border_dist_2d[vc_all, uc_all]
+        bdist_unm = bdist_all[unm]
+        bdist_msk = bdist_all[is_masked]
 
     if img_pair is not None:
         img_half, gmag_half = img_pair
@@ -618,6 +833,10 @@ def _project_and_score(
         angle_power=angle_power,
         vignette_strength=vignette_strength,
         sharpness_weight=sharpness_weight,
+        border_dist_vals=bdist_unm,
+        border_ramp_px=border_ramp_px,
+        border_min_weight=border_min_weight,
+        ray_depression_deg=depr_deg[unm],
     )
     q_msk = compute_oblique_gsd_quality(
         u[is_masked],
@@ -631,6 +850,10 @@ def _project_and_score(
         angle_power=angle_power,
         vignette_strength=vignette_strength,
         sharpness_weight=0.0,
+        border_dist_vals=bdist_msk,
+        border_ramp_px=border_ramp_px,
+        border_min_weight=border_min_weight,
+        ray_depression_deg=depr_deg[is_masked],
     )
     return fids[unm], q_unm, unm_rgb, fids[is_masked], q_msk
 
@@ -662,6 +885,10 @@ def pass3_zero_hit_rescue_faces(
     prop_tr_x: float = 390.0,
     prop_tr_y: float = 345.0,
     bottom_margin: float = 22.0,
+    valid_mask_2d: np.ndarray | None = None,
+    border_dist_2d: np.ndarray | None = None,
+    border_ramp_px: float = 24.0,
+    border_min_weight: float = 0.55,
 ) -> dict[str, int]:
     """Pass-3 zero-hit rescue strictly for upward faces (`nz > min_nz`) with 0 Pass-1/2 views.
 
@@ -780,6 +1007,8 @@ def pass3_zero_hit_rescue_faces(
             & np.all(vv >= b_margin, axis=1)
             & np.all(vv <= (np.float32(H) - b_margin), axis=1)
         )
+        if valid_mask_2d is not None:
+            ok_vuv = ok_vuv & check_vertices_in_valid_mask(uv, vv, valid_mask_2d)
         if not np.any(ok_vuv):
             continue
         idx5 = idx4[ok_vuv]
@@ -816,7 +1045,7 @@ def pass3_zero_hit_rescue_faces(
         cos_ok = cos5[vis_ok]
         d2_ok = d2_5[vis_ok]
 
-        # 5. Soft-mask split: prefer unmasked views; allow prop/bottom corners only as ~0.99 fallback
+        # 5. Soft-mask split: prefer unmasked views; allow prop corners only as ~0.99 fallback
         is_masked = apply_propeller_soft_mask(
             uv_ok,
             vv_ok,
@@ -827,7 +1056,13 @@ def pass3_zero_hit_rescue_faces(
             prop_tr_x=prop_tr_x,
             prop_tr_y=prop_tr_y,
             bottom_margin=bottom_margin,
+            valid_mask_2d=valid_mask_2d,
         )
+        bdist_ok = None
+        if border_dist_2d is not None:
+            uc_o = np.clip(np.mean(uv_ok, axis=1).astype(np.int32), 0, W - 1)
+            vc_o = np.clip(np.mean(vv_ok, axis=1).astype(np.int32), 0, H - 1)
+            bdist_ok = border_dist_2d[vc_o, uc_o]
         unm = ~is_masked
         if np.any(unm):
             q_unm = compute_oblique_gsd_quality(
@@ -842,6 +1077,9 @@ def pass3_zero_hit_rescue_faces(
                 angle_power=angle_power,
                 vignette_strength=vignette_strength,
                 sharpness_weight=0.0,
+                border_dist_vals=bdist_ok[unm] if bdist_ok is not None else None,
+                border_ramp_px=border_ramp_px,
+                border_min_weight=border_min_weight,
             )
             _update_topk_with_rgb(p3_unm_q, p3_unm_v, None, idx_ok[unm], q_unm, None, vi)
         if np.any(is_masked):
@@ -857,6 +1095,9 @@ def pass3_zero_hit_rescue_faces(
                 angle_power=angle_power,
                 vignette_strength=vignette_strength,
                 sharpness_weight=0.0,
+                border_dist_vals=bdist_ok[is_masked] if bdist_ok is not None else None,
+                border_ramp_px=border_ramp_px,
+                border_min_weight=border_min_weight,
             )
             _update_topk_with_rgb(p3_fb_q, p3_fb_v, None, idx_ok[is_masked], q_msk, None, vi)
 
@@ -879,6 +1120,173 @@ def pass3_zero_hit_rescue_faces(
         "rescued_fallback": n_res_fb,
         "rescued_total": n_res_unm + n_res_fb,
         "views_rendered": n_views_rendered,
+    }
+
+
+def pass4_neighbor_label_rescue(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    valid_face: np.ndarray,
+    cams: list[dict[str, Any]],
+    W: int,
+    H: int,
+    best_q: np.ndarray,
+    best_v: np.ndarray,
+    fb_q: np.ndarray,
+    fb_v: np.ndarray,
+    *,
+    valid_mask_2d: np.ndarray | None = None,
+    max_waves: int = 8,
+    fallback_weight: float = 1e-4,
+    border_margin: float = 2.0,
+) -> dict[str, int]:
+    """Pass-4 graph-propagated fallback for occluded zero-view faces (e.g. ultra-oblique canopy valleys).
+
+    Propagates top-1 valid neighbor view labels across shared mesh edges in BFS waves,
+    strictly verifying that all 3 face vertices project in front of the camera (`z > 1.0`)
+    and inside `valid_mask_2d` (zero black-border leakage). Writes strictly to `fb_q`/`fb_v`
+    with tiny weight `fallback_weight` so directly visible Pass 1-3 views are never overridden.
+    """
+    n_faces = len(faces)
+    has_unm = np.max(best_q, axis=1) > 0.0
+    has_fb = np.max(fb_q, axis=1) > 0.0
+    has_any = has_unm | has_fb
+    zero_mask = valid_face & (~has_any)
+    n_zero_initial = int(np.sum(zero_mask))
+    if n_zero_initial == 0 or n_faces == 0:
+        return {"zero_view_initial": n_zero_initial, "rescued_pass4": 0, "waves_run": 0}
+
+    # Build top-1 seed view per covered face
+    top_v = np.full(n_faces, -1, dtype=np.int32)
+    top_q = np.zeros(n_faces, dtype=np.float32)
+    if np.any(has_unm):
+        idx_u = np.flatnonzero(has_unm)
+        best_col = np.argmax(best_q[idx_u], axis=1)
+        top_v[idx_u] = best_v[idx_u, best_col]
+        top_q[idx_u] = best_q[idx_u, best_col]
+    fb_only = (~has_unm) & has_fb
+    if np.any(fb_only):
+        idx_f = np.flatnonzero(fb_only)
+        best_col = np.argmax(fb_q[idx_f], axis=1)
+        top_v[idx_f] = fb_v[idx_f, best_col]
+        top_q[idx_f] = fb_q[idx_f, best_col]
+
+    # Build fast vectorized face adjacency ONLY for edges touching zero-view faces or their BFS neighborhood
+    n_verts = len(verts)
+    e0 = faces[:, [0, 1]]
+    e1 = faces[:, [1, 2]]
+    e2 = faces[:, [2, 0]]
+    all_e = np.vstack([e0, e1, e2])
+    a = np.minimum(all_e[:, 0], all_e[:, 1]).astype(np.int64)
+    b = np.maximum(all_e[:, 0], all_e[:, 1]).astype(np.int64)
+    keys = a * np.int64(n_verts) + b
+    fids_e = np.tile(np.arange(n_faces, dtype=np.int32), 3)
+
+    order = np.argsort(keys, kind="mergesort")
+    ks = keys[order]
+    fs = fids_e[order]
+    same = ks[:-1] == ks[1:]
+    fa = fs[:-1][same]
+    fb_adj = fs[1:][same]
+
+    # Symmetrize adjacency into CSR arrays (src -> dst)
+    src = np.concatenate([fa, fb_adj])
+    dst = np.concatenate([fb_adj, fa])
+
+    cx = np.float32(W * 0.5)
+    cy = np.float32(H * 0.5)
+    b_m = np.float32(border_margin)
+    rescued_total = 0
+    waves_run = 0
+
+    for _wave in range(int(max_waves)):
+        # Edges where src is currently zero-view and dst has a known view
+        cand_e = zero_mask[src] & (top_v[dst] >= 0)
+        if not np.any(cand_e):
+            break
+        waves_run += 1
+        c_fids = src[cand_e]
+        c_views = top_v[dst[cand_e]]
+        c_qs = top_q[dst[cand_e]]
+
+        # Deduplicate (face, view) pairs keeping highest neighbor quality
+        pair_key = c_fids.astype(np.int64) * np.int64(max(1, len(cams))) + c_views.astype(np.int64)
+        p_ord = np.argsort(pair_key, kind="mergesort")
+        c_fids = c_fids[p_ord]
+        c_views = c_views[p_ord]
+        c_qs = c_qs[p_ord]
+        pk_s = pair_key[p_ord]
+        uniq = np.ones(len(pk_s), dtype=np.bool_)
+        uniq[1:] = pk_s[1:] != pk_s[:-1]
+        c_fids = c_fids[uniq]
+        c_views = c_views[uniq]
+        c_qs = c_qs[uniq]
+
+        # Group by candidate view and batch-verify strict in-bounds + valid_mask_2d projection
+        v_ord = np.argsort(c_views, kind="mergesort")
+        c_fids = c_fids[v_ord]
+        c_views = c_views[v_ord]
+        c_qs = c_qs[v_ord]
+        uniq_v, v_starts, v_counts = np.unique(c_views, return_index=True, return_counts=True)
+
+        wave_best_v: dict[int, tuple[int, float]] = {}
+        for vi, st, cnt in zip(uniq_v.tolist(), v_starts.tolist(), v_counts.tolist()):
+            f_sub = c_fids[st : st + cnt]
+            q_sub = c_qs[st : st + cnt]
+            cam = cams[vi]
+            R32 = cam["R_w2c"].astype(np.float32)
+            C32 = cam["C"].astype(np.float32)
+            f32 = np.float32(cam["focal"])
+
+            tri_idx = faces[f_sub]
+            M = len(f_sub)
+            pts = (verts[tri_idx] - C32[None, None, :]).reshape(M * 3, 3)
+            cam_v = (pts @ R32.T).reshape(M, 3, 3)
+            zv = cam_v[:, :, 2]
+            ok = np.all(zv > np.float32(1.0), axis=1)
+            if not np.any(ok):
+                continue
+            f_sub = f_sub[ok]
+            q_sub = q_sub[ok]
+            cam_v = cam_v[ok]
+            zv = zv[ok]
+
+            inv_zv = f32 / zv
+            uv = cam_v[:, :, 0] * inv_zv + cx
+            vv = cam_v[:, :, 1] * inv_zv + cy
+            ok_uv = (
+                np.all(uv >= b_m, axis=1)
+                & np.all(uv <= (np.float32(W) - b_m), axis=1)
+                & np.all(vv >= b_m, axis=1)
+                & np.all(vv <= (np.float32(H) - b_m), axis=1)
+            )
+            if valid_mask_2d is not None:
+                ok_uv = ok_uv & check_vertices_in_valid_mask(uv, vv, valid_mask_2d)
+            if not np.any(ok_uv):
+                continue
+
+            for fid_i, qi in zip(f_sub[ok_uv].tolist(), q_sub[ok_uv].tolist()):
+                prev = wave_best_v.get(fid_i)
+                if prev is None or qi > prev[1]:
+                    wave_best_v[fid_i] = (vi, qi)
+
+        if not wave_best_v:
+            break
+        w_fids = np.array(list(wave_best_v.keys()), dtype=np.int32)
+        w_vs = np.array([wave_best_v[int(f)][0] for f in w_fids], dtype=np.int32)
+        w_qs = np.array([max(1e-8, wave_best_v[int(f)][1] * float(fallback_weight)) for f in w_fids], dtype=np.float32)
+
+        fb_q[w_fids, 0] = w_qs
+        fb_v[w_fids, 0] = w_vs
+        top_v[w_fids] = w_vs
+        top_q[w_fids] = w_qs
+        zero_mask[w_fids] = False
+        rescued_total += len(w_fids)
+
+    return {
+        "zero_view_initial": n_zero_initial,
+        "rescued_pass4": rescued_total,
+        "waves_run": waves_run,
     }
 
 
@@ -918,6 +1326,36 @@ def run_worker(args: argparse.Namespace) -> dict[str, Any]:
     with Image.open(sample_im) as im:
         W, H = im.size
     print(f"[datacost] NVM: {n_views:,} views at {W}x{H} (focal med={np.median([c['focal'] for c in cams]):.1f})", flush=True)
+
+    # Auto-detect exact 2D curved undistortion valid mask + distance-to-border map across all 4 edges
+    cam_json_cand = next(
+        (
+            p
+            for p in [
+                undist_dir.parent.parent / "cameras.json",
+                undist_dir.parent / "camera_models.json",
+                undist_dir.parent.parent.parent / "cameras.json",
+            ]
+            if p.is_file()
+        ),
+        None,
+    )
+    img_paths_all = [undist_dir / c["rel_path"] for c in cams]
+    valid_mask_2d, border_dist_2d, border_mask_stats = compute_undistort_valid_mask(
+        img_paths_all,
+        W,
+        H,
+        cameras_json=cam_json_cand,
+        erosion_px=int(getattr(args, "undistort_erosion_px", 10)),
+        n_sample=8,
+    )
+    print(
+        f"[datacost] Undistort 2D valid mask ({border_mask_stats['source']}, erosion={border_mask_stats['erosion_px']}px): "
+        f"pure-blk T/B/L/R={border_mask_stats['pure_black_tblr_px']} | "
+        f"curved<99% T/B/L/R={border_mask_stats['curved_lt99_tblr_px']} | "
+        f"valid={border_mask_stats['eroded_valid_pct']}%",
+        flush=True,
+    )
 
     ctx = moderngl.create_standalone_context(backend="egl", require=330)
     print(f"[datacost] GPU: {ctx.info['GL_RENDERER']}", flush=True)
@@ -1074,6 +1512,10 @@ def run_worker(args: argparse.Namespace) -> dict[str, Any]:
                 prop_tr_y=args.prop_tr_y,
                 bottom_margin=args.bottom_margin,
                 vignette_strength=args.vignette_strength,
+                valid_mask_2d=valid_mask_2d,
+                border_dist_2d=border_dist_2d,
+                border_ramp_px=float(getattr(args, "border_ramp_px", 24.0)),
+                border_min_weight=float(getattr(args, "border_min_weight", 0.55)),
             )
             _update_topk_with_rgb(best_q, best_v, best_rgb, unm_f, unm_q, unm_rgb, vi)
             _update_topk_with_rgb(fb_q, fb_v, None, msk_f, msk_q, None, vi)
@@ -1189,6 +1631,10 @@ def run_worker(args: argparse.Namespace) -> dict[str, Any]:
                 prop_tr_y=args.prop_tr_y,
                 bottom_margin=args.bottom_margin,
                 vignette_strength=args.vignette_strength,
+                valid_mask_2d=valid_mask_2d,
+                border_dist_2d=border_dist_2d,
+                border_ramp_px=float(getattr(args, "border_ramp_px", 24.0)),
+                border_min_weight=float(getattr(args, "border_min_weight", 0.55)),
             )
             _update_topk_with_rgb(best_q, best_v, best_rgb, unm_f, unm_q, unm_rgb, vi)
             _update_topk_with_rgb(fb_q, fb_v, None, msk_f, msk_q, None, vi)
@@ -1282,12 +1728,43 @@ def run_worker(args: argparse.Namespace) -> dict[str, Any]:
             prop_tr_x=args.prop_tr_x,
             prop_tr_y=args.prop_tr_y,
             bottom_margin=args.bottom_margin,
+            valid_mask_2d=valid_mask_2d,
+            border_dist_2d=border_dist_2d,
+            border_ramp_px=float(getattr(args, "border_ramp_px", 24.0)),
+            border_min_weight=float(getattr(args, "border_min_weight", 0.55)),
         )
         print(
             f"[datacost] Pass-3 zero-hit rescue: rescued {p3_stats['rescued_total']:,} / "
             f"{p3_stats['eligible_unseen_upward']:,} previously unseen upward faces "
             f"(unmasked={p3_stats['rescued_unmasked']:,}, fallback={p3_stats['rescued_fallback']:,}, "
             f"views={p3_stats['views_rendered']:,}) in {time.monotonic() - t_p3:.1f}s",
+            flush=True,
+        )
+
+    # Pass 4: Neighbor-label fallback rescue for occluded zero-view faces (e.g. ultra-oblique canopy valleys)
+    p4_stats = {"zero_view_initial": 0, "rescued_pass4": 0, "waves_run": 0}
+    if bool(getattr(args, "pass4_neighbor_rescue", True)):
+        t_p4 = time.monotonic()
+        p4_stats = pass4_neighbor_label_rescue(
+            verts,
+            faces,
+            valid_face,
+            cams,
+            W,
+            H,
+            best_q,
+            best_v,
+            fb_q,
+            fb_v,
+            valid_mask_2d=valid_mask_2d,
+            max_waves=int(getattr(args, "pass4_max_waves", 8)),
+            fallback_weight=1e-4,
+            border_margin=args.pass3_border_margin,
+        )
+        print(
+            f"[datacost] Pass-4 neighbor-label rescue: rescued {p4_stats['rescued_pass4']:,} / "
+            f"{p4_stats['zero_view_initial']:,} remaining unseen faces "
+            f"(waves={p4_stats['waves_run']}) in {time.monotonic() - t_p4:.1f}s",
             flush=True,
         )
 
@@ -1348,6 +1825,10 @@ def run_worker(args: argparse.Namespace) -> dict[str, Any]:
         "rescued_unmasked_pass3": p3_stats["rescued_unmasked"],
         "rescued_fallback_pass3": p3_stats["rescued_fallback"],
         "rescued_total_pass3": p3_stats["rescued_total"],
+        "pass4_zero_view_initial": p4_stats["zero_view_initial"],
+        "rescued_pass4": p4_stats["rescued_pass4"],
+        "pass4_waves_run": p4_stats["waves_run"],
+        "undistort_valid_mask": border_mask_stats,
         "photo_outliers_rejected_entries": n_photo_rej,
         "photo_outliers_filtered_faces": n_photo_faces,
         "spt_size_mb": round(spt_meta["size_bytes"] / (1024 * 1024), 1),
@@ -1557,6 +2038,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--pass3-max-angle-deg", type=float, default=88.5)
     ap.add_argument("--pass3-border-margin", type=float, default=1.0)
     ap.add_argument("--pass3-min-nz", type=float, default=0.05)
+    ap.add_argument("--undistort-erosion-px", type=int, default=10)
+    ap.add_argument("--border-ramp-px", type=float, default=24.0)
+    ap.add_argument("--border-min-weight", type=float, default=0.55)
+    ap.add_argument("--no-pass4-neighbor-rescue", dest="pass4_neighbor_rescue", action="store_false", default=True)
+    ap.add_argument("--pass4-max-waves", type=int, default=8)
     return ap
 
 

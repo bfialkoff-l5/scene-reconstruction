@@ -22,7 +22,9 @@ Why strictly lossless (and strictly more exact than approximate CPU FLANN):
 import argparse
 import ctypes
 import gzip
+import json
 import logging
+import math
 import os
 import pickle
 import sys
@@ -887,6 +889,169 @@ def _save_one_match_file(args: Tuple[Any, str, Dict[str, np.ndarray], int]) -> N
             fw.write(buf.getvalue())
 
 
+def _parse_flight_id(name: str) -> str:
+    base = os.path.basename(name)
+    if "__" in base:
+        return base.split("__", 1)[0]
+    parts = base.split("_")
+    return "_".join(parts[:3]) if len(parts) >= 3 else "F0"
+
+
+def select_cross_flight_footprint_pairs(
+    images: List[str],
+    footprint_boxes: Dict[str, Tuple[float, float, float, float]],
+    existing_pairs: set,
+    *,
+    max_per_image: int = 16,
+) -> List[Tuple[str, str]]:
+    """Inject up to `max_per_image` distinct-flight overlapping footprint pairs per image."""
+    if max_per_image <= 0 or len(images) < 2:
+        return []
+    im_list = [im for im in images if im in footprint_boxes]
+    if len(im_list) < 2:
+        return []
+    flights = [_parse_flight_id(im) for im in im_list]
+    if len(set(flights)) < 2:
+        return []
+    boxes = np.asarray([footprint_boxes[im] for im in im_list], dtype=np.float64)
+    centers = 0.5 * (boxes[:, :2] + boxes[:, 2:])
+    added: set = set()
+    for i, im1 in enumerate(im_list):
+        f1 = flights[i]
+        b1 = boxes[i]
+        ox = np.minimum(boxes[:, 2], b1[2]) - np.maximum(boxes[:, 0], b1[0])
+        oy = np.minimum(boxes[:, 3], b1[3]) - np.maximum(boxes[:, 1], b1[1])
+        area = np.maximum(0.0, ox) * np.maximum(0.0, oy)
+        dist = np.linalg.norm(centers - centers[i], axis=1)
+        cands = []
+        for j, im2 in enumerate(im_list):
+            if i == j or flights[j] == f1 or area[j] <= 0.0:
+                continue
+            cands.append((-float(area[j]), float(dist[j]), im2))
+        cands.sort()
+        picked = 0
+        for _, _, im2 in cands:
+            pair = (im1, im2) if im1 < im2 else (im2, im1)
+            if pair in existing_pairs or pair in added:
+                continue
+            added.add(pair)
+            picked += 1
+            if picked >= max_per_image:
+                break
+    return sorted(added)
+
+
+def find_weak_sequential_rescue_pairs(
+    images: List[str],
+    resulting_pairs: Dict[Tuple[str, str], np.ndarray],
+    *,
+    min_seq_matches: int = 30,
+    min_weak_run: int = 3,
+    order_neighbors: int = 30,
+) -> Tuple[List[Tuple[str, str]], Dict[str, int]]:
+    """Identify weak sequential gaps (<min_seq_matches) & contiguous weak runs (>=min_weak_run).
+
+    Returns `(rescue_pairs, stats)` with same-flight pairs up to `±order_neighbors` around weak links.
+    """
+    by_flight: Dict[str, List[str]] = {}
+    for im in sorted(images):
+        by_flight.setdefault(_parse_flight_id(im), []).append(im)
+
+    def _pair_count(a: str, b: str) -> int:
+        m = resulting_pairs.get((a, b))
+        if m is None:
+            m = resulting_pairs.get((b, a))
+        return 0 if m is None else int(len(m))
+
+    weak_seq_links = 0
+    weak_runs = 0
+    rescue_set: set = set()
+    for fl, seq in sorted(by_flight.items()):
+        n = len(seq)
+        if n < 2:
+            continue
+        weak_idx = set()
+        run_len = 0
+        for k in range(n - 1):
+            cnt = _pair_count(seq[k], seq[k + 1])
+            if cnt < int(min_seq_matches):
+                weak_seq_links += 1
+                weak_idx.add(k)
+                weak_idx.add(k + 1)
+                run_len += 1
+            else:
+                if run_len >= int(min_weak_run):
+                    weak_runs += 1
+                run_len = 0
+        if run_len >= int(min_weak_run):
+            weak_runs += 1
+        for k in sorted(weak_idx):
+            lo = max(0, k - int(order_neighbors))
+            hi = min(n, k + int(order_neighbors) + 1)
+            for j in range(lo, hi):
+                if j == k:
+                    continue
+                a, b = seq[k], seq[j]
+                pair = (a, b) if a < b else (b, a)
+                if _pair_count(pair[0], pair[1]) < int(min_seq_matches):
+                    rescue_set.add(pair)
+
+    return sorted(rescue_set), {
+        "weak_seq_links": weak_seq_links,
+        "weak_runs_ge3": weak_runs,
+        "rescue_pairs": len(rescue_set),
+    }
+
+
+def _load_footprint_boxes(opensfm_dir: str, images: List[str], exifs: Dict[str, Any]) -> Dict[str, Tuple[float, float, float, float]]:
+    """Load exact selection.json footprint boxes if available, else approximate from GPS."""
+    osfm_p = os.path.abspath(opensfm_dir)
+    odm_in = os.path.dirname(osfm_p)
+    ws = os.path.dirname(odm_in)
+    boxes: Dict[str, Tuple[float, float, float, float]] = {}
+    for cand in [
+        os.path.join(ws, "selection.json"),
+        os.path.join(ws, "selection", "selection.json"),
+        os.path.join(ws, "selection", "backbone-candidates.json"),
+        os.path.join(odm_in, "selection.json"),
+    ]:
+        if not os.path.isfile(cand):
+            continue
+        try:
+            with open(cand, "r", encoding="utf-8") as fp:
+                doc = json.load(fp)
+            rows = doc.get("rows", doc) if isinstance(doc, dict) else doc
+            if isinstance(rows, list):
+                for r in rows:
+                    nm = r.get("name")
+                    fb = r.get("footprint_bounds_utm")
+                    if nm and isinstance(fb, list) and len(fb) == 4 and all(x is not None and np.isfinite(float(x)) for x in fb):
+                        boxes[nm] = (float(fb[0]), float(fb[1]), float(fb[2]), float(fb[3]))
+            if boxes:
+                return boxes
+        except Exception:
+            continue
+
+    # Fallback: approximate local metric footprint boxes from EXIF GPS (lat, lon, alt)
+    gps_pts = {}
+    for im in images:
+        g = exifs.get(im, {}).get("gps")
+        if g and "latitude" in g and "longitude" in g:
+            gps_pts[im] = (float(g["latitude"]), float(g["longitude"]), float(g.get("altitude", 80.0)))
+    if not gps_pts:
+        return boxes
+    lat0 = float(np.median([v[0] for v in gps_pts.values()]))
+    lon0 = float(np.median([v[1] for v in gps_pts.values()]))
+    alt_min = float(np.percentile([v[2] for v in gps_pts.values()], 5))
+    cos_lat = math.cos(math.radians(lat0))
+    for im, (lat, lon, alt) in gps_pts.items():
+        x = (lon - lon0) * 111320.0 * cos_lat
+        y = (lat - lat0) * 110540.0
+        half = max(35.0, 0.85 * max(40.0, alt - alt_min + 60.0))
+        boxes[im] = (x - half, y - half, x + half, y + half)
+    return boxes
+
+
 def run_fast_match_features(
     opensfm_dir: str,
     use_gpu: bool = True,
@@ -895,6 +1060,8 @@ def run_fast_match_features(
     gzip_level: int = 1,
 ) -> Dict[str, Any]:
     """Run strictly lossless GPU-accelerated OpenSfM `match_features` with automatic CPU fallback."""
+    import json
+    import math
     from opensfm import dataset, feature_loader, io, matching, pairs_selection
     from opensfm.actions import match_features as stock_match_features
 
@@ -923,19 +1090,27 @@ def run_fast_match_features(
     exifs = {im: data.load_exif(im) for im in images}
     cameras = data.load_camera_models()
 
-    # 1. Exact OpenSfM candidate pair selection (GPS + Order + VLAD)
+    # 1. Exact OpenSfM candidate pair selection (GPS + Order + VLAD) + cross-flight footprint injection
     t_pairs0 = timer()
     pairs, preport = pairs_selection.match_candidates_from_metadata(
         images, images, exifs, data, {}
     )
+    existing_pair_set = {((a, b) if a < b else (b, a)) for a, b in pairs}
+    fp_boxes = _load_footprint_boxes(opensfm_dir, images, exifs)
+    xf_injected = select_cross_flight_footprint_pairs(
+        images, fp_boxes, existing_pair_set, max_per_image=16
+    )
+    if xf_injected:
+        pairs = list(pairs) + xf_injected
     t_pairs = timer() - t_pairs0
     logger.info(
-        "Selected %d candidate pairs in %.2fs (dist=%d order=%d vlad=%d)",
+        "Selected %d candidate pairs in %.2fs (dist=%d order=%d vlad=%d cross_flight_footprint=%d)",
         len(pairs),
         t_pairs,
         preport.get("num_pairs_distance", 0),
         preport.get("num_pairs_order", 0),
         preport.get("num_pairs_vlad", 0),
+        len(xf_injected),
     )
 
     # 2. Preload masked points, descriptors, and masks in parallel (eliminates repeated disk reads)
@@ -981,12 +1156,13 @@ def run_fast_match_features(
     ordered_pairs = sorted(pairs, key=lambda p: (p[0], p[1]))
 
     def _verify_pair(
-        im1: str, im2: str, raw_matches: np.ndarray
+        im1: str, im2: str, raw_matches: np.ndarray, cfg_override: Optional[Dict[str, Any]] = None
     ) -> Tuple[str, str, np.ndarray]:
         p1 = pts_map[im1]
         p2 = pts_map[im2]
         cam1 = cameras[exifs[im1]["camera"]]
         cam2 = cameras[exifs[im2]["camera"]]
+        cfg_use = cfg_override if cfg_override is not None else config
 
         m_arr = raw_matches
         if use_filters:
@@ -1004,7 +1180,7 @@ def run_fast_match_features(
             if len(m_arr) < min_match:
                 return im1, im2, np.array([])
 
-        rmatches = matching._match_robust_impl(im1, im2, p1, p2, m_arr, cam1, cam2, data, config)
+        rmatches = matching._match_robust_impl(im1, im2, p1, p2, m_arr, cam1, cam2, data, cfg_use)
         m1 = mask_map.get(im1)
         m2 = mask_map.get(im2)
         if m1 is not None and m2 is not None and len(rmatches) > 0:
@@ -1018,6 +1194,7 @@ def run_fast_match_features(
     n_passed_desc = 0
     n_passed_robust = 0
     t_gpu_only = 0.0
+    rescue_stats: Dict[str, Any] = {"weak_seq_links": 0, "weak_runs_ge3": 0, "rescue_pairs": 0, "rescued_pairs": 0}
 
     # Set OpenCV inner threads to 0 inside worker threads (same as opensfm.context.parallel_map)
     import cv2
@@ -1039,7 +1216,9 @@ def run_fast_match_features(
                 del futures[: len(futures) - min_keep]
                 for fut in done_batch:
                     im1, im2, rm = fut.result()
-                    resulting_pairs[(im1, im2)] = rm
+                    prev = resulting_pairs.get((im1, im2))
+                    if prev is None or len(rm) > len(prev):
+                        resulting_pairs[(im1, im2)] = rm
                     if len(rm) > 0:
                         n_passed_robust += 1
 
@@ -1066,6 +1245,52 @@ def run_fast_match_features(
                     _drain(max_inflight // 2)
 
             _drain(0)
+
+            # 3b. Zero-dependency guided epipolar second-pass rescue for weak sequential gaps/runs
+            rescue_pairs, rescue_stats = find_weak_sequential_rescue_pairs(
+                images,
+                resulting_pairs,
+                min_seq_matches=30,
+                min_weak_run=3,
+                order_neighbors=30,
+            )
+            rescue_stats["rescued_pairs"] = 0
+            if rescue_pairs:
+                # Tighter 1.5 px epipolar RANSAC with relaxed Lowe 0.88 on weak sequential neighborhoods
+                cam0 = next(iter(cameras.values()))
+                max_dim = float(max(getattr(cam0, "width", 1920), getattr(cam0, "height", 1080)))
+                rescue_cfg = dict(config)
+                rescue_cfg["robust_matching_threshold"] = min(
+                    float(config.get("robust_matching_threshold", 0.004)),
+                    1.5 / max(1.0, max_dim),
+                )
+                rescue_futs = []
+                for im1, im2 in rescue_pairs:
+                    d1 = desc_map.get(im1)
+                    d2 = desc_map.get(im2)
+                    if d1 is None or d2 is None:
+                        continue
+                    tg0 = timer()
+                    raw_m = gpu_matcher.match_descriptors(
+                        d1, d2, lowes_ratio=0.88, symmetric=symmetric, key1=im1, key2=im2
+                    )
+                    t_gpu_only += timer() - tg0
+                    if len(raw_m) >= min_match:
+                        rescue_futs.append(verify_pool.submit(_verify_pair, im1, im2, raw_m, rescue_cfg))
+                for fut in rescue_futs:
+                    im1, im2, rm = fut.result()
+                    prev = resulting_pairs.get((im1, im2))
+                    prev_len = 0 if prev is None else len(prev)
+                    if len(rm) > prev_len:
+                        resulting_pairs[(im1, im2)] = rm
+                        rescue_stats["rescued_pairs"] += 1
+                logger.info(
+                    "Guided epipolar rescue: weak_seq_links=%d weak_runs=%d tried=%d improved=%d",
+                    rescue_stats["weak_seq_links"],
+                    rescue_stats["weak_runs_ge3"],
+                    rescue_stats["rescue_pairs"],
+                    rescue_stats["rescued_pairs"],
+                )
     finally:
         cv2.setNumThreads(prev_cv_threads)
 
@@ -1113,6 +1338,8 @@ def run_fast_match_features(
         },
         "passed_desc": n_passed_desc,
         "passed_robust": n_passed_robust,
+        "cross_flight_footprint_injected": len(xf_injected),
+        "epipolar_rescue": rescue_stats,
     }
     report.update(preport)
     data.save_report(io.json_dumps(report), "matches.json")

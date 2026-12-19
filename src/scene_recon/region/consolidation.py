@@ -229,12 +229,101 @@ def _observations(rows, aoi, heights, selection, config, progress=None):
     return (np.concatenate(cells), np.concatenate(views), np.concatenate(rays), np.concatenate(sampling)), protected
 
 
-def consolidate(rows, aoi, heights, selection, *, progress=None):
+def _stream_neighbors(rows, active):
+    """Return active (prev_idx, next_idx) along each (flight, stream) ordered by frame."""
+    groups: dict[tuple[str, str], list[int]] = {}
+    for i, r in enumerate(rows):
+        if active[i]:
+            groups.setdefault((r["flight"], r["stream"]), []).append(i)
+    prev_map: dict[int, int | None] = {}
+    next_map: dict[int, int | None] = {}
+    for idxs in groups.values():
+        idxs.sort(key=lambda idx: int(rows[idx]["frame"]))
+        for k, idx in enumerate(idxs):
+            prev_map[idx] = idxs[k - 1] if k > 0 else None
+            next_map[idx] = idxs[k + 1] if k + 1 < len(idxs) else None
+    return prev_map, next_map
+
+
+def _seq_gap_xy(row_a: dict, row_b: dict) -> float:
+    ca = row_a.get("retrieval_center_utm", row_a["center_utm"])
+    cb = row_b.get("retrieval_center_utm", row_b["center_utm"])
+    return float(math.hypot(float(ca[0]) - float(cb[0]), float(ca[1]) - float(cb[1])))
+
+
+def enforce_cruise_budget(
+    rows: list[dict],
+    *,
+    max_images: int = 2400,
+    verify_pair_fn=None,
+) -> tuple[list[dict], dict]:
+    """Cruise-only global image budget guard (never drops tracking_bridge or turn_bridge).
+
+    If len(rows) > max_images, iteratively removes cruise frames that open the smallest
+    sequential gap (<= d_max_m) and pass visual pair verification (when provided).
+    """
+    if max_images <= 0 or len(rows) <= max_images:
+        return list(rows), {"applied": False, "before": len(rows), "after": len(rows), "removed": 0}
+
+    rows = sorted(rows, key=lambda r: r["name"])
+    active = np.ones(len(rows), dtype=bool)
+    removed = 0
+    verify_cache: dict[tuple[int, int], bool] = {}
+
+    while int(active.sum()) > max_images:
+        prev_map, next_map = _stream_neighbors(rows, active)
+        best_cand = None
+        best_key = None
+        for i, r in enumerate(rows):
+            if not active[i]:
+                continue
+            role = r.get("role", "cruise")
+            if role in ("tracking_bridge", "turn_bridge"):
+                continue
+            p = prev_map.get(i)
+            n = next_map.get(i)
+            if p is None or n is None:
+                continue  # Never drop flight endpoints
+            gap = _seq_gap_xy(rows[p], rows[n])
+            d_max = r.get("d_max_m")
+            if d_max is not None and gap > float(d_max):
+                continue
+            key = (gap, float(r.get("quality", {}).get("score", 0.0)), r["name"])
+            if best_key is None or key < best_key:
+                if verify_pair_fn is not None:
+                    pair_k = (p, n)
+                    ok = verify_cache.get(pair_k)
+                    if ok is None:
+                        ok = bool(verify_pair_fn(rows[p], rows[n]))
+                        verify_cache[pair_k] = ok
+                    if not ok:
+                        continue
+                best_key = key
+                best_cand = i
+        if best_cand is None:
+            break
+        active[best_cand] = False
+        removed += 1
+
+    kept = [r for i, r in enumerate(rows) if active[i]]
+    return kept, {
+        "applied": True,
+        "max_images": int(max_images),
+        "before": len(rows),
+        "after": len(kept),
+        "removed": removed,
+    }
+
+
+def consolidate(rows, aoi, heights, selection, *, progress=None, verify_pair_fn=None):
     """Return canonical rows and an auditable report; never mutate inputs.
 
     The same removal rules apply to N=1 and N>1. Fixed bins/angle tiers and a
     fixed-point pass make applying consolidation to its survivors idempotent.
     Connectivity is the potential overlap graph, not verified image matches.
+    When frames carry adaptive tracking roles (`tracking_bridge`, `turn_bridge`),
+    `d_max_m` bounds, or `verify_pair_fn` (`ORB-FMat(prev, next)`), consolidation
+    never breaks visual tracking chains or opens sequential gaps > `d_max_m`.
     """
     config=settings(selection)
     rows=sorted(rows,key=lambda r:r['name'])
@@ -249,11 +338,15 @@ def consolidate(rows, aoi, heights, selection, *, progress=None):
     if not 0<minimum<=desired<90:raise ValueError('Invalid consolidation angle targets')
     identity=fingerprint(dict(version=VERSION,rows=rows,aoi=aoi,heights=heights.tolist(),selection=selection))
     report=dict(version=VERSION,inputs_hash=identity,settings=config,candidate_count=len(rows),
-                predicted_only=True,geometric_verification_required=True,height_scenarios_m=heights.tolist(),
+                predicted_only=verify_pair_fn is None,geometric_verification_required=True,height_scenarios_m=heights.tolist(),
                 counts_by_flight_before=dict(sorted(Counter(r['flight'] for r in rows).items())))
     if not config['enabled']:
         return rows,{**report,'selected_count':len(rows),'removed_count':0,'reason':'disabled','decisions':[]}
     observations,protected=_observations(rows,aoi,heights,selection,config,progress)
+    for i, r in enumerate(rows):
+        role = r.get('role')
+        if role in ('tracking_bridge', 'turn_bridge') and i not in protected:
+            protected[i] = f'role:{role}'
     if progress is not None:progress('projections_complete', observations=0 if observations is None else len(observations[0]))
     constraints=[]; memberships=[[] for _ in rows];neighbors=[0]*len(rows)
     if observations is not None:
@@ -283,6 +376,33 @@ def consolidate(rows, aoi, heights, selection, *, progress=None):
     if progress is not None:progress('constraints_complete', cells=len(constraints))
     active=np.ones(len(rows),bool);bits=(1<<len(rows))-1
     before_components=_components(bits,neighbors)
+    # Build ordered stream indices for O(1) active prev/next lookup during sequential-gap & ORB checks
+    stream_groups: dict[tuple[str, str], list[int]] = {}
+    stream_pos: dict[int, tuple[tuple[str, str], int]] = {}
+    for i, r in enumerate(rows):
+        key = (r['flight'], r['stream'])
+        stream_groups.setdefault(key, []).append(i)
+    for key, idxs in stream_groups.items():
+        idxs.sort(key=lambda idx: int(rows[idx]['frame']))
+        for pos, idx in enumerate(idxs):
+            stream_pos[idx] = (key, pos)
+
+    def _active_prev_next(idx: int) -> tuple[int | None, int | None]:
+        key, pos = stream_pos[idx]
+        idxs = stream_groups[key]
+        p = None
+        for k in range(pos - 1, -1, -1):
+            if active[idxs[k]]:
+                p = idxs[k]
+                break
+        n = None
+        for k in range(pos + 1, len(idxs)):
+            if active[idxs[k]]:
+                n = idxs[k]
+                break
+        return p, n
+
+    verify_cache: dict[tuple[int, int], bool] = {}
     rank=sorted(range(len(rows)),key=lambda i:(float(rows[i].get('quality',{}).get('score',0)),-len(memberships[i]),rows[i]['name']))
     decisions={};passes=0
     # Connectivity can change a node's articulation status as leaves disappear.
@@ -292,6 +412,21 @@ def consolidate(rows, aoi, heights, selection, *, progress=None):
         for i in rank:
             if not active[i]:continue
             reason=protected.get(i)
+            if reason is None:
+                d_max = rows[i].get('d_max_m')
+                if d_max is not None or verify_pair_fn is not None:
+                    p_idx, n_idx = _active_prev_next(i)
+                    if p_idx is not None and n_idx is not None:
+                        if d_max is not None and _seq_gap_xy(rows[p_idx], rows[n_idx]) > float(d_max):
+                            reason = 'sequential_gap'
+                        elif verify_pair_fn is not None:
+                            pair_k = (p_idx, n_idx)
+                            ok = verify_cache.get(pair_k)
+                            if ok is None:
+                                ok = bool(verify_pair_fn(rows[p_idx], rows[n_idx]))
+                                verify_cache[pair_k] = ok
+                            if not ok:
+                                reason = 'visual_tracking_bridge'
             if reason is None:
                 for c in memberships[i]:
                     reason=constraints[c].allows(active,i)

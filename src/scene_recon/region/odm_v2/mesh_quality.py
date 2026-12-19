@@ -2849,14 +2849,216 @@ def evaluate_workspace(
         "dtm_check": dtm_check,
         "texture_uv_atlas": uv_atlas,
         "ortho_sharpness": ortho_sharp,
+        "dense_z_bimodality": compute_dense_z_bimodality_frac(
+            odm_input / "opensfm" / "undistorted" / "openmvs" / "scene_dense.ply",
+            grid,
+            ground_mask,
+        ),
         "diagnostic_map_png": str(diag_png) if save_maps else None,
     }
+    report["unified_regression_gates"] = evaluate_unified_regression_gates(report, workspace=ws)
     return report
 
 
 # ---------------------------------------------------------------------------
 # Baseline Comparison & Markdown Formatter
 # ---------------------------------------------------------------------------
+def compute_dense_z_bimodality_frac(
+    ply_path: Path,
+    grid_spec: dict[str, Any],
+    ground_mask: np.ndarray,
+    *,
+    cell_size_m: float = 2.0,
+    min_pts_per_cell: int = 8,
+    min_spread_m: float = 3.0,
+    min_mode_gap_m: float = 2.5,
+    max_points: int = 8_000_000,
+) -> dict[str, Any]:
+    """Detect bimodal double-sheet Z ghosts in flat ground cells of a dense point cloud.
+
+    A 2 m ground cell is flagged bimodal if `p90 - p10 > min_spread_m` AND splitting at the
+    midpoint `(p10 + p90)/2` yields >= 25% of points on each side whose medians differ by
+    `>= min_mode_gap_m` (catches Kfar Saba Flight-1 +6..8 m floating sheet directly!).
+    """
+    if not ply_path.is_file():
+        return {"n_ground_cells_checked": 0, "n_bimodal_cells": 0, "dense_z_bimodality_frac": 0.0}
+    res = float(grid_spec["res"])
+    x0, y0 = float(grid_spec["x0"]), float(grid_spec["y0"])
+    nx, ny = int(grid_spec["nx"]), int(grid_spec["ny"])
+    factor = max(1, int(round(float(cell_size_m) / max(res, 1e-6))))
+    cnx = (nx + factor - 1) // factor
+    cny = (ny + factor - 1) // factor
+    # Coarse ground mask (cell is ground if >= 75% of fine subcells are ground)
+    pad_y = cny * factor - ny
+    pad_x = cnx * factor - nx
+    g_pad = np.pad(ground_mask.astype(np.uint8), ((0, pad_y), (0, pad_x)), constant_values=0)
+    g_blk = g_pad.reshape(cny, factor, cnx, factor).mean(axis=(1, 3))
+    coarse_g = (g_blk >= 0.75).ravel()
+
+    cell_chunks = []
+    z_chunks = []
+    collected = 0
+    for chunk in iter_ply_vertex_chunks(ply_path):
+        if collected >= max_points:
+            break
+        x = np.asarray(chunk["x"], dtype=np.float64)
+        y = np.asarray(chunk["y"], dtype=np.float64)
+        z = np.asarray(chunk["z"], dtype=np.float32)
+        cx = np.floor((x - x0) / (res * factor)).astype(np.int64)
+        cy = np.floor((y - y0) / (res * factor)).astype(np.int64)
+        ok = (cx >= 0) & (cx < cnx) & (cy >= 0) & (cy < cny) & np.isfinite(z)
+        if not np.any(ok):
+            continue
+        flat = (cy[ok] * cnx + cx[ok]).astype(np.int32)
+        in_g = coarse_g[flat]
+        if not np.any(in_g):
+            continue
+        cell_chunks.append(flat[in_g])
+        z_chunks.append(z[ok][in_g])
+        collected += int(np.count_nonzero(in_g))
+
+    if collected == 0:
+        return {"n_ground_cells_checked": 0, "n_bimodal_cells": 0, "dense_z_bimodality_frac": 0.0}
+
+    cells = np.concatenate(cell_chunks)
+    zs = np.concatenate(z_chunks)
+    order = np.lexsort((zs, cells))
+    cells = cells[order]
+    zs = zs[order]
+    breaks = np.flatnonzero(np.diff(cells)) + 1
+    starts = np.concatenate(([0], breaks))
+    ends = np.concatenate((breaks, [len(cells)]))
+    counts = ends - starts
+    good = counts >= int(min_pts_per_cell)
+    s_g = starts[good]
+    e_g = ends[good]
+    c_g = counts[good]
+    n_checked = int(len(s_g))
+    if n_checked == 0:
+        return {"n_ground_cells_checked": 0, "n_bimodal_cells": 0, "dense_z_bimodality_frac": 0.0}
+
+    p10 = zs[s_g + ((c_g - 1) * 0.10).astype(np.int64)]
+    p90 = zs[s_g + ((c_g - 1) * 0.90).astype(np.int64)]
+    wide = np.flatnonzero((p90 - p10) > float(min_spread_m))
+    n_bimodal = 0
+    for idx in wide:
+        seg = zs[s_g[idx] : e_g[idx]]
+        mid = 0.5 * (float(p10[idx]) + float(p90[idx]))
+        lo = seg[seg <= mid]
+        hi = seg[seg > mid]
+        if len(lo) >= 0.25 * len(seg) and len(hi) >= 0.25 * len(seg):
+            if (float(np.median(hi)) - float(np.median(lo))) >= float(min_mode_gap_m):
+                n_bimodal += 1
+
+    frac = float(n_bimodal) / float(n_checked)
+    return {
+        "n_ground_cells_checked": n_checked,
+        "n_bimodal_cells": n_bimodal,
+        "dense_z_bimodality_frac": round(frac, 5),
+        "dense_z_bimodality_pct": round(100.0 * frac, 3),
+    }
+
+
+def evaluate_unified_regression_gates(
+    report: Mapping[str, Any],
+    *,
+    workspace: Path | None = None,
+) -> dict[str, Any]:
+    """Evaluate the 5 automated unified-recipe regression QA gates:
+
+      1. `undistort_border_leak_px == 0`
+      2. `intrinsics_pp_drift_px <= 30.0` AND `max_abs_tangential <= 0.003`
+      3. `per_flight_dtm_z_spread_m < 1.5`
+      4. `dense_z_bimodality_frac < 0.01` (< 1.0%)
+      5. `fake_edge_shingle_ratio` in `[0.45, 1.25]`
+    """
+    failed: list[str] = []
+    metrics: dict[str, Any] = {}
+
+    # 1. Undistort border leak px (from texrecon_datacost stats if present)
+    leak_px = None
+    if workspace is not None:
+        for cand in (
+            workspace / "odm_input" / "odm_texturing" / "custom_datacost.stats.json",
+            workspace / "texrecon_datacost.stats.json",
+        ):
+            if cand.is_file():
+                try:
+                    dc = json.loads(cand.read_text(encoding="utf-8"))
+                    uvm = dc.get("undistort_valid_mask")
+                    if isinstance(uvm, dict) and "leaked_black_px" in uvm:
+                        leak_px = int(uvm["leaked_black_px"])
+                        break
+                except Exception:
+                    pass
+    metrics["undistort_border_leak_px"] = leak_px
+    if leak_px is not None and leak_px > 0:
+        failed.append(f"undistort_border_leak_px ({leak_px} != 0)")
+
+    # 2 & 3. Sparse gate intrinsics drift + per-flight Z spread
+    pp_drift = None
+    max_tang = None
+    z_spread = None
+    if workspace is not None:
+        sg_path = workspace / "stage1_sparse_gate.json"
+        if sg_path.is_file():
+            try:
+                sg = json.loads(sg_path.read_text(encoding="utf-8"))
+                gm = sg.get("gate", {}).get("metrics", {})
+                pp_drift = gm.get("intrinsics_pp_drift_px")
+                max_tang = gm.get("max_abs_tangential")
+                if max_tang is None:
+                    cc = sg.get("camera_converged", {})
+                    if "p1" in cc and "p2" in cc:
+                        max_tang = round(max(abs(float(cc["p1"])), abs(float(cc["p2"]))), 6)
+                z_spread = gm.get("per_flight_dtm_z_spread_m")
+                if z_spread is None:
+                    z_spread = sg.get("gps_residuals", {}).get("overall", {}).get("inter_flight_dZ_med_range_m")
+            except Exception:
+                pass
+    metrics["intrinsics_pp_drift_px"] = pp_drift
+    metrics["max_abs_tangential"] = max_tang
+    metrics["per_flight_dtm_z_spread_m"] = z_spread
+    if pp_drift is not None and float(pp_drift) > 30.0:
+        failed.append(f"intrinsics_pp_drift_px ({float(pp_drift):.2f} > 30.0)")
+    if max_tang is not None and float(max_tang) > 0.003:
+        failed.append(f"max_abs_tangential ({float(max_tang):.5f} > 0.003)")
+    if z_spread is not None and float(z_spread) >= 1.5:
+        failed.append(f"per_flight_dtm_z_spread_m ({float(z_spread):.3f} >= 1.5)")
+
+    # 4. Dense Z bimodality fraction
+    bimod = report.get("dense_z_bimodality")
+    bimod_frac = bimod.get("dense_z_bimodality_frac") if isinstance(bimod, Mapping) else None
+    metrics["dense_z_bimodality_frac"] = bimod_frac
+    if bimod_frac is not None and float(bimod_frac) >= 0.01:
+        failed.append(f"dense_z_bimodality_frac ({100.0 * float(bimod_frac):.2f}% >= 1.0%)")
+
+    # 5. Fake edge shingle ratio (rendered/real ground Laplacian ratio)
+    ft_kf = _get_path(report, "flythrough.keyframes_real_vs_rendered")
+    shingle_ratio = None
+    if isinstance(ft_kf, Mapping):
+        gl_ret = ft_kf.get("ground_lap_retention_pct")
+        if gl_ret is not None:
+            shingle_ratio = round(float(gl_ret) / 100.0, 4)
+    metrics["fake_edge_shingle_ratio"] = shingle_ratio
+    if shingle_ratio is not None and not (0.45 <= float(shingle_ratio) <= 1.25):
+        failed.append(f"fake_edge_shingle_ratio ({float(shingle_ratio):.3f} outside [0.45, 1.25])")
+
+    return {
+        "passed": len(failed) == 0,
+        "failed_checks": failed,
+        "metrics": metrics,
+        "thresholds": {
+            "undistort_border_leak_px": 0,
+            "intrinsics_pp_drift_px_max": 30.0,
+            "max_abs_tangential": 0.003,
+            "per_flight_dtm_z_spread_m_lt": 1.5,
+            "dense_z_bimodality_frac_lt": 0.01,
+            "fake_edge_shingle_ratio_range": [0.45, 1.25],
+        },
+    }
+
+
 def _get_path(d: Mapping[str, Any] | None, path: str) -> Any:
     cur: Any = d
     for k in path.split("."):
@@ -3044,6 +3246,7 @@ def main(argv: list[str] | None = None) -> None:
             n_lowalt=args.n_lowalt,
         )
         report["flythrough"] = ft_report
+        report["unified_regression_gates"] = evaluate_unified_regression_gates(report, workspace=args.workspace)
 
     baseline = None
     if args.compare is not None and args.compare.is_file():

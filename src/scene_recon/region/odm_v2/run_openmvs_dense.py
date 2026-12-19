@@ -584,6 +584,26 @@ def _cleanup_paths(paths: list[str], protected: set[str]) -> None:
                 pass
 
 
+def should_use_tiled_fusion(
+    n_shots: int,
+    depthmap_resolution: int,
+    sub_scene_area: int,
+    *,
+    max_monolithic_load: float = 2200.0,
+) -> tuple[bool, float]:
+    """Decide whether to use tiled sub-scene fusion vs unified monolithic fusion.
+
+    Unified monolithic fusion (`sub_scene_area <= 0`) is default; automatically falls back
+    to RAM-safe tiled fusion when `n_shots * (depthmap_resolution / 1280)^2 > max_monolithic_load`.
+    """
+    load = float(max(0, int(n_shots))) * ((float(depthmap_resolution) / 1280.0) ** 2)
+    if int(sub_scene_area) > 0:
+        return True, round(load, 1)
+    if load > float(max_monolithic_load):
+        return True, round(load, 1)
+    return False, round(load, 1)
+
+
 def run_dense_pipeline(
     args: argparse.Namespace,
     *,
@@ -721,14 +741,32 @@ def run_dense_pipeline(
     filt_plys: list[str] = []
 
     t_split0 = time.time()
-    want_unified = bool(getattr(args, "unified_fuse", False)) or int(args.sub_scene_area) <= 0
+    n_shots_est = 0
+    try:
+        recon_p = discover_recon_file(odm_input)
+        if recon_p:
+            n_shots_est = len(load_camera_centers_xyz(recon_p))
+    except Exception:
+        n_shots_est = 0
+    use_tiled, mono_load = should_use_tiled_fusion(
+        n_shots_est, int(args.depthmap_resolution), int(args.sub_scene_area)
+    )
+    eff_sub_scene_area = int(args.sub_scene_area)
+    if use_tiled and eff_sub_scene_area <= 0:
+        eff_sub_scene_area = 120000
+        print(
+            f"[{ts()}] RAM-safe auto-fallback: load={mono_load:.1f} > 2200 "
+            f"(n_shots={n_shots_est}, res={args.depthmap_resolution}) -> tiled fusion (--sub-scene-area {eff_sub_scene_area})",
+            flush=True,
+        )
+    want_unified = bool(getattr(args, "unified_fuse", False)) or (not use_tiled)
     if not want_unified:
-        print(f"[{ts()}] Step 2: Sub-scene split (--sub-scene-area {args.sub_scene_area})", flush=True)
+        print(f"[{ts()}] Step 2: Sub-scene split (--sub-scene-area {eff_sub_scene_area})", flush=True)
         try:
             exec_cmd([
                 densify_bin,
                 scene_mvs,
-                "--sub-scene-area", str(args.sub_scene_area),
+                "--sub-scene-area", str(eff_sub_scene_area),
                 "--max-threads", str(args.threads),
                 "-w", depthmaps_dir,
                 "-v", "0",
@@ -1038,7 +1076,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--max-resolution", type=int, default=1920)
     ap.add_argument("--depthmap-resolution", type=int, default=960)
     ap.add_argument("--min-resolution", type=int, default=640)
-    ap.add_argument("--sub-scene-area", type=int, default=120000)
+    ap.add_argument("--sub-scene-area", type=int, default=0)
     ap.add_argument("--threads", type=int, default=12)
     ap.add_argument("--number-views-fuse", type=int, default=3)
     ap.add_argument(

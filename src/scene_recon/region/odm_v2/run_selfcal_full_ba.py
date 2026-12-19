@@ -156,6 +156,117 @@ def check_camera_selfcal_sanity(
     return True, "ok", metrics
 
 
+def evaluate_selfcal_fallback(
+    seed_px: Mapping[str, float],
+    converged_px: Mapping[str, float],
+    gps_med_locked: float,
+    gps_med_selfcal: float,
+    *,
+    max_pp_drift_px: float = 30.0,
+    max_abs_tangential: float = 0.003,
+    max_gps_worsen_frac: float = 0.15,
+) -> tuple[bool, list[str], dict[str, float]]:
+    """Decide whether Stage 1b self-cal drifted beyond safe physical bounds and must fall back to precal.
+
+    Returns `(should_fallback, reasons, metrics)`.
+    """
+    dcx = abs(float(converged_px["cx"]) - float(seed_px["cx"]))
+    dcy = abs(float(converged_px["cy"]) - float(seed_px["cy"]))
+    max_p = max(abs(float(converged_px.get("p1", 0.0))), abs(float(converged_px.get("p2", 0.0))))
+    gps_ratio = (float(gps_med_selfcal) / max(float(gps_med_locked), 1e-6)) if gps_med_locked > 0 else 1.0
+
+    reasons: list[str] = []
+    if dcx > float(max_pp_drift_px):
+        reasons.append(f"|dcx|={dcx:.2f}px > {max_pp_drift_px:.1f}px")
+    if dcy > float(max_pp_drift_px):
+        reasons.append(f"|dcy|={dcy:.2f}px > {max_pp_drift_px:.1f}px")
+    if max_p > float(max_abs_tangential):
+        reasons.append(f"max(|p1|,|p2|)={max_p:.5f} > {max_abs_tangential:.4f}")
+    if gps_med_locked > 0.0 and gps_med_selfcal > (1.0 + float(max_gps_worsen_frac)) * gps_med_locked:
+        reasons.append(
+            f"gps_med_3d worsened {(gps_ratio - 1.0)*100.0:+.1f}% "
+            f"({gps_med_locked:.2f}m -> {gps_med_selfcal:.2f}m > +{max_gps_worsen_frac*100:.0f}%)"
+        )
+
+    metrics = {
+        "dcx_px": round(dcx, 3),
+        "dcy_px": round(dcy, 3),
+        "max_abs_p1_p2": round(max_p, 6),
+        "gps_med_locked_m": round(float(gps_med_locked), 3),
+        "gps_med_selfcal_m": round(float(gps_med_selfcal), 3),
+        "gps_med_ratio": round(gps_ratio, 4),
+    }
+    return (len(reasons) > 0), reasons, metrics
+
+
+def detect_z_outlier_flights(
+    per_flight_z_medians: Mapping[str, float],
+    *,
+    max_spread_m: float = 1.5,
+) -> tuple[float, list[str]]:
+    """Detect per-flight vertical drift outliers when `max_f(med) - min_f(med) > max_spread_m`.
+
+    Returns `(spread_m, outlier_flights)`.
+    """
+    valid = {fl: float(v) for fl, v in per_flight_z_medians.items() if math.isfinite(float(v))}
+    if len(valid) < 2:
+        return 0.0, []
+    vals = list(valid.values())
+    spread = float(max(vals) - min(vals))
+    if spread <= float(max_spread_m):
+        return round(spread, 3), []
+    consensus = float(np.median(vals))
+    thresh = 0.5 * float(max_spread_m)
+    outliers = sorted([fl for fl, v in valid.items() if abs(v - consensus) > thresh])
+    if not outliers:
+        # 2-flight symmetric split: tighten both flights vertically
+        outliers = sorted(valid.keys())
+    return round(spread, 3), outliers
+
+
+def _parse_flight_id(name: str) -> str:
+    base = os.path.basename(name)
+    if "__" in base:
+        return base.split("__", 1)[0]
+    parts = base.split("_")
+    return "_".join(parts[:3]) if len(parts) >= 3 else "F0"
+
+
+def _sample_dtm_z(dtm_path: str, utm_xy: np.ndarray) -> np.ndarray | None:
+    """Sample DTM elevations at UTM (E, N) points using rasterio or GDAL."""
+    if not dtm_path or not os.path.isfile(dtm_path) or len(utm_xy) == 0:
+        return None
+    try:
+        import rasterio
+        with rasterio.open(dtm_path) as ds:
+            vals = np.array([float(v[0]) for v in ds.sample(utm_xy.tolist())], dtype=np.float64)
+            if ds.nodata is not None:
+                vals[vals == ds.nodata] = np.nan
+            return vals
+    except Exception:
+        pass
+    try:
+        from osgeo import gdal
+        ds = gdal.Open(dtm_path)
+        if ds is None:
+            return None
+        gt = ds.GetGeoTransform()
+        band = ds.GetRasterBand(1)
+        nodata = band.GetNoDataValue()
+        arr = band.ReadAsArray()
+        cols = np.floor((utm_xy[:, 0] - gt[0]) / gt[1]).astype(np.int64)
+        rows = np.floor((utm_xy[:, 1] - gt[3]) / gt[5]).astype(np.int64)
+        h, w = arr.shape
+        ok = (cols >= 0) & (cols < w) & (rows >= 0) & (rows < h)
+        out = np.full(len(utm_xy), np.nan, dtype=np.float64)
+        out[ok] = arr[rows[ok], cols[ok]].astype(np.float64)
+        if nodata is not None:
+            out[out == nodata] = np.nan
+        return out
+    except Exception:
+        return None
+
+
 def cam_to_px_dict(cam, width: int, height: int) -> dict[str, float]:
     scale = float(max(width, height))
     cx0 = (width - 1.0) * 0.5
@@ -422,6 +533,7 @@ def main():
     ap.add_argument("--cameras-selfcal-out", default="/datasets/odm_input/cameras.selfcal.json")
     ap.add_argument("--cameras-main-out", default="/datasets/odm_input/cameras.json")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--dtm-gpkg", default="", help="Optional DTM GeoPackage/GeoTIFF for per-flight Z-DTM coherence check")
     ap.add_argument("--no-fast-cpp", action="store_true", help="Disable C++ OpenMP triangulation/projection fast path")
     args = ap.parse_args()
 
@@ -594,9 +706,11 @@ def main():
     print(" ", rep1a)
 
     # --- Step 1b: Free Brown intrinsics self-calibration warm-started from Step 1a ---
+    shot_flight_map = {sid: _parse_flight_id(sid) for sid in r0.shots.keys()}
     ba1 = pybundle.BundleAdjuster()
     ba1.add_camera(cid, cam0, cam0, False)  # OPTIMIZE CAMERA
     added_rc = set()
+    gps_errs_1a = []
     for sid, shot in r0.shots.items():
         if shot.rig_camera_id not in added_rc:
             ba1.add_rig_camera(shot.rig_camera_id, shot.rig_camera.pose, shot.rig_camera.pose, True)
@@ -606,41 +720,67 @@ def main():
         if shot.metadata.gps_position.has_value:
             gps = shot.metadata.gps_position.value
             ba1.add_rig_instance_position_prior(shot.rig_instance_id, gps, [args.gps_sd, args.gps_sd, args.gps_sd], "gps")
+            gps_errs_1a.append(float(np.linalg.norm(pose_warm.get_origin() - np.asarray(gps, dtype=np.float64))))
+    gps_med_1a = float(np.median(gps_errs_1a)) if gps_errs_1a else 0.0
+
+    # 2x multi-flight track weighting (std = 0.004 / sqrt(2)) so cross-flight ties anchor intrinsics
+    n_mf_tracks = 0
     for pid, good in s1_obs.items():
         ba1.add_point(pid, ba1a.get_point(pid).p, False)
+        fls = {shot_flight_map.get(sid, "F0") for sid, _ in good}
+        obs_sd = (0.004 / math.sqrt(2.0)) if len(fls) >= 2 else 0.004
+        if len(fls) >= 2:
+            n_mf_tracks += 1
         for sid, pt2d in good:
-            ba1.add_point_projection_observation(sid, pid, pt2d, 0.004)
+            ba1.add_point_projection_observation(sid, pid, pt2d, obs_sd)
 
     ba1.set_num_threads(args.threads)
     ba1.set_max_num_iterations(args.stage1_max_iters)
     ba1.set_linear_solver_type("ITERATIVE_SCHUR")
     ba1.set_point_projection_loss_function("SoftLOneLoss", 1.0)
-    ba1.set_internal_parameters_prior_sd(0.2, 0.2, 0.2, 0.5, 0.5, 0.5, 0.5, 0.5)
+    # Exact OpenSfM C++ order: (focal_sd, c_sd, k1_sd, k2_sd, p1_sd, p2_sd, k3_sd, k4_sd)
+    ba1.set_internal_parameters_prior_sd(0.05, 0.015, 0.05, 0.05, 0.002, 0.002, 0.02, 0.02)
 
     t1 = time.time()
     ba1.run()
     rep1 = ba1.brief_report().strip()
-    print(f"[Stage 1b] Self-cal BA done in {time.time() - t1:.1f}s!")
+    print(f"[Stage 1b] Self-cal BA done in {time.time() - t1:.1f}s (multi-flight 2x tracks: {n_mf_tracks:,}/{len(s1_obs):,})!")
     print(" ", rep1)
 
     cam1 = ba1.get_camera(cid)
     conv_px = cam_to_px_dict(cam1, width, height)
     print(f"[Stage 1b] Converged Brown cam: {cam_summary_str(cam1, width, height)}")
 
-    cam_sane, sanity_reason, sanity_metrics = check_camera_selfcal_sanity(seed_px, conv_px)
-    if not cam_sane:
-        raise RuntimeError(
-            f"Stage 1 self-cal camera failed physical sanity check ({sanity_reason}): "
-            f"seed=({seed_px['fx']:.1f}, {seed_px['fy']:.1f}, {seed_px['cx']:.1f}, {seed_px['cy']:.1f}) -> "
-            f"converged=({conv_px['fx']:.1f}, {conv_px['fy']:.1f}, {conv_px['cx']:.1f}, {conv_px['cy']:.1f})"
-        )
+    gps_errs_1b = []
+    for sid, shot in r0.shots.items():
+        if shot.metadata.gps_position.has_value:
+            gps = np.asarray(shot.metadata.gps_position.value, dtype=np.float64)
+            pose_1b = ba1.get_rig_instance_pose(shot.rig_instance_id)
+            gps_errs_1b.append(float(np.linalg.norm(pose_1b.get_origin() - gps)))
+    gps_med_1b = float(np.median(gps_errs_1b)) if gps_errs_1b else 0.0
 
-    # Extract updated shot poses from Stage 1b
+    cam_sane, sanity_reason, sanity_metrics = check_camera_selfcal_sanity(seed_px, conv_px)
+    should_fb, fb_reasons, fb_metrics = evaluate_selfcal_fallback(
+        seed_px, conv_px, gps_med_1a, gps_med_1b
+    )
+    used_precal_fallback = False
+    if (not cam_sane) or should_fb:
+        used_precal_fallback = True
+        all_reasons = ([] if cam_sane else [sanity_reason]) + fb_reasons
+        print(
+            f"[Stage 1b] WARNING: Self-cal exceeded physical bounds ({'; '.join(all_reasons)}); "
+            f"falling back cleanly to locked precal intrinsics + Stage 1a poses!"
+        )
+        cam1 = cam0
+        conv_px = dict(seed_px)
+
+    # Extract updated shot poses from Stage 1b (or Stage 1a if precal fallback triggered)
     poses1 = {}
     shot_R_T = {}
     shot_C = {}
+    src_ba = ba1a if used_precal_fallback else ba1
     for sid, shot in r0.shots.items():
-        p = ba1.get_rig_instance_pose(shot.rig_instance_id)
+        p = src_ba.get_rig_instance_pose(shot.rig_instance_id)
         poses1[sid] = p
         shot_R_T[sid] = p.get_rotation_matrix().T
         shot_C[sid] = p.get_origin()
@@ -734,31 +874,106 @@ def main():
         args.gps_sd, n_s1_obs, n_s2_obs, min_gps_sd=args.min_stage2_gps_sd
     )
     print(f"[Stage 2] Running full-graph SPARSE_SCHUR BA (gps_sd={gps_sd_s2:.3f}m, matched weight to Stage 1)...")
-    ba2 = pybundle.BundleAdjuster()
-    ba2.add_camera(cid, cam1, cam1, True)  # Camera locked to Stage-1 converged Brown K
-    added_rc = set()
-    for sid, shot in r0.shots.items():
-        if shot.rig_camera_id not in added_rc:
-            ba2.add_rig_camera(shot.rig_camera_id, shot.rig_camera.pose, shot.rig_camera.pose, True)
-            added_rc.add(shot.rig_camera_id)
-        ba2.add_rig_instance(shot.rig_instance_id, poses1[sid], {sid: cid}, {sid: shot.rig_camera_id}, False)
-        if shot.metadata.gps_position.has_value:
-            gps = shot.metadata.gps_position.value
-            ba2.add_rig_instance_position_prior(shot.rig_instance_id, gps, [gps_sd_s2, gps_sd_s2, gps_sd_s2], "gps")
-    for pid, X in s2_pts.items():
-        ba2.add_point(pid, X, False)
-        for sid, pt2d in s2_obs[pid]:
-            ba2.add_point_projection_observation(sid, pid, pt2d, 0.004)
 
-    ba2.set_num_threads(args.threads)
-    ba2.set_max_num_iterations(args.stage2_max_iters)
-    ba2.set_linear_solver_type("SPARSE_SCHUR")
-    ba2.set_point_projection_loss_function("SoftLOneLoss", 1.0)
+    def _run_stage2_ba(outlier_z_flights: set[str], init_poses: dict, init_pts: dict) -> Any:
+        ba = pybundle.BundleAdjuster()
+        ba.add_camera(cid, cam1, cam1, True)  # Camera locked to Stage-1 converged Brown K
+        added_rc_l = set()
+        for sid, shot in r0.shots.items():
+            if shot.rig_camera_id not in added_rc_l:
+                ba.add_rig_camera(shot.rig_camera_id, shot.rig_camera.pose, shot.rig_camera.pose, True)
+                added_rc_l.add(shot.rig_camera_id)
+            ba.add_rig_instance(shot.rig_instance_id, init_poses[sid], {sid: cid}, {sid: shot.rig_camera_id}, False)
+            if shot.metadata.gps_position.has_value:
+                gps = shot.metadata.gps_position.value
+                fl = shot_flight_map.get(sid, "F0")
+                z_sd = min(0.5, gps_sd_s2) if fl in outlier_z_flights else gps_sd_s2
+                ba.add_rig_instance_position_prior(shot.rig_instance_id, gps, [gps_sd_s2, gps_sd_s2, z_sd], "gps")
+        for pid, X in init_pts.items():
+            ba.add_point(pid, X, False)
+            for sid, pt2d in s2_obs[pid]:
+                ba.add_point_projection_observation(sid, pid, pt2d, 0.004)
+        ba.set_num_threads(args.threads)
+        ba.set_max_num_iterations(args.stage2_max_iters)
+        ba.set_linear_solver_type("SPARSE_SCHUR")
+        ba.set_point_projection_loss_function("SoftLOneLoss", 1.0)
+        ba.run()
+        return ba
+
     t3 = time.time()
-    ba2.run()
+    ba2 = _run_stage2_ba(set(), poses1, s2_pts)
     rep2 = ba2.brief_report().strip()
     print(f"[Stage 2] Full BA done in {time.time() - t3:.1f}s!")
     print(" ", rep2)
+
+    # Per-flight Z - DTM (or shot Z - GPS_Z fallback) coherence check & 1-pass vertical tighten
+    dtm_cand = args.dtm_gpkg
+    if not dtm_cand:
+        for p_dtm in ("/geo/DSM/israelDTM.gpkg", "/data/geo-resources/DSM/israelDTM.gpkg"):
+            if os.path.isfile(p_dtm):
+                dtm_cand = p_dtm
+                break
+    per_fl_z_meds: dict[str, float] = {}
+    z_check_source = "gps_dz"
+    coords_path = os.path.join(os.path.dirname(osfm_dir), "odm_georeferencing", "coords.txt")
+    if dtm_cand and os.path.isfile(dtm_cand) and os.path.isfile(coords_path):
+        try:
+            with open(coords_path, "r") as cf:
+                clines = [ln.strip() for ln in cf if ln.strip()]
+            e0_c, n0_c = [float(x) for x in clines[1].split()[:2]]
+            ref_alt = float(getattr(r0.reference, "alt", 0.0))
+            fl_pts: dict[str, list[np.ndarray]] = {}
+            for pid in s2_pts:
+                X = np.asarray(ba2.get_point(pid).p, dtype=np.float64)
+                if not np.all(np.isfinite(X)):
+                    continue
+                fls = {shot_flight_map.get(sid, "F0") for sid, _ in s2_obs[pid]}
+                for fl in fls:
+                    lst = fl_pts.setdefault(fl, [])
+                    if len(lst) < 8000:
+                        lst.append(X)
+            for fl, pts_l in sorted(fl_pts.items()):
+                if len(pts_l) < 50:
+                    continue
+                arr = np.asarray(pts_l, dtype=np.float64)
+                utm_xy = np.column_stack([e0_c + arr[:, 0], n0_c + arr[:, 1]])
+                dtm_z = _sample_dtm_z(dtm_cand, utm_xy)
+                if dtm_z is not None:
+                    ok_z = np.isfinite(dtm_z)
+                    if int(np.sum(ok_z)) >= 50:
+                        per_fl_z_meds[fl] = float(np.median((arr[ok_z, 2] + ref_alt) - dtm_z[ok_z]))
+            if len(per_fl_z_meds) >= 2:
+                z_check_source = "dtm_pts"
+        except Exception as exc:
+            print(f"[Stage 2] WARNING: DTM coherence sampling failed ({exc}); falling back to GPS dZ")
+
+    if len(per_fl_z_meds) < 2:
+        fl_dzs: dict[str, list[float]] = {}
+        for sid, shot in r0.shots.items():
+            if not shot.metadata.gps_position.has_value:
+                continue
+            fl = shot_flight_map.get(sid, "F0")
+            C_f = ba2.get_rig_instance_pose(shot.rig_instance_id).get_origin()
+            fl_dzs.setdefault(fl, []).append(float(C_f[2] - shot.metadata.gps_position.value[2]))
+        per_fl_z_meds = {fl: float(np.median(vs)) for fl, vs in fl_dzs.items() if len(vs) >= 5}
+
+    z_spread_m, z_outliers = detect_z_outlier_flights(per_fl_z_meds, max_spread_m=1.5)
+    print(
+        f"[Stage 2] Per-flight Z coherence ({z_check_source}): spread={z_spread_m:.3f}m "
+        f"meds={ {k: round(v, 3) for k, v in sorted(per_fl_z_meds.items())} }"
+    )
+    if z_outliers:
+        print(
+            f"[Stage 2] Per-flight Z spread {z_spread_m:.3f}m > 1.5m — tightening vertical GPS SD "
+            f"(0.5m) on outlier flight(s) {z_outliers} and re-running Stage 2 SPARSE_SCHUR BA once..."
+        )
+        poses2_init = {sid: ba2.get_rig_instance_pose(shot.rig_instance_id) for sid, shot in r0.shots.items()}
+        pts2_init = {pid: np.asarray(ba2.get_point(pid).p, dtype=np.float64) for pid in s2_pts}
+        t3b = time.time()
+        ba2 = _run_stage2_ba(set(z_outliers), poses2_init, pts2_init)
+        rep2 = ba2.brief_report().strip()
+        print(f"[Stage 2b] Z-tightened Full BA done in {time.time() - t3b:.1f}s!")
+        print(" ", rep2)
 
     # Final clean topocentric reconstruction (< 3.0 px & >= 1.0 deg ray angle)
     r_out = types.Reconstruction()

@@ -205,6 +205,8 @@ def docker_run(
     # Explicitly NEVER pass SCENE_RECON_ROTATION_PRIORS or REGION_ODM_DEPTH_CAP.
     if gpus:
         cmd += ["--gpus", "all"]
+    if os.path.isdir("/data/geo-resources"):
+        cmd += ["-v", "/data/geo-resources:/geo:ro"]
     if extra_mounts:
         for m in extra_mounts:
             cmd += ["-v", m]
@@ -560,7 +562,10 @@ def run_precal_intrinsics_pass(
 
         if report["promoted"]:
             promoted_files = promote_precal_camera(odm_input, precal_cam)
-            report["promoted_files"] = promoted_files
+            precal_save = os.path.join(odm_input, "cameras.precal.json")
+            with open(precal_save, "w", encoding="utf-8") as pfh:
+                json.dump(precal_cam, pfh, indent=2)
+            report["promoted_files"] = promoted_files + [precal_save]
             d = report["deltas"]
             s_px = report["seed_camera"]["px"]
             p_px = report["precal_camera"]["px"]
@@ -767,6 +772,88 @@ def _run_custom_3d_texturing(
         "repacked_atlases": repack_stats is not None,
         "atlas_repack_stats": repack_stats,
     }
+
+
+def _run_stage8d_with_clean_ortho_views(
+    *,
+    workspace: str,
+    odm_input: str,
+    args: argparse.Namespace,
+    common_odm_flags: list[str],
+) -> None:
+    """Run ODM 2.5D texturing -> georef -> DEM -> 5cm orthophoto with symmetrically border-cropped views.
+
+    Symmetrically cropping `(mx, my)` from all 4 edges preserves the exact NVM principal point
+    `(W/2, H/2)` and focal length `f` while eliminating black undistortion borders from 2.5D
+    `mvs_texturing` and `odm_orthophoto.tif`. Always restores original undistorted images in `finally`.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from PIL import Image
+    from . import texrecon_datacost
+
+    undist_imgs_dir = Path(odm_input) / "opensfm" / "undistorted" / "images"
+    orig_backup = Path(odm_input) / "opensfm" / "undistorted" / "images_orig_full"
+    cropped_dir = Path(odm_input) / "opensfm" / "undistorted" / "images_ortho_clean"
+    swapped = False
+
+    if undist_imgs_dir.is_dir() and not orig_backup.exists():
+        img_files = sorted(
+            [p for p in undist_imgs_dir.iterdir() if p.is_file() and p.suffix.lower() in (".tif", ".tiff", ".png", ".jpg", ".jpeg")]
+        )
+        if img_files:
+            with Image.open(img_files[0]) as im0:
+                W, H = im0.size
+            cam_json = Path(odm_input) / "cameras.json"
+            _, _, bstats = texrecon_datacost.compute_undistort_valid_mask(
+                img_files,
+                W,
+                H,
+                cameras_json=cam_json if cam_json.is_file() else None,
+                erosion_px=8,
+                n_sample=8,
+            )
+            t_b, b_b, l_b, r_b = bstats.get("curved_lt99_tblr_px", [0, 0, 0, 0])
+            mx = min(W // 6, max(int(l_b), int(r_b)) + 4) if max(int(l_b), int(r_b)) > 0 else 0
+            my = min(H // 6, max(int(t_b), int(b_b)) + 4) if max(int(t_b), int(b_b)) > 0 else 0
+            if mx > 0 or my > 0:
+                print(
+                    f"[{ts()}] Stage 8d ortho border-mask: symmetric crop mx={mx}px, my={my}px "
+                    f"({W}x{H} -> {W - 2*mx}x{H - 2*my}) across {len(img_files):,} views...",
+                    flush=True,
+                )
+                if cropped_dir.exists():
+                    shutil.rmtree(cropped_dir, ignore_errors=True)
+                cropped_dir.mkdir(parents=True, exist_ok=True)
+                box = (mx, my, W - mx, H - my)
+
+                def _crop_one(src: Path) -> None:
+                    with Image.open(src) as im:
+                        im.crop(box).save(cropped_dir / src.name)
+
+                with ThreadPoolExecutor(max_workers=min(int(args.threads), 12)) as ex:
+                    list(ex.map(_crop_one, img_files))
+                os.rename(undist_imgs_dir, orig_backup)
+                os.rename(cropped_dir, undist_imgs_dir)
+                swapped = True
+
+    try:
+        docker_run(
+            args.docker_image,
+            workspace,
+            common_odm_flags + [
+                "--skip-3dmodel",
+                "--rerun-from", "mvs_texturing",
+                "--max-concurrency", str(args.tex_threads),
+            ],
+            gpus=True,
+            memory=args.docker_memory,
+            log_path=os.path.join(workspace, "odm_tex_ortho_m20.log"),
+        )
+    finally:
+        if swapped and orig_backup.is_dir():
+            if undist_imgs_dir.exists():
+                shutil.rmtree(undist_imgs_dir, ignore_errors=True)
+            os.rename(orig_backup, undist_imgs_dir)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -1012,7 +1099,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=4096,
         help="Target sheet dimension for Tier 2C lossless UV atlas repacking (default: 4096)",
     )
-    ap.add_argument("--sub-scene-area", type=int, default=120000)
+    ap.add_argument("--sub-scene-area", type=int, default=0)
     ap.add_argument("--mesh-octree-depth", type=int, default=12)
     ap.add_argument("--mesh-size", type=int, default=2000000)
     ap.add_argument("--orthophoto-resolution", type=float, default=5.0)
@@ -1179,9 +1266,15 @@ def main(argv: Sequence[str] | None = None):
             tracks_cmd = f"{osfm_bin} create_tracks /datasets/odm_input/opensfm"
             recon_cmd = f"{osfm_bin} reconstruct /datasets/odm_input/opensfm"
 
-        # 2a & 2b: Feature detection + VLAD codebook
+        # 2a, 2a5 (post-detect propeller+horizon ROI mask), & 2b: Feature detection + VLAD codebook
         for sub_name, sub_cmd, sub_gpu in (
             ("2a_detect_features", f"{osfm_bin} detect_features /datasets/odm_input/opensfm", False),
+            (
+                "2a5_filter_features",
+                f"python3 /runner/filter_opensfm_features.py "
+                f"--opensfm-dir /datasets/odm_input/opensfm --threads {args.threads}",
+                False,
+            ),
             (
                 "2b_build_vlad_codebook",
                 "python3 /runner/build_vlad_codebook.py --features-dir /datasets/odm_input/opensfm/features --output /datasets/sift_vlad_64.npz --clusters 64 --seed 42",
@@ -1520,20 +1613,16 @@ def main(argv: Sequence[str] | None = None):
             timings["7b1_3d_texturing"] = round(time.time() - t_tex3d, 2)
             save_timings(workspace, timings)
 
-            # 8d: ODM 2.5D texturing -> odm_georeferencing (LAZ) -> odm_dem -> 5cm odm_orthophoto
-            # Verified in ODM 3.6.1: --skip-3dmodel never touches odm_texturing/odm_textured_model_geo.obj.
+        # 8d: ODM 2.5D texturing -> odm_georeferencing (LAZ) -> odm_dem -> 5cm odm_orthophoto
+        # Verified in ODM 3.6.1: --skip-3dmodel never touches odm_texturing/odm_textured_model_geo.obj.
+        # Symmetrically crop any curved undistortion black borders during 2.5D texturing (preserves exact
+        # NVM principal point (W/2, H/2) & focal length while preventing black border bleed in orthophoto).
             t1 = time.time()
-            docker_run(
-                args.docker_image,
-                workspace,
-                common_odm_flags + [
-                    "--skip-3dmodel",
-                    "--rerun-from", "mvs_texturing",
-                    "--max-concurrency", str(args.tex_threads),
-                ],
-                gpus=True,
-                memory=args.docker_memory,
-                log_path=os.path.join(workspace, "odm_tex_ortho_m20.log"),
+            _run_stage8d_with_clean_ortho_views(
+                workspace=workspace,
+                odm_input=odm_input,
+                args=args,
+                common_odm_flags=common_odm_flags,
             )
             timings["7b2_25d_georef_ortho"] = round(time.time() - t1, 2)
             save_timings(workspace, timings)

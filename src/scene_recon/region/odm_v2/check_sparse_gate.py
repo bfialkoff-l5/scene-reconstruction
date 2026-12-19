@@ -266,6 +266,12 @@ def evaluate_sparse_gate(
     max_sky_3d_points_pct: float = 0.1,
     max_flight_dz_std_m: float = 1.5,
     min_flight_shots_for_dz: int = 5,
+    per_flight_dtm_z_spread_m: float | None = None,
+    max_per_flight_dtm_z_spread_m: float = 1.5,
+    intrinsics_pp_drift_px: float | None = None,
+    max_intrinsics_pp_drift_px: float = 30.0,
+    max_abs_tangential: float | None = None,
+    max_allowed_tangential: float = 0.003,
 ) -> dict[str, Any]:
     """Evaluate hard Stage-1 sparse reconstruction safety gates."""
     failed: list[str] = []
@@ -315,6 +321,19 @@ def evaluate_sparse_gate(
             f"flights={flagged_dz_flights})"
         )
 
+    if per_flight_dtm_z_spread_m is not None and float(per_flight_dtm_z_spread_m) > float(max_per_flight_dtm_z_spread_m):
+        failed.append(
+            f"per_flight_dtm_z_spread_m ({float(per_flight_dtm_z_spread_m):.3f}m > {max_per_flight_dtm_z_spread_m:.2f}m)"
+        )
+    if intrinsics_pp_drift_px is not None and float(intrinsics_pp_drift_px) > float(max_intrinsics_pp_drift_px):
+        failed.append(
+            f"intrinsics_pp_drift_px ({float(intrinsics_pp_drift_px):.2f}px > {max_intrinsics_pp_drift_px:.1f}px)"
+        )
+    if max_abs_tangential is not None and float(max_abs_tangential) > float(max_allowed_tangential):
+        failed.append(
+            f"max_abs_tangential ({float(max_abs_tangential):.5f} > {max_allowed_tangential:.4f})"
+        )
+
     return {
         "passed": len(failed) == 0,
         "failed_checks": failed,
@@ -328,6 +347,9 @@ def evaluate_sparse_gate(
             "max_flight_dZ_std": max_fl_dz_std,
             "median_flight_dZ_std": med_fl_dz_std,
             "flagged_dZ_std_flights": flagged_dz_flights,
+            "per_flight_dtm_z_spread_m": round(float(per_flight_dtm_z_spread_m), 3) if per_flight_dtm_z_spread_m is not None else None,
+            "intrinsics_pp_drift_px": round(float(intrinsics_pp_drift_px), 3) if intrinsics_pp_drift_px is not None else None,
+            "max_abs_tangential": round(float(max_abs_tangential), 6) if max_abs_tangential is not None else None,
         },
         "thresholds": {
             "max_sky_pointing_shots": 0,
@@ -335,6 +357,9 @@ def evaluate_sparse_gate(
             "max_severe_roll_fraction": float(max_severe_roll_fraction),
             "max_sky_3d_points_pct": float(max_sky_3d_points_pct),
             "max_flight_dZ_std_m": float(max_flight_dz_std_m),
+            "max_per_flight_dtm_z_spread_m": float(max_per_flight_dtm_z_spread_m),
+            "max_intrinsics_pp_drift_px": float(max_intrinsics_pp_drift_px),
+            "max_allowed_tangential": float(max_allowed_tangential),
         },
     }
 
@@ -588,6 +613,22 @@ def main():
         f"radial dome (<=Q25[{q25:.0f}m] - >=Q75[{q75:.0f}m]) = {dome_vs_gps:+.3f}m"
     )
 
+    # Compute intrinsics drift vs precal seed (preferred, since lab_seed can be offset 40-70 px from true sensor center)
+    precal_cam_path = os.path.join(os.path.dirname(os.path.abspath(args.odm_input)), "cameras.precal.json")
+    pp_drift_px = None
+    pp_ref_source = None
+    if os.path.isfile(precal_cam_path):
+        try:
+            with open(precal_cam_path, "r") as pf:
+                precal_cams = json.load(pf)
+            if cid in precal_cams:
+                precal_px = cam_to_px_dict(precal_cams[cid])
+                pp_drift_px = float(max(abs(cam_conv_px["cx_px"] - precal_px["cx_px"]), abs(cam_conv_px["cy_px"] - precal_px["cy_px"])))
+                pp_ref_source = "precal"
+        except Exception:
+            pass
+    max_abs_p = float(max(abs(cam_conv_px.get("p1", 0.0)), abs(cam_conv_px.get("p2", 0.0))))
+
     gate_result = evaluate_sparse_gate(
         registered_shots=len(shots),
         orientations=orientations,
@@ -596,7 +637,11 @@ def main():
         max_severe_roll_fraction=args.max_severe_roll_fraction,
         max_sky_3d_points_pct=args.max_sky_3d_points_pct,
         max_flight_dz_std_m=args.max_flight_dz_std,
+        per_flight_dtm_z_spread_m=inter_flight_dz_spread,
+        intrinsics_pp_drift_px=pp_drift_px,
+        max_abs_tangential=max_abs_p,
     )
+    gate_result["metrics"]["intrinsics_pp_ref"] = pp_ref_source
     overall_gps["max_flight_dZ_std"] = gate_result["metrics"]["max_flight_dZ_std"]
     overall_gps["median_flight_dZ_std"] = gate_result["metrics"]["median_flight_dZ_std"]
     overall_gps["flagged_dZ_std_flights"] = gate_result["metrics"]["flagged_dZ_std_flights"]

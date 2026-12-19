@@ -36,6 +36,7 @@ from scipy.sparse import csr_matrix, diags
 from .texrecon_datacost import (
     DEFAULT_RENDER_IMAGE,
     apply_propeller_soft_mask,
+    compute_undistort_valid_mask,
     parse_nvm_cameras,
     read_ply_mesh,
 )
@@ -464,6 +465,32 @@ def run_worker(args: argparse.Namespace) -> dict[str, Any]:
         flush=True,
     )
 
+    cam_json_cand = next(
+        (
+            p
+            for p in [
+                undist_dir.parent.parent / "cameras.json",
+                undist_dir.parent / "camera_models.json",
+                undist_dir.parent.parent.parent / "cameras.json",
+            ]
+            if p.is_file()
+        ),
+        None,
+    )
+    valid_mask_2d, _bdist, rad_border_stats = compute_undistort_valid_mask(
+        [undist_dir / c["rel_path"] for c in cams],
+        W,
+        H,
+        cameras_json=cam_json_cand,
+        erosion_px=10,
+        n_sample=8,
+    )
+    print(
+        f"[radnorm] Undistort 2D valid mask ({rad_border_stats['source']}): "
+        f"pure-blk T/B/L/R={rad_border_stats['pure_black_tblr_px']}, valid={rad_border_stats['eroded_valid_pct']}%",
+        flush=True,
+    )
+
     ctx = moderngl.create_standalone_context(backend="egl", require=330)
     prog = ctx.program(
         vertex_shader="""#version 330 core
@@ -605,6 +632,7 @@ def run_worker(args: argparse.Namespace) -> dict[str, Any]:
                 prop_tr_x=args.prop_tr_x,
                 prop_tr_y=args.prop_tr_y,
                 bottom_margin=args.bottom_margin,
+                valid_mask_2d=valid_mask_2d,
             )
             keep = ~masked
             if not np.any(keep):
