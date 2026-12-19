@@ -393,11 +393,17 @@ def filter_ply_by_camera_ceiling(
     cam_centers_xyz: np.ndarray,
     *,
     ceiling_margin_m: float = 10.0,
+    max_xy_pad_m: float = 350.0,
     chunk_size: int = 4_000_000,
 ) -> dict[str, Any]:
-    """Strip dense points above `local_cam_z(x, y) - ceiling_margin_m` in-place via chunked memmap I/O.
+    """Strip dense points above `local_cam_z(x, y) - ceiling_margin_m` and far-horizon XY specks in-place.
 
-    Preserves all binary PLY properties bit-for-bit. When zero points violate the ceiling, returns
+    Points outside `[cam_x_min - max_xy_pad_m, cam_x_max + max_xy_pad_m]` ×
+    `[cam_y_min - max_xy_pad_m, cam_y_max + max_xy_pad_m]` (when `max_xy_pad_m > 0`) are
+    stripped in the same streaming chunk pass so distant horizon outliers cannot bloat
+    `odm_25dmeshing`'s `mesh_dsm.tif` under relaxed `--pc-filter` thresholds.
+
+    Preserves all binary PLY properties bit-for-bit. When zero points violate either bound, returns
     immediately without rewriting the file.
     """
     t0 = time.monotonic()
@@ -406,18 +412,30 @@ def filter_ply_by_camera_ceiling(
     n_tot = info["vertex_count"]
     v_dt = info["vertex_dtype"]
     offset = info["data_offset"]
-    if n_tot == 0 or len(cam_centers_xyz) == 0 or ceiling_margin_m <= 0.0:
+    if n_tot == 0 or len(cam_centers_xyz) == 0 or (ceiling_margin_m <= 0.0 and max_xy_pad_m <= 0.0):
         return {
             "applied": False,
             "n_before": n_tot,
             "n_after": n_tot,
             "ceiling_stripped_pts": 0,
+            "xy_stripped_pts": 0,
             "ceiling_stripped_pct": 0.0,
             "runtime_sec": round(time.monotonic() - t0, 2),
         }
 
     mm = np.memmap(p, dtype=v_dt, mode="r", offset=offset, shape=(n_tot,))
     try:
+        cam_x_min = float(cam_centers_xyz[:, 0].min())
+        cam_x_max = float(cam_centers_xyz[:, 0].max())
+        cam_y_min = float(cam_centers_xyz[:, 1].min())
+        cam_y_max = float(cam_centers_xyz[:, 1].max())
+        xy_pad = float(max_xy_pad_m)
+        use_xy_guard = xy_pad > 0.0
+        xy_lo_x = cam_x_min - xy_pad
+        xy_hi_x = cam_x_max + xy_pad
+        xy_lo_y = cam_y_min - xy_pad
+        xy_hi_y = cam_y_max + xy_pad
+
         # Fast XY bounds from strided sample (<= 200k points)
         stride = max(1, n_tot // 200_000)
         samp = np.asarray(mm[::stride])
@@ -428,8 +446,8 @@ def filter_ply_by_camera_ceiling(
             x_min, x_max = float(np.percentile(sx[fin], 0.1)), float(np.percentile(sx[fin], 99.9))
             y_min, y_max = float(np.percentile(sy[fin], 0.1)), float(np.percentile(sy[fin], 99.9))
         else:
-            x_min, x_max = float(cam_centers_xyz[:, 0].min()), float(cam_centers_xyz[:, 0].max())
-            y_min, y_max = float(cam_centers_xyz[:, 1].min()), float(cam_centers_xyz[:, 1].max())
+            x_min, x_max = cam_x_min, cam_x_max
+            y_min, y_max = cam_y_min, cam_y_max
 
         cam_grid = build_camera_ceiling_grid(
             cam_centers_xyz,
@@ -441,12 +459,26 @@ def filter_ply_by_camera_ceiling(
 
         # Pass 1: count kept vertices without writing
         margin = float(ceiling_margin_m)
+        use_z_guard = margin > 0.0
         n_kept = 0
+        n_z_stripped = 0
+        n_xy_stripped = 0
         for start in range(0, n_tot, chunk_size):
             end = min(n_tot, start + chunk_size)
             ch = np.asarray(mm[start:end])
-            cz = sample_camera_ceiling(cam_grid, ch["x"], ch["y"])
-            keep = np.isfinite(ch["z"]) & (ch["z"] <= (cz - margin))
+            cx = ch["x"]
+            cy = ch["y"]
+            cz_pt = ch["z"]
+            keep = np.isfinite(cx) & np.isfinite(cy) & np.isfinite(cz_pt)
+            if use_z_guard:
+                cz_ceil = sample_camera_ceiling(cam_grid, cx, cy)
+                ok_z = cz_pt <= (cz_ceil - margin)
+                n_z_stripped += int(np.count_nonzero(keep & ~ok_z))
+                keep &= ok_z
+            if use_xy_guard:
+                ok_xy = (cx >= xy_lo_x) & (cx <= xy_hi_x) & (cy >= xy_lo_y) & (cy <= xy_hi_y)
+                n_xy_stripped += int(np.count_nonzero(keep & ~ok_xy))
+                keep &= ok_xy
             n_kept += int(np.count_nonzero(keep))
 
         n_stripped = n_tot - n_kept
@@ -458,6 +490,7 @@ def filter_ply_by_camera_ceiling(
                 "n_before": n_tot,
                 "n_after": n_tot,
                 "ceiling_stripped_pts": 0,
+                "xy_stripped_pts": 0,
                 "ceiling_stripped_pct": 0.0,
                 "cam_z_median": cam_grid["cam_z_median"],
                 "runtime_sec": round(time.monotonic() - t0, 2),
@@ -466,7 +499,7 @@ def filter_ply_by_camera_ceiling(
         # Safety guard against coordinate-frame mismatch wiping an entire cloud
         if n_kept < max(1, int(0.05 * n_tot)):
             print(
-                f"[{ts()}] WARNING: Camera ceiling filter would strip {pct:.2f}% ({n_stripped:,}/{n_tot:,}) "
+                f"[{ts()}] WARNING: Camera ceiling/XY filter would strip {pct:.2f}% ({n_stripped:,}/{n_tot:,}) "
                 f"of {p.name}; refusing to strip (possible coordinate frame mismatch).",
                 flush=True,
             )
@@ -476,6 +509,7 @@ def filter_ply_by_camera_ceiling(
                 "n_before": n_tot,
                 "n_after": n_tot,
                 "ceiling_stripped_pts": 0,
+                "xy_stripped_pts": 0,
                 "ceiling_stripped_pct": 0.0,
                 "cam_z_median": cam_grid["cam_z_median"],
                 "runtime_sec": round(time.monotonic() - t0, 2),
@@ -496,8 +530,15 @@ def filter_ply_by_camera_ceiling(
             for start in range(0, n_tot, chunk_size):
                 end = min(n_tot, start + chunk_size)
                 ch = np.asarray(mm[start:end])
-                cz = sample_camera_ceiling(cam_grid, ch["x"], ch["y"])
-                keep = np.isfinite(ch["z"]) & (ch["z"] <= (cz - margin))
+                cx = ch["x"]
+                cy = ch["y"]
+                cz_pt = ch["z"]
+                keep = np.isfinite(cx) & np.isfinite(cy) & np.isfinite(cz_pt)
+                if use_z_guard:
+                    cz_ceil = sample_camera_ceiling(cam_grid, cx, cy)
+                    keep &= cz_pt <= (cz_ceil - margin)
+                if use_xy_guard:
+                    keep &= (cx >= xy_lo_x) & (cx <= xy_hi_x) & (cy >= xy_lo_y) & (cy <= xy_hi_y)
                 if np.any(keep):
                     ch[keep].tofile(out_fp)
     finally:
@@ -510,6 +551,8 @@ def filter_ply_by_camera_ceiling(
         "n_before": n_tot,
         "n_after": n_kept,
         "ceiling_stripped_pts": int(n_stripped),
+        "z_stripped_pts": int(n_z_stripped),
+        "xy_stripped_pts": int(n_xy_stripped),
         "ceiling_stripped_pct": round(pct, 4),
         "cam_z_median": cam_grid["cam_z_median"],
         "runtime_sec": round(time.monotonic() - t0, 2),

@@ -257,3 +257,36 @@ def test_runner_pc_filter_default_and_stage8_stage10_wiring(tmp_path: Path, monk
     prov = json.loads((odm_in / "provenance.json").read_text(encoding="utf-8"))
     assert prov["dense_mesh_recipe"]["pc_filter"] == pytest.approx(15.0)
     assert "-fpc15-" in prov["cloud_role"]
+
+
+def test_camera_ceiling_filter_strips_far_horizon_xy_specks(tmp_path: Path) -> None:
+    """Far-horizon XY specks (> max_xy_pad_m outside camera bbox) must be stripped so
+    `odm_25dmeshing` never bloats `mesh_dsm.tif` under relaxed `--pc-filter 15.0`."""
+    from scene_recon.region.odm_v2.run_openmvs_dense import filter_ply_by_camera_ceiling
+
+    rng = np.random.default_rng(7)
+    cams = np.column_stack([
+        rng.uniform(-100.0, 100.0, size=40),
+        rng.uniform(-100.0, 100.0, size=40),
+        np.full(40, 100.0),
+    ])
+    good = np.column_stack([
+        rng.uniform(-150.0, 150.0, size=500),
+        rng.uniform(-150.0, 150.0, size=500),
+        rng.uniform(10.0, 20.0, size=500),
+    ])
+    sky = np.array([[0.0, 0.0, 120.0], [10.0, -10.0, 95.0]])
+    far_horizon = np.array([[900.0, 950.0, 15.0], [-700.0, 10.0, 14.0], [0.0, -800.0, 16.0]])
+    pts = np.vstack([good, sky, far_horizon])
+
+    ply_path = tmp_path / "scene_dense.ply"
+    _write_binary_ply_points(ply_path, pts)
+
+    res = filter_ply_by_camera_ceiling(ply_path, cams, ceiling_margin_m=10.0, max_xy_pad_m=350.0)
+    assert res["applied"] is True
+    assert res["rewrote_file"] is True
+    assert res["n_before"] == len(pts)
+    assert res["n_after"] == len(good)
+    assert res["z_stripped_pts"] == len(sky)
+    assert res["xy_stripped_pts"] == len(far_horizon)
+
