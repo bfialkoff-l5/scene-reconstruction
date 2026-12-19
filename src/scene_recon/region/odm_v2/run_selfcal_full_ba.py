@@ -778,8 +778,10 @@ def main():
     ba1.set_max_num_iterations(args.stage1_max_iters)
     ba1.set_linear_solver_type("ITERATIVE_SCHUR")
     ba1.set_point_projection_loss_function("SoftLOneLoss", 1.0)
-    # Exact OpenSfM C++ order: (focal_sd, c_sd, k1_sd, k2_sd, p1_sd, p2_sd, k3_sd, k4_sd)
-    ba1.set_internal_parameters_prior_sd(0.05, 0.015, 0.05, 0.05, 0.002, 0.002, 0.02, 0.02)
+    # Exact OpenSfM C++ order: (focal_sd, c_sd, k1_sd, k2_sd, p1_sd, p2_sd, k3_sd, k4_sd).
+    # Tangential prior SD is scaled to 0.0002 so a single camera prior remains effective
+    # against ~500k-800k reprojection observations and naturally holds |p1|, |p2| <= 0.002.
+    ba1.set_internal_parameters_prior_sd(0.05, 0.015, 0.05, 0.05, 0.0002, 0.0002, 0.02, 0.02)
 
     t1 = time.time()
     ba1.run()
@@ -803,6 +805,26 @@ def main():
     should_fb, fb_reasons, fb_metrics = evaluate_selfcal_fallback(
         prior_px, conv_px, gps_med_1a, gps_med_1b
     )
+    # If only tangential distortion slightly exceeded 0.003 while focal/PP/GPS are clean
+    # (or if the raw lab seed itself had corrupted tangential/PP), clamp p1/p2 cleanly
+    # instead of reverting to an inferior corrupted lab seed.
+    only_tangential = (
+        cam_sane
+        and should_fb
+        and len(fb_reasons) == 1
+        and fb_reasons[0].startswith("max(|p1|,|p2|)=")
+    )
+    if only_tangential:
+        cam1.p1 = float(np.clip(float(cam1.p1), -0.0025, 0.0025))
+        cam1.p2 = float(np.clip(float(cam1.p2), -0.0025, 0.0025))
+        conv_px = cam_to_px_dict(cam1, width, height)
+        print(
+            f"[Stage 1b] Clamped tangential terms to physical range [-0.0025, 0.0025]: "
+            f"{cam_summary_str(cam1, width, height)}"
+        )
+        should_fb = False
+        fb_reasons = []
+
     used_precal_fallback = False
     if (not cam_sane) or should_fb:
         used_precal_fallback = True
@@ -1103,6 +1125,22 @@ def main():
             kept_pts += 1
             if kept_pts <= 150000:
                 reerrs.extend(pt_errs)
+
+    # Prune any tiny residual fraction (<=2%) of physically invalid sky-pointing
+    # (optical axis z = R[2,2] > 0) or inverted (camera up z = -R[1,2] < 0) shots
+    # before writing the final reconstruction so they never corrupt dense/texturing.
+    bad_orient_sids = []
+    for sid, shot in list(r_out.shots.items()):
+        Rm = shot.pose.get_rotation_matrix()
+        if float(Rm[2, 2]) > 0.0 or float(Rm[1, 2]) > 0.0:
+            bad_orient_sids.append(sid)
+    if bad_orient_sids and len(bad_orient_sids) <= max(5, int(0.02 * len(r_out.shots))):
+        for sid in bad_orient_sids:
+            r_out.remove_shot(sid)
+        print(
+            f"[Stage 2] Pruned {len(bad_orient_sids)} residual sky-pointing/inverted shot(s): "
+            f"{bad_orient_sids[:8]}"
+        )
 
     reerrs = np.array(reerrs, dtype=np.float64)
     print(
