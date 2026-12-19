@@ -26,6 +26,10 @@ from typing import Any, Mapping, Optional, Sequence, Tuple
 
 DEFAULT_REVIEW_DIR = "/home/ubuntu/recon-review"
 DEFAULT_RENDER_IMAGE = "scene-recon-render:c270950ee59a3ffabeac51a8"
+DEFAULT_FAST_VIEWER_CACHE = "/home/ubuntu/recon-viewer-cache"
+DEFAULT_FAST_VIEWER_TMP = "/opt/dlami/nvme/fast-viewer-tmp"
+DEFAULT_FAST_VIEWER_IMAGE = "recon-fast-viewer:latest"
+DEFAULT_FAST_VIEWER_URL = "http://localhost:8080"
 
 
 def find_repo_synthetic_flights_cli() -> Optional[Path]:
@@ -699,3 +703,200 @@ def publish_workspace_to_review_viewer(
             spec_path.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def publish_workspace_to_fast_viewer(
+    workspace: Path,
+    site: str,
+    *,
+    cache_dir: Path | str = DEFAULT_FAST_VIEWER_CACHE,
+    tmp_dir: Path | str = DEFAULT_FAST_VIEWER_TMP,
+    variant: str = "odm_v2_main",
+    label: str = "",
+    site_label: Optional[str] = None,
+    reference_ortho_gpkg: Path | str | None = None,
+    viewer_image: str = DEFAULT_FAST_VIEWER_IMAGE,
+    viewer_url_base: str = DEFAULT_FAST_VIEWER_URL,
+    threads: int = 8,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Pack and publish a workspace directly into Recon Viewer v2 (`:8080`) streaming cache.
+
+    Produces PMTiles (2D ortho + optional reference ortho) and OGC 3D Tiles 1.1 HLOD
+    (Meshopt + Basis Universal KTX2) under `<cache_dir>/sites/<site>/variants/<variant>/`.
+    Uses `mesh_sha256` from `odm_input/provenance.json` for fast idempotent skips, and
+    never copies raw OBJ/PNG/LAZ/TIF/MP4 source assets into the cache directory.
+    """
+    ws = Path(workspace).resolve()
+    odm_input = ws / "odm_input"
+    cache_root = Path(cache_dir).resolve()
+    tmp_root = Path(tmp_dir).resolve()
+    cache_root.mkdir(parents=True, exist_ok=True)
+    tmp_root.mkdir(parents=True, exist_ok=True)
+
+    variant_key = _slugify_variant(variant)
+    raw_label = label.strip() or f"ODM v2 Main ({variant_key})"
+    display_label = format_review_label_with_atlas_count(raw_label, ws)
+    s_label = site_label or site.capitalize()
+
+    viewer_url = f"{viewer_url_base.rstrip('/')}/#site={site}&variant={variant_key}&view=ortho"
+    result: dict[str, Any] = {
+        "status": "completed",
+        "backend": "fast",
+        "site": site,
+        "variant": variant_key,
+        "label": display_label,
+        "cache_dir": str(cache_root),
+        "viewer_url": viewer_url,
+    }
+
+    prov_path = odm_input / "provenance.json"
+    mesh_sha = ""
+    if prov_path.is_file():
+        try:
+            mesh_sha = str(json.loads(prov_path.read_text(encoding="utf-8")).get("mesh_sha256") or "")
+        except Exception:
+            mesh_sha = ""
+
+    manifest_path = cache_root / "sites" / site / "variants" / variant_key / "manifest.json"
+    if not force and mesh_sha and manifest_path.is_file():
+        try:
+            existing = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if existing.get("mesh_sha256") == mesh_sha:
+                # Refresh display label if needed without re-encoding tiles
+                if existing.get("label") != display_label:
+                    existing["label"] = display_label
+                    manifest_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+                result["status"] = "already_packed"
+                result["mesh_sha256"] = mesh_sha
+                result["manifest"] = str(manifest_path)
+                return result
+        except Exception:
+            pass
+
+    cmd = [
+        "docker", "run", "--rm",
+        "-v", f"{cache_root}:/cache",
+        "-v", f"{tmp_root}:/tmp-work",
+        "-v", f"{ws}:/workspace:ro",
+    ]
+    ref_container_path: Optional[str] = None
+    if reference_ortho_gpkg:
+        ref_p = Path(reference_ortho_gpkg).resolve()
+        if ref_p.is_file():
+            cmd += ["-v", f"{ref_p.parent}:/ref-src:ro"]
+            ref_container_path = f"/ref-src/{ref_p.name}"
+
+    cmd += [
+        viewer_image,
+        "python3", "/app/packer/pack.py",
+        "--cache-dir", "/cache",
+        "--tmp-dir", "/tmp-work",
+        "--threads", str(max(1, int(threads))),
+        "workspace",
+        "--workspace", "/workspace",
+        "--site", site,
+        "--site-label", s_label,
+        "--variant", variant_key,
+        "--label", display_label,
+    ]
+    if ref_container_path:
+        cmd += ["--reference-ortho", ref_container_path]
+    if force:
+        cmd += ["--force"]
+
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0 and "permission denied" in (proc.stderr or "").lower():
+        proc = subprocess.run(["sudo", *cmd], capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Fast viewer pack failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+
+    pack_res = _parse_trailing_json(proc.stdout, {"status": "packed"})
+    result["pack"] = pack_res
+    result["mesh_sha256"] = mesh_sha
+    result["manifest"] = str(manifest_path)
+    return result
+
+
+def publish_workspace(
+    workspace: Path,
+    site: str,
+    *,
+    viewer_backend: str = "webodm",
+    review_dir: Path | str = DEFAULT_REVIEW_DIR,
+    fast_viewer_cache: Path | str = DEFAULT_FAST_VIEWER_CACHE,
+    fast_viewer_tmp: Path | str = DEFAULT_FAST_VIEWER_TMP,
+    variant: str = "odm_v2_main",
+    label: str = "",
+    site_label: Optional[str] = None,
+    publish_videos: bool = True,
+    reference_ortho_gpkg: Path | str | None = None,
+    threads: int = 8,
+    force_fast: bool = False,
+) -> dict[str, Any]:
+    """Dispatch Stage 13 publishing to `webodm`, `fast`, or `both` viewer backends."""
+    backend = (viewer_backend or "webodm").strip().lower()
+    if backend not in ("webodm", "fast", "both"):
+        raise ValueError(f"Unsupported viewer_backend: {viewer_backend!r} (expected 'webodm', 'fast', or 'both')")
+
+    if backend == "webodm":
+        return publish_workspace_to_review_viewer(
+            workspace,
+            site,
+            review_dir=review_dir,
+            variant=variant,
+            label=label,
+            site_label=site_label,
+            publish_videos=publish_videos,
+            reference_ortho_gpkg=reference_ortho_gpkg,
+        )
+
+    if backend == "fast":
+        return publish_workspace_to_fast_viewer(
+            workspace,
+            site,
+            cache_dir=fast_viewer_cache,
+            tmp_dir=fast_viewer_tmp,
+            variant=variant,
+            label=label,
+            site_label=site_label,
+            reference_ortho_gpkg=reference_ortho_gpkg,
+            threads=threads,
+            force=force_fast,
+        )
+
+    webodm_res = publish_workspace_to_review_viewer(
+        workspace,
+        site,
+        review_dir=review_dir,
+        variant=variant,
+        label=label,
+        site_label=site_label,
+        publish_videos=publish_videos,
+        reference_ortho_gpkg=reference_ortho_gpkg,
+    )
+    fast_res = publish_workspace_to_fast_viewer(
+        workspace,
+        site,
+        cache_dir=fast_viewer_cache,
+        tmp_dir=fast_viewer_tmp,
+        variant=variant,
+        label=label,
+        site_label=site_label,
+        reference_ortho_gpkg=reference_ortho_gpkg,
+        threads=threads,
+        force=force_fast,
+    )
+    return {
+        "status": "completed",
+        "backend": "both",
+        "site": site,
+        "variant": fast_res.get("variant") or webodm_res.get("variant"),
+        "label": fast_res.get("label") or webodm_res.get("label"),
+        "webodm": webodm_res,
+        "fast": fast_res,
+        "viewer_url": fast_res.get("viewer_url"),
+        "webodm_url": webodm_res.get("viewer_url"),
+    }

@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reconstruction review · Fast Viewer v2</title>
+</head>
+<body>
+  <header>
+    <strong>Recon Review <span class="badge-v2">v2</span></strong>
+    <nav class="site-nav" aria-label="Site navigation">
+      <button id="previous-site" title="Previous site (←)" aria-label="Previous site">←</button>
+      <select id="site" aria-label="Site"></select>
+      <button id="next-site" title="Next site (→)" aria-label="Next site">→</button>
+    </nav>
+    <select id="variant" aria-label="Reconstruction"></select>
+    <nav id="views" aria-label="View">
+      <button data-view="ortho" aria-pressed="true">Ortho</button>
+      <button data-view="pointcloud" aria-pressed="false">Point cloud</button>
+      <button data-view="mesh" aria-pressed="false">Mesh</button>
+      <button data-view="flights" id="flights-tab" aria-pressed="false" hidden>Flights</button>
+    </nav>
+    <label id="reference-option"><input id="reference" type="checkbox" checked> Reference ortho</label>
+    <button id="swipe-toggle" class="tool-btn" type="button" aria-pressed="false" title="Toggle Side-by-Side Swipe">Swipe</button>
+    <label id="native-material" hidden>Mesh texture <select id="material-picker" aria-label="Native texture material"><option value="">Standard</option></select></label>
+    <a id="native" target="_blank" rel="noopener">Open in WebODM ↗</a>
+  </header>
+
+  <main>
+    <!-- 2D Ortho View -->
+    <section id="ortho-view" class="stage-view">
+      <div id="ortho-map-base" class="map-layer-host"></div>
+      <div id="ortho-map-swipe" class="map-layer-host" hidden></div>
+      <div id="swipe-divider" hidden>
+        <div class="swipe-handle" title="Drag to compare Reference vs Reconstruction">⇔</div>
+      </div>
+
+      <!-- Floating 2D Tools Panel -->
+      <div id="ortho-toolbar" class="floating-toolbar">
+        <button id="ortho-zoom-recon" type="button" title="Zoom to reconstruction footprint">Fit recon</button>
+        <button id="ortho-layers-btn" type="button" aria-pressed="false">Layers</button>
+        <button id="ortho-measure-dist" type="button" aria-pressed="false">Measure dist</button>
+        <button id="ortho-measure-area" type="button" aria-pressed="false">Measure area</button>
+        <button id="ortho-measure-clear" type="button" hidden>Clear</button>
+        <select id="unit-select-2d" aria-label="Units">
+          <option value="metric">m / ha</option>
+          <option value="imperial">ft / ac</option>
+        </select>
+      </div>
+
+      <div id="ortho-layers-panel" class="floating-panel" hidden>
+        <div class="panel-title"><span>Map Layers</span><button id="ortho-layers-close" type="button">×</button></div>
+        <div class="layer-row">
+          <label><input id="layer-toggle-recon" type="checkbox" checked> Reconstruction ortho</label>
+          <button id="layer-zoom-recon" type="button" class="mini-btn">Zoom</button>
+        </div>
+        <div class="layer-row">
+          <label><input id="layer-toggle-ref" type="checkbox" checked> Reference ortho</label>
+          <button id="layer-zoom-ref" type="button" class="mini-btn">Zoom</button>
+        </div>
+        <div class="layer-meta" id="ortho-layer-meta"></div>
+      </div>
+
+      <div id="ortho-measure-readout" class="readout-badge" hidden></div>
+      <div id="ortho-coords" class="coords-badge">—</div>
+
+      <label id="ortho-opacity-control">
+        Reconstruction opacity
+        <input id="ortho-opacity" aria-label="Reconstruction opacity" type="range" min="0" max="100" step="1" value="100">
+        <output id="ortho-opacity-value">100%</output>
+      </label>
+    </section>
+
+    <!-- Shared 3D WebGL View (Mesh + Point Cloud in ONE Canvas) -->
+    <section id="scene3d-view" class="stage-view" hidden>
+      <div id="scene3d-canvas-host"></div>
+
+      <div id="scene3d-toolbar" class="floating-toolbar">
+        <button id="btn-3d-reset" type="button" title="Reset camera to site overview">Reset view</button>
+        <button id="btn-3d-nav" type="button" aria-pressed="false" title="Toggle Orbit / WASD Flight mode">Orbit</button>
+        <button id="btn-3d-panel" type="button" aria-pressed="false">3D Controls</button>
+        <button id="btn-3d-cameras" type="button" aria-pressed="false" hidden>Cameras</button>
+        <button id="btn-3d-dist" type="button" aria-pressed="false">Dist</button>
+        <button id="btn-3d-height" type="button" aria-pressed="false">Height</button>
+        <button id="btn-3d-area" type="button" aria-pressed="false">Area</button>
+        <button id="btn-3d-profile" type="button" aria-pressed="false">Profile</button>
+        <button id="btn-3d-clip" type="button" aria-pressed="false">Clip</button>
+        <button id="btn-3d-clear" type="button" hidden>Clear</button>
+      </div>
+
+      <aside id="scene3d-panel" class="floating-panel scene3d-drawer" hidden>
+        <div class="panel-title"><span>3D Scene Controls</span><button id="scene3d-panel-close" type="button">×</button></div>
+
+        <div class="ctrl-section" id="pc-controls-section">
+          <div class="ctrl-heading">Point Cloud</div>
+          <label class="ctrl-row"><span>Point budget</span><output id="pc-budget-val">3.0M</output></label>
+          <input id="pc-budget" type="range" min="500000" max="10000000" step="250000" value="3000000">
+          <label class="ctrl-row"><span>Point size</span><output id="pc-size-val">2.0 px</output></label>
+          <input id="pc-size" type="range" min="1" max="6" step="0.5" value="2">
+          <label class="ctrl-row"><span>Color mode</span>
+            <select id="pc-color-mode">
+              <option value="rgb">RGB</option>
+              <option value="elevation">Elevation</option>
+              <option value="classification">Classification</option>
+            </select>
+          </label>
+          <label class="ctrl-row"><span>Point shape</span>
+            <select id="pc-shape">
+              <option value="circle">Circle</option>
+              <option value="square">Square</option>
+            </select>
+          </label>
+          <label class="ctrl-check"><input id="pc-edl" type="checkbox" checked> Eye-Dome Lighting (EDL)</label>
+        </div>
+
+        <div class="ctrl-section" id="mesh-controls-section">
+          <div class="ctrl-heading">3D Textured Mesh</div>
+          <label class="ctrl-row"><span>LOD sharpness (SSE)</span><output id="mesh-sse-val">6 px</output></label>
+          <input id="mesh-sse" type="range" min="1" max="24" step="1" value="6">
+          <label class="ctrl-check"><input id="mesh-wireframe" type="checkbox"> Wireframe overlay</label>
+        </div>
+
+        <div class="ctrl-section" id="cam-controls-section" hidden>
+          <div class="ctrl-heading">Registered Cameras</div>
+          <label class="ctrl-check"><input id="cam-visible" type="checkbox"> Show camera frustums</label>
+          <label class="ctrl-row"><span>Frustum scale</span><output id="cam-scale-val">1.0×</output></label>
+          <input id="cam-scale" type="range" min="0.2" max="4.0" step="0.1" value="1.0">
+        </div>
+
+        <div class="ctrl-section" id="clip-controls-section" hidden>
+          <div class="ctrl-heading">3D Clipping Box</div>
+          <label class="ctrl-check"><input id="clip-enabled" type="checkbox"> Enable clipping box</label>
+          <label class="ctrl-row"><span>X min / max</span><output id="clip-x-val">0–100%</output></label>
+          <div class="dual-range"><input id="clip-xmin" type="range" min="0" max="100" value="0"><input id="clip-xmax" type="range" min="0" max="100" value="100"></div>
+          <label class="ctrl-row"><span>Y min / max</span><output id="clip-y-val">0–100%</output></label>
+          <div class="dual-range"><input id="clip-ymin" type="range" min="0" max="100" value="0"><input id="clip-ymax" type="range" min="0" max="100" value="100"></div>
+          <label class="ctrl-row"><span>Z min / max</span><output id="clip-z-val">0–100%</output></label>
+          <div class="dual-range"><input id="clip-zmin" type="range" min="0" max="100" value="0"><input id="clip-zmax" type="range" min="0" max="100" value="100"></div>
+        </div>
+
+        <div class="ctrl-section">
+          <div class="ctrl-heading">Units & Stats</div>
+          <label class="ctrl-row"><span>Units</span>
+            <select id="unit-select-3d">
+              <option value="metric">Metric (m)</option>
+              <option value="imperial">Imperial (ft)</option>
+            </select>
+          </label>
+          <div id="scene3d-stats" class="stats-box">Ready</div>
+        </div>
+      </aside>
+
+      <div id="scene3d-measure-readout" class="readout-badge" hidden></div>
+
+      <!-- Elevation Profile Drawer -->
+      <div id="profile-panel" class="floating-panel profile-panel" hidden>
+        <div class="panel-title"><span id="profile-title">Elevation Profile</span><button id="profile-close" type="button">×</button></div>
+        <canvas id="profile-canvas" width="520" height="150"></canvas>
+      </div>
+
+      <!-- Camera Image Popup Modal -->
+      <div id="camera-popup" class="floating-panel camera-popup" hidden>
+        <div class="panel-title"><span id="camera-popup-title">Camera</span><button id="camera-popup-close" type="button">×</button></div>
+        <img id="camera-popup-img" alt="Original camera frame">
+        <div id="camera-popup-meta" class="layer-meta"></div>
+      </div>
+
+      <div id="scene3d-hud" class="coords-badge"></div>
+    </section>
+
+    <!-- Synthetic Flights View -->
+    <section id="flights-view" aria-label="Synthetic flight videos" hidden>
+      <div class="flights-stage">
+        <div class="flights-video-wrap" id="flights-video-wrap">
+          <video id="flights-video" controls playsinline preload="metadata"></video>
+          <video id="flights-video-b" controls playsinline preload="metadata" hidden></video>
+        </div>
+        <div class="flights-meta-bar">
+          <div class="flights-meta-text">
+            <div id="flights-meta-title"></div>
+            <div id="flights-meta-sub"></div>
+            <div id="flights-meta-stats"></div>
+          </div>
+          <div class="flights-controls-right">
+            <button id="flights-compare-toggle" type="button" class="tool-btn" aria-pressed="false" title="Side-by-side dual clip compare">Compare 2 clips</button>
+            <div id="flights-speeds" class="flights-speeds" role="group" aria-label="Playback speed">
+              <span>Speed</span>
+              <button type="button" data-rate="0.5" aria-pressed="false">0.5×</button>
+              <button type="button" data-rate="1" aria-pressed="true">1×</button>
+              <button type="button" data-rate="1.5" aria-pressed="false">1.5×</button>
+              <button type="button" data-rate="2" aria-pressed="false">2×</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <aside class="flights-sidebar">
+        <div class="flights-map-panel">
+          <div class="flights-panel-head">
+            <span>Flight path minimap</span>
+            <span id="flights-map-agl"></span>
+          </div>
+          <canvas id="flights-minimap" title="Click on active path to seek"></canvas>
+          <div class="flights-map-foot">
+            <span id="flights-map-time">00:00.0</span>
+            <span>Click path to seek</span>
+          </div>
+        </div>
+        <div id="flights-clips" class="flights-clips"></div>
+      </aside>
+    </section>
+
+    <div id="loading" role="status"><span class="spinner"></span><span id="message">Opening review…</span><button id="retry" hidden>Retry</button></div>
+  </main>
+
+  <footer>
+    <span id="position"></span>
+    <span>← → sites &nbsp; · &nbsp; ↓ next view &nbsp; · &nbsp; ↑ previous view</span>
+    <span id="status" aria-live="polite"></span>
+  </footer>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

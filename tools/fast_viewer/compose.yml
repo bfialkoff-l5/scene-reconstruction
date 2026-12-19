@@ -1,0 +1,28 @@
+name: recon-fast-viewer
+
+services:
+  viewer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: recon-fast-viewer:latest
+    container_name: recon-fast-viewer
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      FAST_VIEWER_CACHE: /cache
+      WEBODM_MEDIA: /webodm-media
+      RECON_DATA: /recon-data
+      EXPERIMENTS_DIR: /webodm-experiments
+      TILE_CACHE_DIR: /tmp-work/tile-cache
+      WEBODM_ORIGIN: http://localhost:8000
+      UVICORN_WORKERS: "4"
+    volumes:
+      - /home/ubuntu/recon-viewer-cache:/cache
+      - /opt/dlami/nvme/fast-viewer-tmp:/tmp-work
+      - /home/ubuntu/recon-review/data/media:/webodm-media:ro
+      - /home/ubuntu/recon-review/ui/experiments:/webodm-experiments:ro
+      - /home/ubuntu/recon-data:/recon-data:ro
+    mem_limit: 16g
+    cpus: 12

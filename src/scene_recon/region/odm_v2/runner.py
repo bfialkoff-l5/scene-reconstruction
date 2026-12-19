@@ -1146,9 +1146,25 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional display label in WebODM review dropdown",
     )
     ap.add_argument(
+        "--viewer-backend",
+        choices=("webodm", "fast", "both"),
+        default="webodm",
+        help="Stage 13 publishing backend: 'webodm' (:8000), 'fast' (:8080 Recon Viewer v2), or 'both' (default: webodm)",
+    )
+    ap.add_argument(
+        "--fast-viewer-cache",
+        default="/home/ubuntu/recon-viewer-cache",
+        help="Derived streaming cache root for Recon Viewer v2 (:8080)",
+    )
+    ap.add_argument(
+        "--fast-viewer-tmp",
+        default="/opt/dlami/nvme/fast-viewer-tmp",
+        help="Scratch NVMe temp directory for Recon Viewer v2 packer",
+    )
+    ap.add_argument(
         "--skip-publish-viewer",
         action="store_true",
-        help="Skip Stage 13 (direct publish to WebODM review viewer)",
+        help="Skip Stage 13 (direct publish to viewer)",
     )
     ap.add_argument("--from-stage", choices=STAGES, default="prep")
     ap.add_argument("--stop-after", choices=STAGES, default="publish_viewer")
@@ -2073,26 +2089,44 @@ def main(argv: Sequence[str] | None = None):
         save_timings(workspace, timings)
 
     # =========================================================================
-    # STAGE 13: DIRECT PUBLISH TO WEBODM REVIEW VIEWER
+    # STAGE 13: DIRECT PUBLISH TO VIEWER (WEBODM / FAST VIEWER / BOTH)
     # =========================================================================
-    if should_run("publish_viewer") and not args.skip_publish_viewer and args.review_dir:
+    if should_run("publish_viewer") and not args.skip_publish_viewer and (
+        args.viewer_backend == "fast" or args.review_dir
+    ):
         t0 = time.time()
-        print(f"\n[{ts()}] ==================== STAGE 13: PUBLISH VIEWER ====================", flush=True)
+        print(f"\n[{ts()}] ==================== STAGE 13: PUBLISH VIEWER ({args.viewer_backend}) ====================", flush=True)
         from . import viewer_publish
 
-        pub_res = viewer_publish.publish_workspace_to_review_viewer(
-            Path(workspace),
-            args.site,
-            review_dir=args.review_dir,
-            variant=args.review_variant,
-            label=args.review_label,
-            publish_videos=True,
-            reference_ortho_gpkg=(
-                Path(os.path.abspath(args.reference_ortho_gpkg))
-                if args.reference_ortho_gpkg
-                else None
-            ),
+        ref_ortho = (
+            Path(os.path.abspath(args.reference_ortho_gpkg))
+            if args.reference_ortho_gpkg
+            else None
         )
+        if args.viewer_backend == "webodm":
+            pub_res = viewer_publish.publish_workspace_to_review_viewer(
+                Path(workspace),
+                args.site,
+                review_dir=args.review_dir,
+                variant=args.review_variant,
+                label=args.review_label,
+                publish_videos=True,
+                reference_ortho_gpkg=ref_ortho,
+            )
+        else:
+            pub_res = viewer_publish.publish_workspace(
+                Path(workspace),
+                args.site,
+                viewer_backend=args.viewer_backend,
+                review_dir=args.review_dir,
+                fast_viewer_cache=args.fast_viewer_cache,
+                fast_viewer_tmp=args.fast_viewer_tmp,
+                variant=args.review_variant,
+                label=args.review_label,
+                publish_videos=True,
+                reference_ortho_gpkg=ref_ortho,
+                threads=args.threads,
+            )
         print(f"[{ts()}] Viewer publish result: {json.dumps(pub_res)}", flush=True)
         if pub_res.get("viewer_url"):
             print(f"[{ts()}] View directly at: {pub_res['viewer_url']}", flush=True)

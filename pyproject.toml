@@ -23,6 +23,7 @@ scene-recon = "scene_recon.cli:main"
 scene-recon-region = "scene_recon.region.cli:main"
 scene-recon-odm-v2 = "scene_recon.region.odm_v2.runner:main"
 scene-recon-render = "scene_recon.region.render_cli:main"
+scene-recon-viewer-pack = "scene_recon.region.odm_v2.fast_viewer_cli:main"
 
 [build-system]
 requires = ["hatchling"]
