@@ -341,10 +341,18 @@ def compute_undistort_valid_mask(
     bot_blk = int(np.argmax(row_frac[::-1] > 0.02)) if np.any(row_frac > 0.02) else H
     lft_blk = int(np.argmax(col_frac > 0.02)) if np.any(col_frac > 0.02) else W
     rgt_blk = int(np.argmax(col_frac[::-1] > 0.02)) if np.any(col_frac > 0.02) else W
-    top_99 = int(np.argmax(row_frac >= 0.99)) if np.any(row_frac >= 0.99) else H
-    bot_99 = int(np.argmax(row_frac[::-1] >= 0.99)) if np.any(row_frac >= 0.99) else H
-    lft_99 = int(np.argmax(col_frac >= 0.99)) if np.any(col_frac >= 0.99) else W
-    rgt_99 = int(np.argmax(col_frac[::-1] >= 0.99)) if np.any(col_frac >= 0.99) else W
+    # Measure curved <99% margins strictly inside the non-black interior strip of the orthogonal axis
+    # so a bottom bar never causes left/right col_frac to drop below 0.99!
+    x_lo = min(W - 1, lft_blk + 8)
+    x_hi = max(x_lo + 1, W - rgt_blk - 8)
+    row_frac_in = raw_valid[:, x_lo:x_hi].mean(axis=1)
+    top_99 = int(np.argmax(row_frac_in >= 0.99)) if np.any(row_frac_in >= 0.99) else top_blk
+    bot_99 = int(np.argmax(row_frac_in[::-1] >= 0.99)) if np.any(row_frac_in >= 0.99) else bot_blk
+    y_lo = min(H - 1, top_99 + 8)
+    y_hi = max(y_lo + 1, H - bot_99 - 8)
+    col_frac_in = raw_valid[y_lo:y_hi, :].mean(axis=0)
+    lft_99 = int(np.argmax(col_frac_in >= 0.99)) if np.any(col_frac_in >= 0.99) else lft_blk
+    rgt_99 = int(np.argmax(col_frac_in[::-1] >= 0.99)) if np.any(col_frac_in >= 0.99) else rgt_blk
 
     valid_u8 = raw_valid.astype(np.uint8) * 255
     valid_u8[0, :] = 0
@@ -1333,6 +1341,7 @@ def run_worker(args: argparse.Namespace) -> dict[str, Any]:
             p
             for p in [
                 undist_dir.parent.parent / "cameras.json",
+                undist_dir.parent.parent / "odm_input" / "cameras.json",
                 undist_dir.parent / "camera_models.json",
                 undist_dir.parent.parent.parent / "cameras.json",
             ]

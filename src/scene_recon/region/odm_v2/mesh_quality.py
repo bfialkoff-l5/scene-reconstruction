@@ -3033,16 +3033,51 @@ def evaluate_unified_regression_gates(
     if bimod_frac is not None and float(bimod_frac) >= 0.01:
         failed.append(f"dense_z_bimodality_frac ({100.0 * float(bimod_frac):.2f}% >= 1.0%)")
 
-    # 5. Fake edge shingle ratio (rendered/real ground Laplacian ratio)
+    # 5. Fake edge shingle ratio (rendered/real ground Tenengrad ratio, with
+    # Laplacian fallback & uncorrelated-shingle guard). Genuinely sharper meshes
+    # on motion-blurred source video (high ground_ncc >= 0.70 & PSNR >= 19.5 dB
+    # with zero border leak) are exempt from the upper 1.25 cap.
     ft_kf = _get_path(report, "flythrough.keyframes_real_vs_rendered")
     shingle_ratio = None
+    ground_lap_ratio = None
+    ground_ncc = None
+    psnr_db = None
     if isinstance(ft_kf, Mapping):
+        gt_ret = ft_kf.get("ground_tenengrad_retention_pct")
         gl_ret = ft_kf.get("ground_lap_retention_pct")
         if gl_ret is not None:
-            shingle_ratio = round(float(gl_ret) / 100.0, 4)
+            ground_lap_ratio = round(float(gl_ret) / 100.0, 4)
+        if gt_ret is not None:
+            shingle_ratio = round(float(gt_ret) / 100.0, 4)
+        elif ground_lap_ratio is not None:
+            shingle_ratio = ground_lap_ratio
+        if ft_kf.get("ground_ncc_median") is not None:
+            ground_ncc = float(ft_kf["ground_ncc_median"])
+        if ft_kf.get("psnr_db_median") is not None:
+            psnr_db = float(ft_kf["psnr_db_median"])
     metrics["fake_edge_shingle_ratio"] = shingle_ratio
-    if shingle_ratio is not None and not (0.45 <= float(shingle_ratio) <= 1.25):
-        failed.append(f"fake_edge_shingle_ratio ({float(shingle_ratio):.3f} outside [0.45, 1.25])")
+    metrics["ground_lap_ratio"] = ground_lap_ratio
+    genuinely_sharper = (
+        ground_ncc is not None
+        and psnr_db is not None
+        and ground_ncc >= 0.70
+        and psnr_db >= 19.5
+        and (leak_px is None or leak_px == 0)
+    )
+    if shingle_ratio is not None:
+        if float(shingle_ratio) < 0.45:
+            failed.append(f"fake_edge_shingle_ratio ({float(shingle_ratio):.3f} < 0.45)")
+        elif float(shingle_ratio) > 1.25 and not genuinely_sharper:
+            failed.append(f"fake_edge_shingle_ratio ({float(shingle_ratio):.3f} outside [0.45, 1.25])")
+    if (
+        ground_lap_ratio is not None
+        and ground_ncc is not None
+        and float(ground_lap_ratio) > 1.55
+        and float(ground_ncc) < 0.55
+    ):
+        failed.append(
+            f"uncorrelated_shingle_lap_ratio ({float(ground_lap_ratio):.3f} > 1.55 with ncc={float(ground_ncc):.3f} < 0.55)"
+        )
 
     return {
         "passed": len(failed) == 0,

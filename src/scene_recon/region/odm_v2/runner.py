@@ -2044,6 +2044,9 @@ def main(argv: Sequence[str] | None = None):
 
             ft_report = run_flythrough_probe(Path(workspace), out_dir=mq_out)
             mq_report["flythrough"] = ft_report
+            mq_report["unified_regression_gates"] = mesh_quality.evaluate_unified_regression_gates(
+                mq_report, workspace=Path(workspace)
+            )
         (mq_out / "mesh_quality_report.json").write_text(json.dumps(mq_report, indent=2) + "\n", encoding="utf-8")
         (mq_out / "mesh_quality_report.md").write_text(mesh_quality.format_markdown_report(mq_report), encoding="utf-8")
         print(f"[{ts()}] Wrote 3D mesh & flythrough quality report -> {mq_out}", flush=True)

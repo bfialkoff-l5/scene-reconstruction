@@ -662,14 +662,21 @@ def run_worker(args: argparse.Namespace) -> None:
                 real_gray = cv2.cvtColor(real_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
                 rend_gray = cv2.cvtColor(rend_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
 
+                # Exclude pure-black undistortion border pixels (and their 4px step edge)
+                # in the real photo from PSNR / sharpness comparison so a black border in
+                # the reference undistorted frame does not artificially crush PSNR or bias
+                # real-vs-rendered sharpness ratios.
+                real_nz = (real_rgb.max(axis=2) > 2).astype(np.uint8)
+                real_valid = cv2.erode(real_nz, np.ones((9, 9), np.uint8)) > 0
+
                 # PSNR over valid core hits
-                valid_cmp = in_core & hit
+                valid_cmp = in_core & hit & real_valid
                 if int(valid_cmp.sum()) > 1000:
                     mse = float(np.mean((real_rgb[valid_cmp].astype(np.float32) - rend_rgb[valid_cmp].astype(np.float32)) ** 2))
                     psnrs.append(10.0 * math.log10((255.0 * 255.0) / max(1e-6, mse)))
 
                 # Ground metrics
-                g_m = g_px & in_core
+                g_m = g_px & in_core & real_valid
                 gl_r, gt_r, gmag_r = _masked_sharpness(real_gray, g_m)
                 gl_s, gt_s, gmag_s = _masked_sharpness(rend_gray, g_m)
                 if np.isfinite(gl_r) and np.isfinite(gl_s) and gl_r > 1.0:
@@ -682,7 +689,7 @@ def run_worker(args: argparse.Namespace) -> None:
                     g_enccs.append(_ncc(gmag_r[g_inner], gmag_s[g_inner]))
 
                 # Canopy metrics
-                c_m = c_px & in_core
+                c_m = c_px & in_core & real_valid
                 cl_r, ct_r, cmag_r = _masked_sharpness(real_gray, c_m)
                 cl_s, ct_s, cmag_s = _masked_sharpness(rend_gray, c_m)
                 if np.isfinite(cl_r) and np.isfinite(cl_s) and cl_r > 1.0:
