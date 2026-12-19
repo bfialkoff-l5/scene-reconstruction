@@ -138,15 +138,6 @@ function paintChrome() {
   $('position').textContent = `${idx + 1} / ${sites.length} sites`;
   $<HTMLButtonElement>('previous-site').disabled = $<HTMLButtonElement>('next-site').disabled = sites.length < 2;
 
-  const nativeLink = $<HTMLAnchorElement>('native');
-  const nativeHref = state.view === 'ortho' ? s.webodm_map_url : v?.webodm_model_url;
-  if (nativeHref) {
-    nativeLink.href = nativeHref;
-    nativeLink.hidden = false;
-  } else {
-    nativeLink.hidden = true;
-  }
-
   const viewTitle =
     state.view === 'pointcloud' ? 'Point cloud' : state.view === 'mesh' ? 'Mesh' : state.view === 'flights' ? 'Flights' : 'Ortho';
   document.title =

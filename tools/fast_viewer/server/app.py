@@ -36,7 +36,6 @@ WEBODM_MEDIA = Path(os.environ.get("WEBODM_MEDIA", "/webodm-media"))
 RECON_DATA = Path(os.environ.get("RECON_DATA", "/recon-data"))
 EXPERIMENTS_DIR = Path(os.environ.get("EXPERIMENTS_DIR", "/webodm-experiments"))
 TILE_CACHE_DIR = Path(os.environ.get("TILE_CACHE_DIR", "/tmp-work/tile-cache"))
-WEBODM_ORIGIN = os.environ.get("WEBODM_ORIGIN", "http://localhost:8000")
 
 TILE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -104,8 +103,8 @@ def _build_catalog() -> dict[str, Any]:
                 "site": sid,
                 "label": s.get("label") or sid.replace("_", " ").title(),
                 "project": proj,
-                "webodm_map_url": f"{WEBODM_ORIGIN}/map/project/{proj}/",
-                "has_flights": (WEBODM_MEDIA / "review-sites" / f"{sid}-videos.json").is_file(),
+                "has_flights": (CACHE_DIR / "videos" / sid / f"{sid}-videos.json").is_file()
+                    or (WEBODM_MEDIA / "review-sites" / f"{sid}-videos.json").is_file(),
                 "reference": None,
                 "variants": {},
             }
@@ -247,8 +246,6 @@ def _build_catalog() -> dict[str, Any]:
                     "has_shots": shots_file.is_file(),
                     "shots_url": f"/api/shots/{sid}/{vk}" if shots_file.is_file() else None,
                     "native_4k_materials": native_4k_materials,
-                    "webodm_map_url": f"{WEBODM_ORIGIN}{t.get('map', f'/map/project/{proj}/')}",
-                    "webodm_model_url": f"{WEBODM_ORIGIN}{t.get('model', f'/3d/project/{proj}/task/{tid}/')}",
                     "_ortho_tif": str(ortho_tif) if ortho_tif.is_file() else None,
                     "_shots_file": str(shots_file) if shots_file.is_file() else None,
                     "_task_dir": str(adir.parent),
@@ -286,7 +283,6 @@ def _build_catalog() -> dict[str, Any]:
                         "site": sid,
                         "label": man.get("site_label") or sid.replace("_", " ").title(),
                         "project": None,
-                        "webodm_map_url": None,
                         "has_flights": (CACHE_DIR / "videos" / sid / f"{sid}-videos.json").is_file()
                             or (WEBODM_MEDIA / "review-sites" / f"{sid}-videos.json").is_file(),
                         "reference": None,
@@ -335,8 +331,6 @@ def _build_catalog() -> dict[str, Any]:
                         "has_shots": bool(man.get("shots_source") and Path(man["shots_source"]).is_file()),
                         "shots_url": f"/api/shots/{sid}/{vk}" if man.get("shots_source") else None,
                         "native_4k_materials": [],
-                        "webodm_map_url": None,
-                        "webodm_model_url": None,
                         "_shots_file": man.get("shots_source"),
                     }
 
@@ -397,18 +391,19 @@ def get_catalog() -> Response:
 
 @app.get("/api/flights/{site}")
 def get_flights(site: str) -> Response:
-    for cand in [
-        CACHE_DIR / "videos" / site / f"{site}-videos.json",
-        WEBODM_MEDIA / "review-sites" / f"{site}-videos.json",
-    ]:
+    candidates = [
+        (CACHE_DIR / "videos" / site / f"{site}-videos.json", "/cache/"),
+        (WEBODM_MEDIA / "review-sites" / f"{site}-videos.json", "/media/"),
+    ]
+    for cand, prefix in candidates:
         if cand.is_file():
             data = json.loads(cand.read_text(encoding="utf-8"))
-            # Rewrite relative `videos/<site>/...` paths to Nginx `/media/videos/<site>/...`
+            # Rewrite relative `videos/<site>/...` paths to Nginx static prefix (`/cache/` or `/media/`)
             for clip in data.get("clips", []):
                 for field in ("video", "poster"):
                     val = clip.get(field)
                     if isinstance(val, str) and not val.startswith("/"):
-                        clip[field] = "/media/" + val.lstrip("./")
+                        clip[field] = prefix + val.lstrip("./")
             return JSONResponse(data, headers={"Cache-Control": "no-cache"})
     raise HTTPException(status_code=404, detail=f"No synthetic flights for site {site}")
 

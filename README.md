@@ -4,7 +4,7 @@
 
 - **Repaired ODM v2 (`src/scene_recon/region/odm_v2/`, `scene-recon-odm-v2`)** — site-agnostic, from-scratch multi-flight pipeline on stock `opendronemap/odm:3.6.1-gpu` (`1920 px` RootSIFT + 64-center SIFT-VLAD + roll-flip repair guard + two-stage self-calibrated Brown BA + `960 px` GPU OpenMVS dense + `5 cm` ortho), verified 3-for-3 across Dvira, Eitan, and Bislah. See [docs/REGION_ODM_V2.md](docs/REGION_ODM_V2.md) and [tools/odm_v2/README.md](tools/odm_v2/README.md).
 - **Synthetic Flights CLI (`tools/synthetic_flights/`)** — reusable GPU ModernGL/EGL flight video generator supporting frame-locked Real vs. Synthetic side-by-side (`--gt-video`), lowered-altitude terrain-safe GT tracks, and novel trajectories. See [tools/synthetic_flights/README.md](tools/synthetic_flights/README.md).
-- **WebODM Review Wrapper (`tools/webodm_review/`)** — private WebODM 4.0.1 review stack with Ortho, Point cloud, Mesh, and `Flights` tabs (including synced 2D flight-path minimap and click-to-seek). See [tools/webodm_review/README.md](tools/webodm_review/README.md).
+- **Recon Viewer v2 (`tools/fast_viewer/`, `scene-recon-viewer-pack`)** — sole supported high-performance review viewer on `:8080` & `:8000` (PMTiles 2D Ortho + Swipe, OGC 3D Tiles 1.1 + KTX2 Textured Mesh, Native EPT/COPC Point Cloud with EDL, and `Flights` tab with synced 2D minimap). The legacy WebODM review wrapper (`tools/webodm_review/`) is retired. See [tools/fast_viewer/README.md](tools/fast_viewer/README.md).
 
 ---
 

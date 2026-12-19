@@ -50,15 +50,12 @@ export interface VariantEntry {
   has_shots: boolean;
   shots_url?: string | null;
   native_4k_materials: NativeMaterialOption[];
-  webodm_map_url?: string | null;
-  webodm_model_url?: string | null;
 }
 
 export interface SiteEntry {
   site: string;
   label: string;
   project?: number | null;
-  webodm_map_url?: string | null;
   has_flights: boolean;
   reference?: (OrthoAsset & { id?: string; name?: string }) | null;
   variants: Record<string, VariantEntry>;

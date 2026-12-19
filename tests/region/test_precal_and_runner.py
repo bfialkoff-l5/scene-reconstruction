@@ -414,7 +414,7 @@ def test_runner_cli_flags_and_stages_ordering():
             "--flight-records", "/raw/f1", "/raw/f3",
             "--raw-flights-dir", "/raw",
             "--skip-gt-refinement",
-            "--review-dir", "/tmp/review",
+            "--fast-viewer-cache", "/tmp/cache",
             "--review-variant", "odm_v2_test",
             "--review-label", "Test Run",
             "--from-stage", "geolock",
@@ -430,7 +430,7 @@ def test_runner_cli_flags_and_stages_ordering():
     assert args.flight_records == ["/raw/f1", "/raw/f3"]
     assert args.raw_flights_dir == "/raw"
     assert args.skip_gt_refinement is True
-    assert args.review_dir == "/tmp/review"
+    assert args.fast_viewer_cache == "/tmp/cache"
     assert args.review_variant == "odm_v2_test"
     assert args.review_label == "Test Run"
     assert args.from_stage == "geolock"
@@ -475,7 +475,7 @@ def test_select_best_flight_for_synth_prefers_highest_lock_with_video(tmp_path):
 
 
 def test_publish_viewer_idempotent_video_copy_and_skip_on_matching_mesh(tmp_path):
-    from scene_recon.region.odm_v2.viewer_publish import publish_workspace_to_review_viewer
+    from scene_recon.region.odm_v2.viewer_publish import publish_workspace_to_fast_viewer
 
     ws = tmp_path / "ws"
     (ws / "odm_input").mkdir(parents=True)
@@ -484,46 +484,14 @@ def test_publish_viewer_idempotent_video_copy_and_skip_on_matching_mesh(tmp_path
     (ws / "synthetic_flights" / "gt_original.mp4").write_bytes(b"fake_mp4")
     (ws / "synthetic_flights" / "eitan-videos.json").write_text('{"clips": []}')
 
-    rev = tmp_path / "recon-review"
-    (rev / "compose.yml").parent.mkdir(parents=True)
-    (rev / "compose.yml").write_text("services: {}\n")
-    cat = rev / "data" / "media" / "review-sites"
-    cat.mkdir(parents=True)
-    (cat / "eitan.json").write_text(
-        json.dumps({"site": "eitan", "project": 1, "tasks": {"odm_v2_main": {"id": "t1"}}})
+    cache = tmp_path / "cache"
+    man_dir = cache / "sites" / "eitan" / "variants" / "odm_v2_main"
+    man_dir.mkdir(parents=True)
+    (man_dir / "manifest.json").write_text(json.dumps({"mesh_sha256": "abc123", "label": "old"}))
+
+    res = publish_workspace_to_fast_viewer(
+        ws, "eitan", cache_dir=cache, tmp_dir=tmp_path / "tmp", variant="odm_v2_main"
     )
-    meta = rev / "data" / "media" / "project" / "1" / "task" / "t1" / "assets"
-    meta.mkdir(parents=True)
-    (meta / "review-import.json").write_text(json.dumps({"mesh_sha256": "abc123"}))
-
-    res = publish_workspace_to_review_viewer(ws, "eitan", review_dir=rev, variant="odm_v2_main")
-    assert res["status"] == "completed"
-    assert res["viewer_import"]["status"] == "already_imported"
-    assert (rev / "data" / "media" / "review-videos" / "eitan" / "gt_original.mp4").is_file()
-    assert (cat / "eitan-videos.json").is_file()
-
-
-def test_publish_viewer_inline_django_script_is_valid_python(tmp_path, monkeypatch):
-    """Ensure the inline script passed to `manage.py shell -c` compiles cleanly (no `; if` SyntaxError)."""
-    from types import SimpleNamespace
-    from scene_recon.region.odm_v2 import viewer_publish
-
-    ws = tmp_path / "ws"
-    (ws / "odm_input").mkdir(parents=True)
-    (ws / "odm_input" / "provenance.json").write_text(json.dumps({"mesh_sha256": "new_sha"}))
-    rev = tmp_path / "recon-review"
-    rev.mkdir()
-    (rev / "compose.yml").write_text("services: {}\n")
-
-    captured = {}
-
-    def fake_run(cmd, **kwargs):
-        captured["cmd"] = list(cmd)
-        return SimpleNamespace(returncode=0, stdout='{"status": "imported"}\n', stderr="")
-
-    monkeypatch.setattr(viewer_publish.subprocess, "run", fake_run)
-    res = viewer_publish.publish_workspace_to_review_viewer(ws, "eitan", review_dir=rev, variant="odm_v2_wave3")
-    assert res["status"] == "completed"
-    c_idx = captured["cmd"].index("-c")
-    inline_code = captured["cmd"][c_idx + 1]
-    compile(inline_code, "<viewer_publish_inline>", "exec")
+    assert res["status"] == "already_packed"
+    assert (cache / "videos" / "eitan" / "gt_original.mp4").is_file()
+    assert (cache / "videos" / "eitan" / "eitan-videos.json").is_file()

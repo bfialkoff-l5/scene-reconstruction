@@ -3,7 +3,7 @@
 Reusable GPU flight video renderer (`ModernGL 5.12 + EGL` inside `scene-recon-render`)
 that renders textured 3D ODM meshes along original GT telemetry, terrain-safe lowered
 GT trajectories, and novel synthetic trajectories, and writes `<site>-videos.json`
-catalogs consumed by the WebODM review wrapper's `Flights` tab (`tools/webodm_review/`).
+catalogs consumed by Recon Viewer v2's `Flights` tab (`tools/fast_viewer/`).
 
 ## Supported Modes
 - `gt_original`: Unmodified GT trajectory from `_derived_v2/gt_*.csv`. Pass `--gt-video /path/to/AvatarS*.mp4` to render a frame-locked **side-by-side** (`1920x540`, `960x540` per panel) comparison of **Original Drone Video** (left) vs **Synthetic 3D Mesh** (right).

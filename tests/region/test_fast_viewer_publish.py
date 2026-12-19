@@ -1,12 +1,10 @@
-"""Unit tests for Recon Viewer v2 (`:8080`) publishing, idempotency, and CLI."""
+"""Unit tests for Recon Viewer v2 (`:8080` / `:8000`) publishing, idempotency, and CLI."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 from types import SimpleNamespace
-
-import pytest
 
 from scene_recon.region.odm_v2 import fast_viewer_cli, runner, viewer_publish
 
@@ -94,20 +92,14 @@ def test_fast_viewer_publish_mesh_sha256_idempotency(tmp_path, monkeypatch):
     assert updated["label"] == "11 · Tier 2 Hardened + 28×4K"
 
 
-@pytest.mark.parametrize("backend", ["webodm", "fast", "both"])
-def test_runner_stage13_viewer_backend_dispatch(tmp_path, monkeypatch, backend):
+def test_runner_stage13_publishes_exclusively_to_fast_viewer(tmp_path, monkeypatch):
     ws = _make_workspace(tmp_path, atlases=16)
-    calls: list[str] = []
-
-    def fake_webodm(workspace, site, **kwargs):
-        calls.append("webodm")
-        return {"status": "completed", "variant": kwargs.get("variant"), "label": "L", "viewer_url": "http://localhost:8000/"}
+    calls: list[dict] = []
 
     def fake_fast(workspace, site, **kwargs):
-        calls.append("fast")
-        return {"status": "completed", "variant": kwargs.get("variant"), "label": "L", "viewer_url": "http://localhost:8080/"}
+        calls.append({"workspace": workspace, "site": site, **kwargs})
+        return {"status": "completed", "backend": "fast", "variant": kwargs.get("variant"), "label": "L", "viewer_url": "http://localhost:8080/"}
 
-    monkeypatch.setattr(viewer_publish, "publish_workspace_to_review_viewer", fake_webodm)
     monkeypatch.setattr(viewer_publish, "publish_workspace_to_fast_viewer", fake_fast)
 
     argv = [
@@ -116,21 +108,16 @@ def test_runner_stage13_viewer_backend_dispatch(tmp_path, monkeypatch, backend):
         "--images-dir", str(tmp_path),
         "--geo-txt", str(tmp_path / "geo.txt"),
         "--cameras-json", str(tmp_path / "cameras.json"),
-        "--review-dir", str(tmp_path / "rev"),
         "--fast-viewer-cache", str(tmp_path / "cache"),
         "--fast-viewer-tmp", str(tmp_path / "tmp"),
-        "--viewer-backend", backend,
         "--from-stage", "publish_viewer",
         "--stop-after", "publish_viewer",
     ]
     runner.main(argv)
 
-    if backend == "webodm":
-        assert calls == ["webodm"]
-    elif backend == "fast":
-        assert calls == ["fast"]
-    else:
-        assert calls == ["webodm", "fast"]
+    assert len(calls) == 1
+    assert calls[0]["site"] == "dvira"
+    assert calls[0]["cache_dir"] == str(tmp_path / "cache")
 
 
 def test_fast_viewer_cli_workspace_and_catalog(tmp_path, monkeypatch):

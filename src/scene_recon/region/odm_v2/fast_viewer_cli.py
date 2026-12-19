@@ -21,7 +21,7 @@ from . import viewer_publish
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="scene-recon-viewer-pack",
-        description="Pack ODM v2 workspaces or WebODM review catalog sites into Recon Viewer v2 streaming cache.",
+        description="Pack ODM v2 workspaces or historical media archives into Recon Viewer v2 streaming cache.",
     )
     ap.add_argument(
         "--cache-dir",
@@ -51,8 +51,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ws.add_argument("--label", default="", help="Display label (auto-formats standalone 4K -> N×4K)")
     p_ws.add_argument("--reference-ortho", default=None, help="Optional reference ortho GeoPackage/GeoTIFF")
 
-    p_cat = sub.add_parser("catalog", help="Pack sites from an existing WebODM review catalog")
-    p_cat.add_argument("--review-dir", default=viewer_publish.DEFAULT_REVIEW_DIR)
+    p_cat = sub.add_parser("catalog", help="Pack sites from a legacy read-only media archive")
+    p_cat.add_argument("--media-dir", default=viewer_publish.DEFAULT_LEGACY_MEDIA_DIR)
     p_cat.add_argument("--sites", nargs="*", default=None, help="Subset of site slugs to pack (default: all)")
     p_cat.add_argument("--all-variants", action="store_true", help="Pack all historical variants, not only latest")
     return ap
@@ -77,7 +77,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(res, indent=2))
         return 0
 
-    rev = Path(args.review_dir).resolve()
+    media_root = Path(args.media_dir).resolve()
     cache_root = Path(args.cache_dir).resolve()
     tmp_root = Path(args.tmp_dir).resolve()
     cache_root.mkdir(parents=True, exist_ok=True)
@@ -87,7 +87,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "docker", "run", "--rm",
         "-v", f"{cache_root}:/cache",
         "-v", f"{tmp_root}:/tmp-work",
-        "-v", f"{rev / 'data' / 'media'}:/webodm-media:ro",
+        "-v", f"{media_root}:/webodm-media:ro",
         args.image,
         "python3", "/app/packer/pack.py",
         "--cache-dir", "/cache",

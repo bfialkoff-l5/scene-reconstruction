@@ -75,7 +75,7 @@ def main() -> None:
             mesh_ms = round((time.monotonic() - t0) * 1000.0, 1)
             mesh_png = OUT_DIR / f"{sid}_mesh.png"
             page.screenshot(path=str(mesh_png))
-            hud = page.evaluate("document.querySelector('#stats-3d, .hud-stats')?.textContent || ''")
+            hud = page.evaluate("document.querySelector('#scene3d-hud')?.textContent || ''")
 
             report["sites"][sid] = {
                 "variant": vkey,
@@ -116,7 +116,7 @@ def main() -> None:
         t_tog_ms = round((time.perf_counter() - t_tog0) * 1000.0, 1)
         time.sleep(4.5)
         page.screenshot(path=str(OUT_DIR / "psagot_pointcloud.png"))
-        pc_hud = page.evaluate("document.querySelector('#stats-3d, .hud-stats')?.textContent || ''")
+        pc_hud = page.evaluate("document.querySelector('#scene3d-hud')?.textContent || ''")
         report["interactive_checks"]["mesh_to_pc_toggle_ms"] = t_tog_ms
         report["interactive_checks"]["psagot_pc_hud"] = pc_hud.strip()
 

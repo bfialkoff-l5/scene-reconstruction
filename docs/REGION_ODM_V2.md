@@ -32,7 +32,7 @@ constraints, and zero site-specific parameter tuning.
 3. **Included companion tools**:
    - `src/scene_recon/region/odm_v2/` — end-to-end `region-odm-v2` pipeline (tools/ wrappers + `scene-recon-odm-v2`).
    - `tools/synthetic_flights/` — reusable GPU ModernGL/EGL synthetic flight video generator (including frame-locked `--gt-video` Real vs. Synthetic side-by-side rendering).
-   - `tools/webodm_review/` — private WebODM 4.0.1 static review wrapper (Ortho, Point cloud, Mesh, and `Flights` tab with synced 2D flight-path minimap).
+   - `tools/fast_viewer/` — **Recon Viewer v2** (sole supported viewer on `:8080` & `:8000`: PMTiles Ortho, 3D Tiles 1.1 + KTX2 Mesh, Native EPT/COPC Point Cloud, and `Flights` tab with synced 2D minimap; replaces the retired `tools/webodm_review/` stack).
 
 ## Stock Parity (2026-12-13)
 
@@ -109,7 +109,7 @@ prep -> sparse -> selfcal -> gate -> geolock -> undistort -> dense -> mesh_ortho
 - **Stage 11–13 Unified Quality Audit, Synthetic Flights & Direct Viewer Publish (`viewer_publish.py`):**
   - Stage 11 (`quality`): runs `mesh_quality.evaluate_workspace` + GPU `flythrough_quality.run_flythrough_probe` into `<workspace>/mesh_quality/` (skip with `--skip-mesh-quality`).
   - Stage 12 (`synthetic_flights`): auto-selects the highest-lock refined flight (`calibrated_camera/gt_<stream>.refined.csv` + `<stream>.mp4`) and renders the 2-clip GPU video suite (`gt_original` 30 s Brown-undistorted side-by-side Real vs Synthetic + `novel_crosshatch` 120 s 1080p full-core multi-angle 2D crosshatch with periodic Low–Med–High AGL cycling) into `<workspace>/synthetic_flights/` (skip with `--skip-synthetic-flights`).
-  - Stage 13 (`publish_viewer`): idempotently publishes the orthophoto, point cloud, textured 3D mesh, and flight videos into the live WebODM review wrapper (`--review-dir /home/ubuntu/recon-review`, `--review-variant`, `--review-label`) without editing `compose.yml` or restarting containers (skip with `--skip-publish-viewer`).
+  - Stage 13 (`publish_viewer`): idempotently packs and publishes the orthophoto (PMTiles + optional reference ortho), textured 3D mesh (3D Tiles 1.1 + Meshopt + KTX2), camera shots, and synthetic flight videos directly into **Recon Viewer v2** (`--fast-viewer-cache /home/ubuntu/recon-viewer-cache`, `--review-variant`, `--review-label`; skip with `--skip-publish-viewer`). The legacy WebODM review wrapper (`tools/webodm_review/`) is retired.
 
 ### New CLI Flags
 
@@ -126,8 +126,9 @@ prep -> sparse -> selfcal -> gate -> geolock -> undistort -> dense -> mesh_ortho
 | `--skip-gt-refinement` | `False` | Export `cameras.refined.json`, `intrinsicK.refined.csv`, and `refined_extrinsics.csv` only |
 | `--skip-mesh-quality` | `False` | Skip Stage 11 (`quality`) 3D mesh & GPU flythrough audit |
 | `--skip-synthetic-flights` | `False` | Skip Stage 12 (`synthetic_flights`) GPU video suite |
-| `--review-dir` | `/home/ubuntu/recon-review` | WebODM review wrapper directory for Stage 13 (`publish_viewer`) |
-| `--review-variant` | `odm_v2_main` | Variant key in WebODM review catalog |
+| `--fast-viewer-cache` | `/home/ubuntu/recon-viewer-cache` | Recon Viewer v2 streaming cache directory for Stage 13 (`publish_viewer`) |
+| `--fast-viewer-tmp` | `/opt/dlami/nvme/fast-viewer-tmp` | NVMe scratch directory for Recon Viewer v2 packer |
+| `--review-variant` | `odm_v2_main` | Variant key in Recon Viewer v2 catalog |
 | `--skip-publish-viewer` | `False` | Skip Stage 13 (`publish_viewer`) |
 | `--mesh-method` | `openmvs_graphcut` | 3D meshing backend (`openmvs_graphcut` or legacy `poisson`) |
 | `--mesh-target-faces` | `3500000` | Target triangle count for OpenMVS `ReconstructMesh` |

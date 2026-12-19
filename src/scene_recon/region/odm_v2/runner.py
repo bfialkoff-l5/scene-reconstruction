@@ -1103,7 +1103,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--mesh-octree-depth", type=int, default=12)
     ap.add_argument("--mesh-size", type=int, default=2000000)
     ap.add_argument("--orthophoto-resolution", type=float, default=5.0)
-    # Stage 11–13: Unified quality audit, synthetic flight videos, and direct WebODM viewer publish
+    # Stage 11–13: Unified quality audit, synthetic flight videos, and direct Recon Viewer v2 publish
     ap.add_argument(
         "--skip-mesh-quality",
         action="store_true",
@@ -1131,30 +1131,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Duration in seconds for each synthetic flight clip (default: 30.0)",
     )
     ap.add_argument(
-        "--review-dir",
-        default="/home/ubuntu/recon-review",
-        help="Path to WebODM review directory for Stage 13 direct publish (empty string to skip)",
-    )
-    ap.add_argument(
         "--review-variant",
         default="odm_v2_main",
-        help="Variant key under which to publish in WebODM review catalog (default: odm_v2_main)",
+        help="Variant key under which to publish in Recon Viewer v2 (default: odm_v2_main)",
     )
     ap.add_argument(
         "--review-label",
         default="",
-        help="Optional display label in WebODM review dropdown",
-    )
-    ap.add_argument(
-        "--viewer-backend",
-        choices=("webodm", "fast", "both"),
-        default="webodm",
-        help="Stage 13 publishing backend: 'webodm' (:8000), 'fast' (:8080 Recon Viewer v2), or 'both' (default: webodm)",
+        help="Optional display label in Recon Viewer v2 dropdown",
     )
     ap.add_argument(
         "--fast-viewer-cache",
         default="/home/ubuntu/recon-viewer-cache",
-        help="Derived streaming cache root for Recon Viewer v2 (:8080)",
+        help="Derived streaming cache root for Recon Viewer v2 (:8080 / :8000)",
     )
     ap.add_argument(
         "--fast-viewer-tmp",
@@ -1164,7 +1153,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--skip-publish-viewer",
         action="store_true",
-        help="Skip Stage 13 (direct publish to viewer)",
+        help="Skip Stage 13 (direct publish to Recon Viewer v2)",
     )
     ap.add_argument("--from-stage", choices=STAGES, default="prep")
     ap.add_argument("--stop-after", choices=STAGES, default="publish_viewer")
@@ -2089,13 +2078,11 @@ def main(argv: Sequence[str] | None = None):
         save_timings(workspace, timings)
 
     # =========================================================================
-    # STAGE 13: DIRECT PUBLISH TO VIEWER (WEBODM / FAST VIEWER / BOTH)
+    # STAGE 13: DIRECT PUBLISH TO RECON VIEWER V2
     # =========================================================================
-    if should_run("publish_viewer") and not args.skip_publish_viewer and (
-        args.viewer_backend == "fast" or args.review_dir
-    ):
+    if should_run("publish_viewer") and not args.skip_publish_viewer:
         t0 = time.time()
-        print(f"\n[{ts()}] ==================== STAGE 13: PUBLISH VIEWER ({args.viewer_backend}) ====================", flush=True)
+        print(f"\n[{ts()}] ==================== STAGE 13: PUBLISH VIEWER (Recon Viewer v2) ====================", flush=True)
         from . import viewer_publish
 
         ref_ortho = (
@@ -2103,30 +2090,17 @@ def main(argv: Sequence[str] | None = None):
             if args.reference_ortho_gpkg
             else None
         )
-        if args.viewer_backend == "webodm":
-            pub_res = viewer_publish.publish_workspace_to_review_viewer(
-                Path(workspace),
-                args.site,
-                review_dir=args.review_dir,
-                variant=args.review_variant,
-                label=args.review_label,
-                publish_videos=True,
-                reference_ortho_gpkg=ref_ortho,
-            )
-        else:
-            pub_res = viewer_publish.publish_workspace(
-                Path(workspace),
-                args.site,
-                viewer_backend=args.viewer_backend,
-                review_dir=args.review_dir,
-                fast_viewer_cache=args.fast_viewer_cache,
-                fast_viewer_tmp=args.fast_viewer_tmp,
-                variant=args.review_variant,
-                label=args.review_label,
-                publish_videos=True,
-                reference_ortho_gpkg=ref_ortho,
-                threads=args.threads,
-            )
+        pub_res = viewer_publish.publish_workspace(
+            Path(workspace),
+            args.site,
+            fast_viewer_cache=args.fast_viewer_cache,
+            fast_viewer_tmp=args.fast_viewer_tmp,
+            variant=args.review_variant,
+            label=args.review_label,
+            publish_videos=True,
+            reference_ortho_gpkg=ref_ortho,
+            threads=args.threads,
+        )
         print(f"[{ts()}] Viewer publish result: {json.dumps(pub_res)}", flush=True)
         if pub_res.get("viewer_url"):
             print(f"[{ts()}] View directly at: {pub_res['viewer_url']}", flush=True)

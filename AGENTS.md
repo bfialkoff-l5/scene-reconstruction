@@ -11,7 +11,14 @@ in `src/scene_recon/region/odm_v2/` (entrypoints: `scene-recon-odm-v2`,
 `python -m scene_recon.region.cli odm-v2`, thin `tools/odm_v2/` wrappers). Default image is
 stock `opendronemap/odm:3.6.1-gpu` (3.6.0-gpu never published; custom OpenSfM fork retired).
 See `docs/REGION_ODM_V2.md`, `tools/odm_v2/README.md`, `tools/synthetic_flights/README.md`,
-and `tools/webodm_review/README.md`.
+and `tools/fast_viewer/README.md`.
+
+### Viewer policy (2026-12-19)
+
+**Recon Viewer v2 (`tools/fast_viewer/`, `scene-recon-viewer-pack`, serving both `:8080` and
+`:8000`) is the sole supported review viewer moving forward.** The legacy WebODM review
+wrapper (`tools/webodm_review/`) and WebODM Django publishing paths are **retired** — Stage 13
+(`publish_viewer`) publishes exclusively to Recon Viewer v2 (`/home/ubuntu/recon-viewer-cache`).
 
 ### Earlier regional workflow (2026-10-18)
 

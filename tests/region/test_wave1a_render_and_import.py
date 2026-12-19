@@ -1,4 +1,4 @@
-"""Unit tests for Wave 1A synthetic flight camera undistortion, defaults, and WebODM 4K texture import."""
+"""Unit tests for Wave 1A synthetic flight camera undistortion, defaults, and Recon Viewer v2 video publishing."""
 from __future__ import annotations
 
 import importlib.util
@@ -336,7 +336,7 @@ def test_build_novel_crosshatch_trajectory_geometry_safety_and_cycling():
 
 
 def test_publish_viewer_prunes_stale_video_files(tmp_path):
-    from scene_recon.region.odm_v2.viewer_publish import publish_workspace_to_review_viewer
+    from scene_recon.region.odm_v2.viewer_publish import publish_workspace_to_fast_viewer
 
     ws = tmp_path / "ws"
     (ws / "odm_input").mkdir(parents=True)
@@ -349,20 +349,13 @@ def test_publish_viewer_prunes_stale_video_files(tmp_path):
         json.dumps({"clips": [{"id": "gt_original"}, {"id": "novel_crosshatch"}]})
     )
 
-    rev = tmp_path / "recon-review"
-    rev.mkdir()
-    (rev / "compose.yml").write_text("services: {}\n")
-    cat = rev / "data" / "media" / "review-sites"
-    cat.mkdir(parents=True)
-    (cat / "eitan.json").write_text(
-        json.dumps({"site": "eitan", "project": 1, "tasks": {"odm_v2_visual_opt": {"id": "t1"}}})
-    )
-    meta = rev / "data" / "media" / "project" / "1" / "task" / "t1" / "assets"
-    meta.mkdir(parents=True)
-    (meta / "review-import.json").write_text(json.dumps({"mesh_sha256": "same_sha"}))
+    cache = tmp_path / "cache"
+    man_dir = cache / "sites" / "eitan" / "variants" / "odm_v2_visual_opt"
+    man_dir.mkdir(parents=True)
+    (man_dir / "manifest.json").write_text(json.dumps({"mesh_sha256": "same_sha"}))
 
-    # Pre-populate review-videos/eitan with stale retired clip files
-    dst_vids = rev / "data" / "media" / "review-videos" / "eitan"
+    # Pre-populate cache videos/eitan with stale retired clip files
+    dst_vids = cache / "videos" / "eitan"
     dst_vids.mkdir(parents=True)
     for stale in (
         "gt_lower_1.mp4", "gt_lower_1.jpg",
@@ -372,154 +365,21 @@ def test_publish_viewer_prunes_stale_video_files(tmp_path):
     ):
         (dst_vids / stale).write_bytes(b"stale")
 
-    res = publish_workspace_to_review_viewer(
-        ws, "eitan", review_dir=rev, variant="odm_v2_visual_opt", publish_videos=True
+    res = publish_workspace_to_fast_viewer(
+        ws,
+        "eitan",
+        cache_dir=cache,
+        tmp_dir=tmp_path / "tmp",
+        variant="odm_v2_visual_opt",
+        publish_videos=True,
     )
-    assert res["status"] == "completed"
-    assert res["viewer_import"]["status"] == "already_imported"
-    remaining = sorted(p.name for p in dst_vids.iterdir())
+    assert res["status"] == "already_packed"
+    remaining = sorted(p.name for p in dst_vids.iterdir() if p.suffix != ".json")
     assert remaining == ["gt_original.jpg", "gt_original.mp4", "novel_crosshatch.jpg", "novel_crosshatch.mp4"]
+    assert (dst_vids / "eitan-videos.json").is_file()
     assert sorted(res["videos_pruned"]) == [
         "gt_lower_1.jpg", "gt_lower_1.mp4",
         "gt_lower_2.jpg", "gt_lower_2.mp4",
         "novel_figure8.jpg", "novel_figure8.mp4",
         "wave1a_gt_original.mp4",
     ]
-
-
-@pytest.mark.parametrize(
-    ("spec_override", "sizes_in", "expected_sizes"),
-    [
-        # Default 4096: preserves 4096x4096 and 3000x2000; downscales 5000x2500 -> 4096x2048
-        (
-            {},
-            {"a_4k.png": (4096, 4096), "b_3k.png": (3000, 2000), "c_5k.png": (5000, 2500)},
-            {"a_4k.png": (4096, 4096), "b_3k.png": (3000, 2000), "c_5k.png": (4096, 2048)},
-        ),
-        # Explicit max_texture_size=1024 overrides threshold
-        (
-            {"max_texture_size": 1024},
-            {"a_2k.png": (2048, 1024), "b_small.png": (512, 512)},
-            {"a_2k.png": (1024, 512), "b_small.png": (512, 512)},
-        ),
-    ],
-)
-def test_webodm_import_experiment_preserves_4k_textures(
-    tmp_path, monkeypatch, spec_override, sizes_in, expected_sizes
-):
-    """Execute tools/webodm_review/scripts/import_experiment.py with stubbed Django/WebODM modules."""
-    native = tmp_path / "native"
-    media = tmp_path / "media"
-    task_root = tmp_path / "task_dir"
-    for folder in ("odm_orthophoto", "odm_georeferencing", "odm_texturing", "odm_report", "images"):
-        (native / folder).mkdir(parents=True)
-    (media / "review-sites").mkdir(parents=True)
-
-    (native / "provenance.json").write_text(json.dumps({"mesh_sha256": "abc123", "cloud_role": "test"}))
-    (native / "images.json").write_text("[]")
-    (native / "cameras.json").write_text("{}")
-    (native / "odm_report" / "shots.geojson").write_text(json.dumps({"features": [{"id": 1}]}))
-
-    for fname, (w, h) in sizes_in.items():
-        Image.new("RGB", (w, h), color=(40, 120, 60)).save(native / "odm_texturing" / fname, compress_level=1)
-
-    (media / "review-sites" / "eitan.json").write_text(json.dumps({"site": "eitan", "tasks": {}}))
-
-    spec = {
-        "site": "eitan",
-        "project": 1,
-        "variant": "exp_v1",
-        "name": "Exp 4K",
-        "label": "Exp 4K",
-        "source": str(native),
-        **spec_override,
-    }
-    spec_path = tmp_path / "spec.json"
-    spec_path.write_text(json.dumps(spec))
-    monkeypatch.setenv("REVIEW_IMPORT_SPEC", str(spec_path))
-    monkeypatch.setattr("time.sleep", lambda _s: None)
-
-    # Build lightweight stub modules for django / app / nodeodm / worker
-    class _FakeStatus:
-        RUNNING = 20
-        COMPLETED = 40
-
-    class _FakeProject:
-        pk = 1
-
-        class objects:
-            @staticmethod
-            def get(pk):
-                return _FakeProject()
-
-    class _FakeTask:
-        def __init__(self, name):
-            self.pk = "task-uuid-1"
-            self.name = name
-            self.partial = True
-            self.status = _FakeStatus.RUNNING
-            self.last_error = None
-            self.pending_action = None
-            self.images_count = 0
-
-        def create_task_directories(self):
-            (task_root / "assets").mkdir(parents=True, exist_ok=True)
-
-        def assets_path(self, *parts):
-            return str(task_root / "assets" / Path(*parts))
-
-        def task_path(self, *parts):
-            return str(task_root / Path(*parts))
-
-        def save(self):
-            pass
-
-        def refresh_from_db(self):
-            self.status = _FakeStatus.COMPLETED
-
-        class objects:
-            @staticmethod
-            def get_or_create(project, name, defaults=None):
-                return _FakeTask(name), True
-
-    django_mod = types.ModuleType("django")
-    django_conf = types.ModuleType("django.conf")
-    django_conf.settings = types.SimpleNamespace(MEDIA_ROOT=str(media))
-    app_mod = types.ModuleType("app")
-    app_models = types.ModuleType("app.models")
-    app_models.Project = _FakeProject
-    app_models.Task = _FakeTask
-    app_pending = types.ModuleType("app.pending_actions")
-    app_pending.IMPORT = 1
-    app_mod.pending_actions = app_pending
-    nodeodm_mod = types.ModuleType("nodeodm")
-    nodeodm_sc = types.ModuleType("nodeodm.status_codes")
-    nodeodm_sc.RUNNING = _FakeStatus.RUNNING
-    nodeodm_sc.COMPLETED = _FakeStatus.COMPLETED
-    nodeodm_mod.status_codes = nodeodm_sc
-    worker_mod = types.ModuleType("worker")
-    worker_tasks = types.ModuleType("worker.tasks")
-    worker_tasks.process_task = types.SimpleNamespace(delay=lambda _pk: None)
-
-    for mod_name, mod_obj in {
-        "django": django_mod,
-        "django.conf": django_conf,
-        "app": app_mod,
-        "app.models": app_models,
-        "app.pending_actions": app_pending,
-        "nodeodm": nodeodm_mod,
-        "nodeodm.status_codes": nodeodm_sc,
-        "worker": worker_mod,
-        "worker.tasks": worker_tasks,
-    }.items():
-        monkeypatch.setitem(sys.modules, mod_name, mod_obj)
-
-    script_path = REPO_ROOT / "tools/webodm_review/scripts/import_experiment.py"
-    ns: dict = {}
-    exec(compile(script_path.read_text(encoding="utf-8"), str(script_path), "exec"), ns)
-
-    for fname, exp_wh in expected_sizes.items():
-        dst_png = task_root / "assets" / "odm_texturing" / fname
-        assert dst_png.is_file()
-        with Image.open(dst_png) as im:
-            assert im.size == exp_wh
