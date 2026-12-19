@@ -26,6 +26,7 @@ import json
 import math
 import os
 import shutil
+import struct
 import subprocess
 import time
 from pathlib import Path
@@ -1169,6 +1170,35 @@ def _default_docker_exec(
         subprocess.run(cmd, check=True)
 
 
+def detect_cached_dmap_resolution(dmaps_dir: Path | str) -> int | None:
+    """Return `max(dmap_w, dmap_h)` from the binary header of a cached OpenMVS `*.dmap`.
+
+    OpenMVS `.dmap` files begin with magic `b"DR"`, `uint16 version`, followed by four
+    little-endian `uint32` dimensions `(img_w, img_h, dmap_w, dmap_h)`. Fusing cached
+    `.dmap` files with a mismatched `--resolution-level` / `--max-resolution` causes
+    OpenMVS to back-project the cached depth pixels through the wrong scaled camera
+    matrix `K`, shifting the fused 3D surface by meters and creating large graph-cut
+    holes. Returns `None` if no valid `.dmap` header is found.
+    """
+    d_path = Path(dmaps_dir)
+    if not d_path.is_dir():
+        return None
+    for cand in sorted(d_path.glob("*.dmap")):
+        try:
+            with cand.open("rb") as fh:
+                hdr = fh.read(20)
+            if len(hdr) < 20 or hdr[:2] != b"DR":
+                continue
+            _ver, img_w, img_h, dmap_w, dmap_h = struct.unpack("<H4I", hdr[2:20])
+            w = dmap_w if dmap_w > 0 else img_w
+            h = dmap_h if dmap_h > 0 else img_h
+            if 64 <= max(w, h) <= 32768 and 64 <= min(w, h) <= 32768:
+                return int(max(w, h))
+        except OSError:
+            continue
+    return None
+
+
 def _resolve_dense_res_args(depthmap_resolution: int, max_dim: int = 1920) -> tuple[int | None, int | None]:
     """Return `(resolution_level, max_resolution)` for OpenMVS `DensifyPointCloud` fusion."""
     dres = int(depthmap_resolution)
@@ -1272,7 +1302,17 @@ def build_openmvs_mesh(
     # Step 1: Reuse unified scene_dense_full.mvs from run_openmvs_dense.py when present & valid,
     # otherwise fuse cached .dmap -> .tmp/openmvs_mesh/scene_dense_full.mvs
     t0 = time.monotonic()
-    fuse_res_lvl, fuse_max_res = _resolve_dense_res_args(depthmap_resolution)
+    effective_depthmap_res = int(depthmap_resolution)
+    detected_dmap_res = detect_cached_dmap_resolution(dmaps_host)
+    if detected_dmap_res is not None and detected_dmap_res != effective_depthmap_res:
+        print(
+            f"[openmvs-mesh] WARNING: cached depthmaps in {dmaps_host} are {detected_dmap_res}px wide "
+            f"(requested depthmap_resolution={effective_depthmap_res}px); overriding fusion resolution "
+            f"to {detected_dmap_res}px to prevent OpenMVS K-scale mismatch!",
+            flush=True,
+        )
+        effective_depthmap_res = detected_dmap_res
+    fuse_res_lvl, fuse_max_res = _resolve_dense_res_args(effective_depthmap_res)
     reused_dense_mvs: str | None = None
     prebuilt_dense_mvs = mvs_dir / "scene_dense_full.mvs"
     if dense_mvs_host.is_file() and dense_mvs_host.stat().st_size > 0:
@@ -1292,7 +1332,9 @@ def build_openmvs_mesh(
         )
     else:
         print(
-            f"[openmvs-mesh] Step 1/3: Fusing cached depthmaps (depthmap_res={depthmap_resolution}) -> scene_dense_full.mvs",
+            f"[openmvs-mesh] Step 1/3: Fusing cached depthmaps "
+            f"(depthmap_res={effective_depthmap_res}, res_lvl={fuse_res_lvl}, max_res={fuse_max_res}) "
+            f"-> scene_dense_full.mvs",
             flush=True,
         )
         run_fn(

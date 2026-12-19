@@ -1105,3 +1105,27 @@ def test_run_openmvs_dense_subscene_failure_triggers_unified_fallback_and_ceilin
     with pytest.raises(RuntimeError, match="scene_0001.mvs"):
         rod.run_dense_pipeline(args_strict, run_cmd_fn=fake_run, densify_bin="/fake/DensifyPointCloud")
 
+
+def test_detect_cached_dmap_resolution_prevents_k_scale_mismatch(tmp_path: Path) -> None:
+    """OpenMVS `.dmap` headers encode (img_w, img_h, dmap_w, dmap_h); auto-detection must match."""
+    import struct
+    from scene_recon.region.odm_v2 import openmvs_mesh as om
+
+    d960 = tmp_path / "d960"
+    d960.mkdir()
+    (d960 / "depth0000.dmap").write_bytes(b"DR" + struct.pack("<H4I", 15, 960, 540, 960, 540))
+    assert om.detect_cached_dmap_resolution(d960) == 960
+    assert om._resolve_dense_res_args(960) == (1, 1920)
+
+    d1280 = tmp_path / "d1280"
+    d1280.mkdir()
+    (d1280 / "depth0000.dmap").write_bytes(b"DR" + struct.pack("<H4I", 15, 1280, 720, 1280, 720))
+    assert om.detect_cached_dmap_resolution(d1280) == 1280
+    assert om._resolve_dense_res_args(1280) == (0, 1280)
+
+    d_bad = tmp_path / "d_bad"
+    d_bad.mkdir()
+    (d_bad / "depth0000.dmap").write_bytes(b"NOT_A_DMAP_HEADER_AT_ALL")
+    assert om.detect_cached_dmap_resolution(d_bad) is None
+
+
