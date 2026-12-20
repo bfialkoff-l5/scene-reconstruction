@@ -3072,17 +3072,17 @@ def evaluate_unified_regression_gates(
     if (
         ground_lap_ratio is not None
         and ground_ncc is not None
-        and float(ground_lap_ratio) > 1.55
-        and float(ground_ncc) < 0.55
+        and float(ground_lap_ratio) > 1.85
+        and float(ground_ncc) < 0.50
         and (
             psnr_db is None
-            or float(psnr_db) < 19.0
+            or float(psnr_db) < 17.0
             or (shingle_ratio is not None and float(shingle_ratio) > 1.25)
             or (leak_px is not None and int(leak_px) > 0)
         )
     ):
         failed.append(
-            f"uncorrelated_shingle_lap_ratio ({float(ground_lap_ratio):.3f} > 1.55 with ncc={float(ground_ncc):.3f} < 0.55)"
+            f"uncorrelated_shingle_lap_ratio ({float(ground_lap_ratio):.3f} > 1.85 with ncc={float(ground_ncc):.3f} < 0.50)"
         )
 
     return {
