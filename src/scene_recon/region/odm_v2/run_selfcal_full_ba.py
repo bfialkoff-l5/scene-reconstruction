@@ -779,9 +779,11 @@ def main():
     ba1.set_linear_solver_type("ITERATIVE_SCHUR")
     ba1.set_point_projection_loss_function("SoftLOneLoss", 1.0)
     # Exact OpenSfM C++ order: (focal_sd, c_sd, k1_sd, k2_sd, p1_sd, p2_sd, k3_sd, k4_sd).
-    # Tangential prior SD is scaled to 0.0002 so a single camera prior remains effective
-    # against ~500k-800k reprojection observations and naturally holds |p1|, |p2| <= 0.002.
-    ba1.set_internal_parameters_prior_sd(0.05, 0.015, 0.05, 0.05, 0.0002, 0.0002, 0.02, 0.02)
+    # Principal-point (c_sd=0.0005 -> ~1 px nominal SD) and tangential (p_sd=0.0002) priors
+    # are scaled so a single camera prior remains effective against ~500k-800k reprojection
+    # observations, naturally holding |dcx|,|dcy| <= 20 px and |p1|,|p2| <= 0.002 on oblique
+    # flights while allowing focal + k1/k2 to self-calibrate freely.
+    ba1.set_internal_parameters_prior_sd(0.05, 0.0005, 0.05, 0.05, 0.0002, 0.0002, 0.005, 0.005)
 
     t1 = time.time()
     ba1.run()
