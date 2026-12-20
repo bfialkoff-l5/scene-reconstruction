@@ -1137,11 +1137,22 @@ def main():
         if float(Rm[2, 2]) > 0.0 or float(Rm[1, 2]) > 0.0:
             bad_orient_sids.append(sid)
     if bad_orient_sids and len(bad_orient_sids) <= max(5, int(0.02 * len(r_out.shots))):
+        bad_set = set(bad_orient_sids)
         for sid in bad_orient_sids:
             r_out.remove_shot(sid)
+        # Drop any 3D points orphaned by shot removal (< 2 surviving shot observations),
+        # otherwise opensfm export_visualsfm raises "Accessing invalid track ID".
+        orphaned_pids = [
+            pid
+            for pid in list(r_out.points.keys())
+            if sum(1 for s_id, _ in s2_obs.get(pid, ()) if s_id not in bad_set) < 2
+        ]
+        for pid in orphaned_pids:
+            r_out.remove_point(pid)
+        kept_pts = len(r_out.points)
         print(
-            f"[Stage 2] Pruned {len(bad_orient_sids)} residual sky-pointing/inverted shot(s): "
-            f"{bad_orient_sids[:8]}"
+            f"[Stage 2] Pruned {len(bad_orient_sids)} residual sky-pointing/inverted shot(s) "
+            f"and {len(orphaned_pids):,} orphaned 3D pts: {bad_orient_sids[:8]}"
         )
 
     reerrs = np.array(reerrs, dtype=np.float64)
