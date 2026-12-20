@@ -1029,7 +1029,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--refine-mode",
         choices=("l1", "tiled_l0"),
         default="l1",
-        help="RefineMesh mode: fast monolithic L1 (default) or tiled native 1920x1080 L0 (tiled_l0)",
+        help=(
+            "RefineMesh mode: monolithic L1 (locked universal default via Phase 3 Psagot & "
+            "Kfar Saba A/B: sharper Tenengrad, 2x fewer holes, zero roof tears, 11x faster) "
+            "or optional tiled native 1920x1080 L0 (tiled_l0)"
+        ),
     )
     ap.add_argument(
         "--refine-scales",
