@@ -827,8 +827,36 @@ def _run_stage8d_with_clean_ortho_views(
                 box = (mx, my, W - mx, H - my)
 
                 def _crop_one(src: Path) -> None:
-                    with Image.open(src) as im:
-                        im.crop(box).save(cropped_dir / src.name)
+                    dst_path = cropped_dir / src.name
+                    if src.suffix.lower() in (".tif", ".tiff"):
+                        import warnings
+                        import numpy as np
+                        import rasterio
+                        from rasterio.errors import NotGeoreferencedWarning
+
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("ignore", NotGeoreferencedWarning)
+                            with Image.open(src) as im:
+                                arr = np.asarray(im.crop(box))
+                            if arr.ndim == 2:
+                                arr = arr[:, :, np.newaxis]
+                            profile = {
+                                "driver": "GTiff",
+                                "height": int(arr.shape[0]),
+                                "width": int(arr.shape[1]),
+                                "count": int(arr.shape[2]),
+                                "dtype": arr.dtype,
+                                "compress": "lzw",
+                                "predictor": 2,
+                                "interleave": "pixel",
+                                "tiled": False,
+                            }
+                            with rasterio.open(dst_path, "w", **profile) as dst:
+                                for b in range(arr.shape[2]):
+                                    dst.write(arr[:, :, b], b + 1)
+                    else:
+                        with Image.open(src) as im:
+                            im.crop(box).save(dst_path)
 
                 with ThreadPoolExecutor(max_workers=min(int(args.threads), 12)) as ex:
                     list(ex.map(_crop_one, img_files))
