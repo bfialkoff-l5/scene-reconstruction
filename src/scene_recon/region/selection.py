@@ -239,12 +239,15 @@ def match_orb_fmat_pair(
         if m.distance < float(lowe_ratio) * n.distance:
             good_q.append(m.queryIdx)
             good_t.append(m.trainIdx)
-    if len(good_q) < 8:
+    if len(good_q) < 10:
         return 0, 0
-    p1 = pts1[np.asarray(good_q, dtype=np.int32)]
-    p2 = pts2[np.asarray(good_t, dtype=np.int32)]
+    p1 = np.ascontiguousarray(pts1[np.asarray(good_q, dtype=np.int32)], dtype=np.float32)
+    p2 = np.ascontiguousarray(pts2[np.asarray(good_t, dtype=np.int32)], dtype=np.float32)
     cv2.setRNGSeed(0)
-    F, inliers = cv2.findFundamentalMat(p1, p2, cv2.FM_RANSAC, float(ransac_px), 0.99)
+    try:
+        F, inliers = cv2.findFundamentalMat(p1, p2, cv2.FM_RANSAC, float(ransac_px), 0.99)
+    except cv2.error:
+        return 0, 0
     if F is None or inliers is None:
         return 0, 0
     mask = inliers.ravel().astype(bool)
