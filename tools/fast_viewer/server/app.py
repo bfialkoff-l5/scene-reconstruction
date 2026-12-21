@@ -333,6 +333,18 @@ def _build_catalog() -> dict[str, Any]:
                         "native_4k_materials": [],
                         "_shots_file": man.get("shots_source"),
                     }
+                if (CACHE_DIR / "videos" / sid / f"{sid}-videos.json").is_file():
+                    sites_map[sid]["has_flights"] = True
+
+    for sid in site_order:
+        s_entry = sites_map[sid]
+        vkeys = list(s_entry["variants"].keys())
+        default_var = s_entry.get("default_variant") or (vkeys[0] if vkeys else "")
+        for pref in ("odm_v2_unified", "odm_v2_tier2_hardened", "odm_v2_tier2", "odm_v2_main", "scan"):
+            if pref in s_entry["variants"]:
+                default_var = pref
+                break
+        s_entry["default_variant"] = default_var
 
     return {"sites": [sites_map[sid] for sid in site_order if sites_map[sid]["variants"]]}
 

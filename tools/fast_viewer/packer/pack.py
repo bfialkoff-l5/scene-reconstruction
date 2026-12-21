@@ -646,7 +646,10 @@ def pack_variant(
     if ept_url:
         result["ept_url"] = ept_url
     if shots_path and shots_path.is_file():
-        result["shots_source"] = str(shots_path)
+        shots_dst = var_dir / "shots.geojson"
+        if shots_path.resolve() != shots_dst.resolve():
+            shutil.copy2(shots_path, shots_dst)
+        result["shots_source"] = str(shots_dst)
 
     manifest_path = var_dir / "manifest.json"
     tmp_m = manifest_path.with_suffix(".json.tmp")

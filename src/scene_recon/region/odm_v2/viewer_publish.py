@@ -16,6 +16,7 @@ Keeps `runner.py` concise while enabling a single `scene-recon-odm-v2` invocatio
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -288,7 +289,13 @@ def _publish_synthetic_flight_videos(
                 continue
             if active_ids and src.stem not in active_ids:
                 continue
-            shutil.copy2(src, dst_vid_dir / src.name)
+            dst_file = dst_vid_dir / src.name
+            if dst_file.exists() or dst_file.is_symlink():
+                dst_file.unlink()
+            try:
+                os.link(src, dst_file)
+            except OSError:
+                shutil.copy2(src, dst_file)
             copied_vids.append(src.name)
 
     pruned_vids: list[str] = []
@@ -385,6 +392,7 @@ def publish_workspace_to_fast_viewer(
 
     cmd = [
         "docker", "run", "--rm",
+        "--entrypoint", "",
         "-v", f"{cache_root}:/cache",
         "-v", f"{tmp_root}:/tmp-work",
         "-v", f"{ws}:/workspace:ro",

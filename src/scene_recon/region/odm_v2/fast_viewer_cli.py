@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -85,6 +86,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     cmd = [
         "docker", "run", "--rm",
+        "--entrypoint", "",
         "-v", f"{cache_root}:/cache",
         "-v", f"{tmp_root}:/tmp-work",
         "-v", f"{media_root}:/webodm-media:ro",
