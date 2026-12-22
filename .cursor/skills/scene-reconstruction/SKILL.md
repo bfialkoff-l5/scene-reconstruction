@@ -10,38 +10,54 @@ description: >-
 
 # Scene Reconstruction Workflow
 
-## Environment & Storage Layout
+## Environment, Bootstrap & Storage Layout
 
 - **Python:** Always run with `PYTHONPATH=/home/ubuntu/scene-reconstruction/src /home/ubuntu/scene-reconstruction/.venv/bin/python3`.
-- **Active Docker images (3 only):**
-  - `opendronemap/odm:3.6.1-gpu` — SfM, OpenMVS dense/mesh/texture, PDAL 2.9 (`writers.copc`)
-  - `scene-recon-render:c270950ee59a3ffabeac51a8` — ModernGL/EGL GPU flythrough QA & synthetic flight videos
-  - `recon-fast-viewer:latest` — Recon Viewer v2 (`tools/fast_viewer/`, ports `127.0.0.1:8080` & `127.0.0.1:8000`)
-- **Persistent storage (EBS `/`):**
-  - `/home/ubuntu/recon-data/odm-v2-unified/<site>/` — canonical compact deliverables (real files only, **zero symlinks**, no `.dmap`/`undistorted/` intermediates)
-  - `/home/ubuntu/recon-viewer-cache/` — self-contained Recon Viewer v2 streaming cache (`sites/<site>/` + `videos/<site>/`)
-  - `/data/geo-resources/` — `DSM/israelDTM.gpkg` and `orthophoto/<Site>.gpkg` reference maps
-- **Temporary scratch (ephemeral NVMe):** `/opt/dlami/nvme/` — use for active reconstruction workspaces; prune after promoting passing deliverables to EBS.
-- **Resource rules:** Run **at most one** ODM/OpenMVS GPU container at a time (`--docker-memory 110g`). Preserve accepted baselines untouched.
+- **Fresh EC2 Docker bootstrap (3 active images only):**
+  ```bash
+  docker pull opendronemap/odm:3.6.1-gpu
+  docker build -f scripts/Dockerfile.region-render -t scene-recon-render:c270950ee59a3ffabeac51a8 scripts/
+  docker compose -f tools/fast_viewer/compose.yml up -d --build
+  ```
+- **Persistent EBS (`/`):**
+  - `/home/ubuntu/recon-data/odm-v2-unified/<site>/` — canonical compact deliverables (real files only, **zero symlinks**, `~1.5–2.6 GB/site`, no `.dmap`/`undistorted/` intermediates)
+  - `/home/ubuntu/recon-viewer-cache/` — self-contained Recon Viewer v2 cache (`sites/<site>/` + `videos/<site>/`)
+  - `/data/geo-resources/` — `DSM/israelDTM.gpkg` and `orthophoto/<Site>.gpkg`
+- **Ephemeral NVMe (`/opt/dlami/nvme/`):** Active scratch workspaces (`~35–60 GB/site` peak); prune after promoting passing deliverables to EBS.
+- **Resource rules:** Run **at most one** ODM/OpenMVS GPU container at a time (`--docker-memory 110g`). Run long jobs inside `tmux`. Never modify accepted Oct 2026 baselines, LoopMap dirs, `/home/ubuntu/line5`, or `/data/`.
 
 ---
 
-## 1. Full From-Scratch Reconstruction (Single Unified Recipe)
+## 1. End-to-End From-Scratch Reconstruction (Single Unified Recipe)
 
-One identical code path with zero site-specific flags (verified 7-for-7 across Kfar Saba, Psagot, Raba, Kokav, Dvira, Bislah, and Eitan).
+One identical code path with **zero site-specific flags** (verified 7-for-7 across Kfar Saba, Psagot, Raba, Kokav, Dvira, Bislah, and Eitan). Typical wall-clock on `g6.4xlarge` (16 vCPU, 1× L4, 121 GB RAM): **`45–75 min`** total.
 
-### Step A — Stage 0: Adaptive Keyframe Selection & Tracking-Verified Consolidation
+### Step A — Fetch Raw Flights & Reference Maps from S3
 
-Produces `<sel_dir>/sparse/odm_input/{images,geo.txt,cameras.json}` using closed-loop `ORB(1000)+Lowe(0.80)+FMat @ 640px` lookahead (`d_min = max(1.8, 0.025*AGL)`, `d_max = min(6.5, 0.085*AGL)`, `Δθ_max = 8°`, `max_images = 2400`):
+Raw flights live at `s3://line5-localization-evaluation-data-939103584914-eu-north-1-an/Flight logs/Flight 000/<slug>/` (each containing `AvatarS*.mp4`, `gt_*.csv`, `intrinsicK.csv`), reference orthos at `Maps/<Site>.gpkg`, and DTM at `israelDTM.gpkg`:
+
+```bash
+BUCKET="s3://line5-localization-evaluation-data-939103584914-eu-north-1-an"
+mkdir -p /opt/dlami/nvme/raw/<site> /data/geo-resources/{DSM,orthophoto}
+for slug in <flight_slug_1> <flight_slug_2> ...; do
+  aws s3 sync "$BUCKET/Flight logs/Flight 000/$slug/" "/opt/dlami/nvme/raw/<site>/$slug/" --exclude "AvatarG*.mp4"
+done
+aws s3 cp "$BUCKET/israelDTM.gpkg" /data/geo-resources/DSM/israelDTM.gpkg
+aws s3 cp "$BUCKET/Maps/<Site>.gpkg" /data/geo-resources/orthophoto/<Site>.gpkg
+```
+
+### Step B — Write `mission.json` & Run Stage 0 (Adaptive Selection + `odm_input` Prep)
+
+Copy `docs/profiles/eitan-odm-v1.json` as the template and set `region_id`, `raw_root` (`/opt/dlami/nvme/raw/<site>`), `flight_ids`, `physical_camera_group`, and `runtime_reference.bulk_output_root`. Then run `--stop-after prepare` to execute closed-loop `ORB(1000)+Lowe(0.80)+FMat @ 640px` selection, tracking-verified consolidation, **and** write `<sel_dir>/sparse/odm_input/{images,geo.txt,cameras.json}`:
 
 ```bash
 PYTHONPATH=src .venv/bin/python3 -m scene_recon.region.cli run \
-  --mission /path/to/mission.json \
+  --mission /opt/dlami/nvme/<site>/mission.json \
   --run /opt/dlami/nvme/<site>/selection_run \
-  --stop-after selection
+  --stop-after prepare
 ```
 
-### Step B — Stages 1–13: Unified ODM v2 Pipeline (`scene-recon-odm-v2`)
+### Step C — Run Stages 1–13 (`scene-recon-odm-v2`)
 
 ```bash
 PYTHONPATH=src .venv/bin/python3 -m scene_recon.region.odm_v2.runner \
@@ -57,15 +73,14 @@ PYTHONPATH=src .venv/bin/python3 -m scene_recon.region.odm_v2.runner \
   --review-label "12 · Unified Recipe (Adaptive SfM + 1280px + 4K)"
 ```
 
-- All unified defaults are baked into `runner.py`: `sift_peak_threshold=0.035`, `feature_min_frames=12000`, post-detect propeller/top-12% feature filter, regularized BA priors, per-flight DTM Z-coherence check, `--depthmap-resolution 1280`, `--sub-scene-area 0`, `--pc-filter 15.0`, `--mesh-method openmvs_graphcut`, `--refine-mode l1`, 2D curved undistort border mask + Pass-4 unseen fill, Stage 8d border-masked ortho, Stage 11 QA, Stage 12 synthetic flights, Stage 13 Recon Viewer v2 publish.
 - **Resume / partial runs:** Pass `--from-stage <stage> --stop-after <stage>` using:
   `prep`, `sparse`, `selfcal`, `gate`, `geolock`, `undistort`, `dense`, `mesh_ortho`, `calibrate_outputs`, `provenance`, `quality`, `synthetic_flights`, `publish_viewer`.
 
 ---
 
-## 2. Quality Metrics & Automated Regression Gates (Stage 11)
+## 2. How to Evaluate a Reconstruction (Quantitative + Visual Rubric)
 
-Run standalone QA on any workspace:
+Run standalone Stage 11 QA anytime:
 
 ```bash
 PYTHONPATH=src .venv/bin/python3 -m scene_recon.region.odm_v2.runner \
@@ -75,9 +90,7 @@ PYTHONPATH=src .venv/bin/python3 -m scene_recon.region.odm_v2.runner \
   --from-stage quality --stop-after quality
 ```
 
-Primary output: `<workspace>/mesh_quality/mesh_quality_report.json` (plus diagnostic map PNG and GPU flythrough contact sheet).
-
-### Mandatory Automated Gates (`unified_regression_gates.passed == true`)
+### Mandatory Automated Gates (`mesh_quality/mesh_quality_report.json` → `unified_regression_gates.passed == true`)
 
 | Gate | Threshold | Catches |
 |---|---|---|
@@ -88,27 +101,27 @@ Primary output: `<workspace>/mesh_quality/mesh_quality_report.json` (plus diagno
 | `dense_z_bimodality_frac` | `< 0.01` (`< 1%`) | Double-sheet dense fusion carving flat-field cliffs |
 | `fake_edge_shingle_ratio` | Uncorrelated alarm false | Texture strip ringing / shingle artifacts |
 
-Also inspect:
-- `flythrough.keyframes_real_vs_rendered`: `psnr_db_median`, `ground_ncc`, `ground_tenengrad_retention_pct`
-- `flythrough.low_alt_oblique`: `interior_hole_pct_max`, `visible_unseen_pixel_pct_max`
-- `meshes.textured_3d.holes`: `total_hole_pct`, `physical_largest_hole_m2`
-- `stage1_sparse_gate.json`: registration %, component count (`1`), `n_sky_pointing_shots` (`0`)
+### Full Evaluation Artifacts & Healthy Ranges
+
+| Artifact | Healthy Range (7-Site Verified) |
+|---|---|
+| `stage1_sparse_gate.json` | Registration `>= 98%` (`98.7–100%`), `1` component, `0` sky shots, `0` neg-depth |
+| `geolock_4dof_report.json` | `gates.passed == true` (or graceful GPS fallback logged), `max_reproj_delta < 1e-9 px` |
+| `mesh_quality/mesh_quality_report.json` | `psnr_db_median` `17–25 dB`, `ground_ncc` `0.44–0.84`, `low_alt_oblique.visible_unseen_pixel_pct_max < 1.5%`, `total_hole_pct` low |
+| `calibrated_camera/camera_calibration_report.json` | GT visual lock `87–100%`, median reproj `0.6–0.9 px` |
+| Visual checks | Inspect `synthetic_flights/contact-<site>.png`, `mesh_quality/` diagnostic PNGs, and all 4 Recon Viewer v2 tabs (**Ortho** Swipe vs Reference, **Mesh** low-alt oblique & roof edges, **Point cloud** COPC continuity, **Flights** Real-vs-Synthetic sync) |
 
 ---
 
 ## 3. Recon Viewer v2 (`tools/fast_viewer/`)
 
-Recon Viewer v2 is the **sole supported viewer** (legacy `tools/webodm_review/` is retired). It runs as one self-contained Nginx + FastAPI container serving `http://localhost:8080/` and `http://localhost:8000/`.
+Sole supported viewer (legacy `tools/webodm_review/` is retired). Serves `http://localhost:8080/` and `http://localhost:8000/`.
 
 ```bash
-# Start or rebuild container
 docker compose -f tools/fast_viewer/compose.yml up -d --build
-
-# Health & live catalog check
 curl -sf http://127.0.0.1:8080/api/health
-curl -sf http://127.0.0.1:8080/api/catalog | python3 -m json.tool | head -n 40
 
-# Pack a workspace directly (PMTiles + 3D Tiles 1.1/KTX2 + COPC + shots + videos)
+# Pack a workspace directly (PMTiles + 3D Tiles 1.1/KTX2 + COPC + shots.geojson + videos)
 PYTHONPATH=src .venv/bin/python3 -m scene_recon.region.odm_v2.fast_viewer_cli \
   --threads 12 workspace \
   --site <site> --site-label "<Site Name>" \
@@ -117,44 +130,26 @@ PYTHONPATH=src .venv/bin/python3 -m scene_recon.region.odm_v2.fast_viewer_cli \
   --label "12 · Unified Recipe (Adaptive SfM + 1280px + 4K)" \
   --reference-ortho /data/geo-resources/orthophoto/<Site>.gpkg
 
-# Run headless Chromium E2E check across all packed sites
+# Headless Chromium E2E across all packed sites
 PLAYWRIGHT_BROWSERS_PATH=/opt/dlami/nvme/fast-viewer-tmp/pw-browsers \
   /opt/dlami/nvme/fast-viewer-tmp/pw-venv/bin/python tools/fast_viewer/verify_e2e.py
 ```
 
-- Viewer deep links: `http://localhost:8080/#site=<site>&variant=<variant>&view=<ortho|pointcloud|mesh|flights>`.
-- Display labels containing standalone `4K` automatically expand to `<N>×4K` from `odm_texturing/`.
-- When calling `docker run ... recon-fast-viewer:latest` manually, always pass `--entrypoint ""` (default entrypoint starts Nginx+Uvicorn).
+- Deep links: `http://localhost:8080/#site=<site>&variant=<variant>&view=<ortho|pointcloud|mesh|flights>`.
+- Always pass `--entrypoint ""` when running one-off commands inside `recon-fast-viewer:latest`.
 
 ---
 
-## 4. Synthetic Flight Videos (`tools/synthetic_flights/`)
+## 4. Synthetic Flights, Verification & Promotion Checklist
 
-Stage 12 renders automatically (`gt_original` 30 s frame-locked Real-vs-Synthetic side-by-side + `novel_crosshatch` 120 s Low–Med–High AGL crosshatch). For standalone re-renders:
-
-```bash
-PYTHONPATH=src .venv/bin/python3 tools/synthetic_flights/synthetic_flights.py \
-  --site <site> --site-label "<Site Name>" \
-  --odm-dir /path/to/ws/odm_input \
-  --gt-csv /path/to/calibrated_camera/gt_<stream>.refined.csv \
-  --gt-video /path/to/<stream>.mp4 \
-  --output-dir /home/ubuntu/recon-viewer-cache/videos/<site> \
-  --catalog-out /home/ubuntu/recon-viewer-cache/videos/<site>/<site>-videos.json \
-  --contact-sheet /path/to/contact-<site>.png
-```
-
----
-
-## 5. Verification, Compact Promotion & Cleanup Checklist
-
+- Standalone video re-render: `tools/synthetic_flights/synthetic_flights.py` (see `tools/synthetic_flights/README.md`).
 - [ ] Run unit tests before every commit: `PYTHONPATH=src .venv/bin/python3 -m pytest tests/region/ -q`
-- [ ] Confirm `mesh_quality_report.json` passes all `unified_regression_gates` (`failed_checks == []`)
-- [ ] Visually inspect 1:1 orthophoto, low-alt renders, and synthetic flight contact sheet
-- [ ] Copy only compact deliverables (`odm_texturing`, `odm_orthophoto`, `odm_filterpoints/point_cloud.laz`, `synthetic_flights`, `qa`, `mesh_quality_report.json`, `opensfm/{reconstruction,cameras}.json`, `geo.txt`, `logs`) to `/home/ubuntu/recon-data/odm-v2-unified/<site>/` with **zero symlinks**
-- [ ] Verify site loads cleanly in Recon Viewer v2 (`Ortho`, `Point cloud`, `Mesh`, `Flights`) and remove NVMe scratch once promoted
+- [ ] Confirm `unified_regression_gates.passed == true` (`failed_checks == []`) + visual pass across all 4 viewer tabs
+- [ ] Copy compact deliverables (`odm_texturing`, `odm_orthophoto`, `odm_filterpoints/point_cloud.laz`, `synthetic_flights`, `qa`, `mesh_quality_report.json`, `opensfm/{reconstruction,cameras}.json`, `geo.txt`, `logs`) to `/home/ubuntu/recon-data/odm-v2-unified/<site>/` with **zero symlinks**
+- [ ] Remove NVMe scratch once promoted to EBS and confirmed live in Recon Viewer v2
 
 ## Additional Resources
 
-- Full Stage 0–13 architecture, 7-site verified scoreboard, and troubleshooting: [reference.md](reference.md)
-- Detailed pipeline engineering doc: `docs/REGION_ODM_V2.md`
-- Viewer architecture & packing details: `tools/fast_viewer/README.md`
+- Stage 0–13 architecture, E2E timing/RAM profile, 7-site scoreboard, **learned lessons / dead ends not to repeat**, and troubleshooting: [reference.md](reference.md)
+- Detailed pipeline engineering reference: `docs/REGION_ODM_V2.md`
+- Viewer architecture & cache layout: `tools/fast_viewer/README.md`

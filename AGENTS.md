@@ -10,8 +10,8 @@ The **Single Unified Recipe (`region-odm-v2`)** is verified **7-for-7 from scrat
 zero site-specific flags across **Kfar Saba, Psagot, Raba, Kokav, Dvira, Bislah, and Eitan**
 (no rotation priors, no SCAN constraints, no depth-cap hacks).
 
-- **Stage 0 (Adaptive Keyframe Selection + Tracking-Verified Consolidation):**
-  `src/scene_recon/region/{selection,consolidation}.py` (`scene-recon-region run ... --stop-after selection`).
+- **Stage 0 (Adaptive Keyframe Selection + `odm_input` Preparation):**
+  `src/scene_recon/region/{selection,consolidation,odm}.py` (`scene-recon-region run ... --stop-after prepare`; copy `docs/profiles/eitan-odm-v1.json` as the `mission.json` template).
 - **Stages 1–13 (Hardened SfM/BA, Geo-Lock, `1280 px` Monolithic Dense + Graph-Cut `ReconstructMesh` + GPU `RefineMesh L1`, 2D Border-Masked `4K` Texturing, GPU LK GT Refinement, QA, Synthetic Flights, Recon Viewer v2 Publish):**
   `src/scene_recon/region/odm_v2/` (`scene-recon-odm-v2` / `python -m scene_recon.region.odm_v2.runner`).
 - **Recon Viewer v2 (sole supported viewer — part of this repo):**
@@ -21,9 +21,14 @@ zero site-specific flags across **Kfar Saba, Psagot, Raba, Kokav, Dvira, Bislah,
 - **GPU Synthetic Flights:** `tools/synthetic_flights/synthetic_flights.py`.
 - **Unit tests:** `PYTHONPATH=src .venv/bin/python3 -m pytest tests/region/ -q`.
 
-### Active Docker Images (3 Only)
+### Active Docker Images (3 Only — Fresh EC2 Bootstrap)
+```bash
+docker pull opendronemap/odm:3.6.1-gpu
+docker build -f scripts/Dockerfile.region-render -t scene-recon-render:c270950ee59a3ffabeac51a8 scripts/
+docker compose -f tools/fast_viewer/compose.yml up -d --build
+```
 1. `opendronemap/odm:3.6.1-gpu` — stock ODM/OpenSfM/OpenMVS + PDAL 2.9 (`/code/SuperBuild/install/bin/pdal`).
-2. `scene-recon-render:c270950ee59a3ffabeac51a8` — ModernGL/EGL GPU flythrough QA & synthetic flight videos.
+2. `scene-recon-render:c270950ee59a3ffabeac51a8` — ModernGL/EGL GPU datacost, radiometric norm, flythrough QA & synthetic flight videos (`scripts/Dockerfile.region-render`).
 3. `recon-fast-viewer:latest` — Recon Viewer v2 (Nginx + FastAPI + PMTiles + 3D Tiles 1.1/KTX2 packer).
 
 ---
@@ -51,11 +56,12 @@ zero site-specific flags across **Kfar Saba, Psagot, Raba, Kokav, Dvira, Bislah,
 docker compose -f tools/fast_viewer/compose.yml up -d --build
 curl -sf http://127.0.0.1:8080/api/health
 
-# 2. Stage 0 — Adaptive keyframe selection + tracking-verified consolidation
+# 2. Stage 0 — Adaptive keyframe selection + tracking-verified consolidation + odm_input prep
+#    (copy docs/profiles/eitan-odm-v1.json as the mission.json template)
 PYTHONPATH=src .venv/bin/python3 -m scene_recon.region.cli run \
-  --mission /path/to/mission.json \
+  --mission /opt/dlami/nvme/<site>/mission.json \
   --run /opt/dlami/nvme/<site>/selection_run \
-  --stop-after selection
+  --stop-after prepare
 
 # 3. Stages 1–13 — Unified ODM v2 reconstruction + QA + flights + viewer publish
 PYTHONPATH=src .venv/bin/python3 -m scene_recon.region.odm_v2.runner \

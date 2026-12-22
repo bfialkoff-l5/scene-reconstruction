@@ -6,10 +6,25 @@ site-agnostic, strictly from-scratch **Single Unified Recipe** verified **7-for-
 **Kfar Saba, Psagot, Raba, Kokav, Dvira, Bislah, and Eitan** with one identical code path,
 zero site-specific parameter overrides, zero rotation priors, and zero SCAN constraints.
 
-**Active Docker images:**
-- `opendronemap/odm:3.6.1-gpu` (`@sha256:b53124846c00846fb05cc484fb61a314e55b19ae498e596446f4b82e02abb6d1`) — SfM, OpenMVS dense/mesh/texture, PDAL 2.9 (`/code/SuperBuild/install/bin/pdal`). Custom `odm-osfm:rotprior` / `third_party/opensfm` fork is retired.
-- `scene-recon-render:c270950ee59a3ffabeac51a8` — ModernGL/EGL GPU flythrough QA & synthetic flight renderer.
-- `recon-fast-viewer:latest` (`tools/fast_viewer/`) — Recon Viewer v2 (Nginx + FastAPI + PMTiles + OGC 3D Tiles 1.1/KTX2 packer). Legacy `tools/webodm_review/` is retired.
+**Active Docker images (fresh EC2 bootstrap):**
+- `opendronemap/odm:3.6.1-gpu` (`@sha256:b53124846c00846fb05cc484fb61a314e55b19ae498e596446f4b82e02abb6d1`) — `docker pull opendronemap/odm:3.6.1-gpu`. Custom `odm-osfm:rotprior` / `third_party/opensfm` fork is retired.
+- `scene-recon-render:c270950ee59a3ffabeac51a8` — `docker build -f scripts/Dockerfile.region-render -t scene-recon-render:c270950ee59a3ffabeac51a8 scripts/`.
+- `recon-fast-viewer:latest` (`tools/fast_viewer/`) — `docker compose -f tools/fast_viewer/compose.yml up -d --build`. Legacy `tools/webodm_review/` is retired.
+
+**Typical E2E runtime & footprint (`g6.4xlarge`: 16 vCPU, 1× L4, 121 GB RAM):** `45–75 min` total wall-clock per site (`Stage 0` `5–10 min`, `Stages 1–6` `10–20 min`, `Stage 7` monolithic `1280 px` fusion `15–25 min` peaking `46–97 GB` RAM, `Stage 8` `10–20 min`, `Stages 9–13` `5–10 min`), NVMe scratch peak `~35–60 GB/site`, compact EBS deliverable `1.5–2.6 GB/site`.
+
+---
+
+## Valuable Learned Lessons & Dead Ends Never to Repeat
+
+1. **Close-target lab focus breathing (`+5–6%` focal error):** Lab `intrinsicK.csv` overstates infinity focal length by ~5–6%. Internal `2b5_precal_intrinsics` + regularized Stage 3 BA priors anchored to `precal`/sensor center (with tightened `p1`/`p2` and `precal` fallback) eliminate focal bias and oblique `cx`/`cy` drift (`-113/+125 px` → `2.8–21.7 px`).
+2. **Never enable rotation priors or SCAN constraints:** Both caused vertical domes (`3–5 m`) and thousands of floating faces. Always keep `bundle_use_rotation_prior: false` and zero SCAN constraints.
+3. **Stock ODM `opensfm/masking.py:63` no-op bug:** OpenSfM's built-in mask check returns `True` unconditionally in `opendronemap/odm:3.6.1-gpu`; feature filtering must happen post-detection on `.features.npz` (TL/TR propeller corners + top 12% horizon).
+4. **Adaptive ORB+FMat lookahead beats fixed-distance spacing:** Fixed 4 m spacing starved turns and low-AGL legs; closed-loop tracking (`prev_safe` hysteresis) + tracking-verified consolidation lifted all 7 sites to `98.7–100%` single-component registration. Use `--stop-after prepare` so Stage 0 also writes `sparse/odm_input/{images,geo.txt,cameras.json}` (template: `docs/profiles/eitan-odm-v1.json`).
+5. **Monolithic `1280 px` (`--sub-scene-area 0`) + `--openmvs-filter-th 0` + `--pc-filter 15.0`:** Sub-scene tiling caused seams and double-sheet Z-bimodality; OpenMVS `-20` visibility filtering stripped tree canopies. Monolithic 3-view fusion keeps canopies intact with `< 0.71%` bimodality across all 7 sites.
+6. **Locked monolithic GPU `RefineMesh L1`:** Head-to-head testing showed `--refine-mode l1` outperforms `tiled_l0`, which created seam creases and degraded ground NCC/PSNR.
+7. **2D curved undistort border masks in BOTH `texrecon_datacost.py` and `radiometric_norm.py`:** Exact 2D curved undistortion valid masks (`10 px` erosion + 4-edge distance-transform feather) eliminated black-bar texture shingles (`0 px` border leak 7/7).
+8. **Full-SO(3) roll-flip pruning + per-flight DTM Z-coherence:** Eliminated `70k+` floating faces on repetitive desert terrain (Bislah) and multi-flight vertical splits (`0.08–0.62 m` spread across all 7 sites).
 
 ---
 

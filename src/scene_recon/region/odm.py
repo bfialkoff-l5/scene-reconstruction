@@ -295,6 +295,8 @@ def execute(mission_path, run, *, resume=False, smoke=False, stop_after=None, ma
         if stop_after=='selection':
             return pause('selection')
         prepared=state.stage('prepare',{'selection':fingerprint(selection)},lambda:prepare(run,selection['rows'],mission))
+        if stop_after=='prepare':
+            return pause('prepare')
         solved=state.stage('sparse',{'prepared':prepared},lambda:solve(run,prepared,mission))
         if stop_after=='sparse':
             return pause('sparse')

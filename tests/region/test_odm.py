@@ -116,3 +116,40 @@ def test_proven_launcher_caps_memory_omits_overlay_and_reuses_immutable_source(t
     assert any('source-snapshots/' in arg and arg.endswith(',readonly') for arg in cmd)
     # Stock ODM image pin (3.6.1-gpu supersedes never-published 3.6.0-gpu).
     assert any('opendronemap/odm@sha256:b53124846c00846fb05cc484fb61a314e55b19ae498e596446f4b82e02abb6d1' in arg for arg in cmd)
+
+
+def test_odm_stop_after_prepare_runs_prepare_and_skips_solve(tmp_path, monkeypatch):
+    from scene_recon.region import cli, odm, selection
+    from scene_recon.region.odm_schema import IMAGE
+
+    raw = json.loads(PROFILE.read_text())
+    raw['raw_root'] = str(tmp_path / 'raw')
+    raw['runtime_reference']['bulk_output_root'] = str(tmp_path / 'bulk/region-runs')
+    mission_path = tmp_path / 'mission.json'
+    mission_path.write_text(json.dumps(raw))
+    run_dir = tmp_path / 'run'
+
+    monkeypatch.setenv('REGION_IMAGE_DIGEST', IMAGE)
+    monkeypatch.setenv('REGION_SOURCE_DIGEST', 'test-source-sha')
+    monkeypatch.delenv('LD_PRELOAD', raising=False)
+    monkeypatch.setattr(odm, 'inventory', lambda m: {'flights': []})
+    monkeypatch.setattr(odm, 'check_resources', lambda r, m: {'ok': True})
+
+    events: list[str] = []
+    monkeypatch.setattr(selection, 'prepare_selection', lambda r, m: (events.append('selection'), {'rows': [{'name': 'f0.png'}]})[1])
+    monkeypatch.setattr(odm, 'prepare', lambda r, rows, m: (events.append('prepare'), {'dataset': str(r / 'sparse/odm_input')})[1])
+    monkeypatch.setattr(odm, 'solve', lambda *a, **kw: pytest.fail('solve must not run with stop_after=prepare'))
+
+    odm.execute(mission_path, run_dir, stop_after='prepare')
+    assert events == ['selection', 'prepare']
+    status = json.loads((run_dir / 'status.json').read_text())
+    assert status['stage'] == 'prepare' and status['status'] == 'checkpoint'
+
+    # CLI parser also accepts --stop-after prepare
+    launched: dict = {}
+    from scene_recon.region import runtime
+    monkeypatch.setattr(runtime, 'launch', lambda root, m, r, **kw: launched.update(kw))
+    monkeypatch.setattr('sys.argv', ['scene-recon-region', 'run', '--mission', str(mission_path), '--run', str(run_dir), '--stop-after', 'prepare'])
+    cli.main()
+    assert launched['stop_after'] == 'prepare'
+

@@ -42,11 +42,15 @@ PYTHONPATH=src .venv/bin/python3 -m scene_recon.region.odm_v2.fast_viewer_cli \
 ### 2. Run a Full From-Scratch Reconstruction (Stages 0 → 13)
 
 ```bash
-# Stage 0 — Adaptive keyframe selection + tracking-verified consolidation
+# Fresh EC2 one-time build for GPU render container (if not already built)
+docker build -f scripts/Dockerfile.region-render -t scene-recon-render:c270950ee59a3ffabeac51a8 scripts/
+
+# Stage 0 — Adaptive keyframe selection + tracking-verified consolidation + odm_input prep
+# (use docs/profiles/eitan-odm-v1.json as the mission.json template)
 PYTHONPATH=src .venv/bin/python3 -m scene_recon.region.cli run \
-  --mission /path/to/mission.json \
+  --mission /opt/dlami/nvme/<site>/mission.json \
   --run /opt/dlami/nvme/<site>/selection_run \
-  --stop-after selection
+  --stop-after prepare
 
 # Stages 1–13 — Unified ODM v2 reconstruction, QA, synthetic flights & viewer publish
 PYTHONPATH=src .venv/bin/python3 -m scene_recon.region.odm_v2.runner \

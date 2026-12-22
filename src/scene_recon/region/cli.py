@@ -23,7 +23,7 @@ def main():
     parser.add_argument('--detach', action='store_true')
     parser.add_argument('--match-cache-run', type=Path,
                         help='Validate and reuse raw features/matches from a prior attempt; geometry is rebuilt')
-    parser.add_argument('--stop-after', choices=['preflight', 'selection', 'sparse', 'fast-ortho', 'depth', 'probe', 'refinement'])
+    parser.add_argument('--stop-after', choices=['preflight', 'selection', 'prepare', 'sparse', 'fast-ortho', 'depth', 'probe', 'refinement'])
     # Forward remaining args to region-odm-v2 when command=odm-v2
     args, forward = parser.parse_known_args()
 
