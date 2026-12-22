@@ -303,6 +303,15 @@ def _build_catalog() -> dict[str, Any]:
                 if vk not in sites_map[sid]["variants"]:
                     om = man.get("ortho")
                     mm = man.get("mesh")
+                    copc_file = vdir / "cloud.copc.laz"
+                    pc_asset = None
+                    if copc_file.is_file():
+                        pc_asset = {
+                            "mode": "copc",
+                            "copc_url": f"/cache/sites/{sid}/variants/{vk}/cloud.copc.laz?v={copc_file.stat().st_size}",
+                        }
+                    elif man.get("ept_url"):
+                        pc_asset = {"mode": "ept", "ept_url": man["ept_url"]}
                     sites_map[sid]["variants"][vk] = {
                         "key": vk,
                         "id": vk,
@@ -327,7 +336,7 @@ def _build_catalog() -> dict[str, Any]:
                             "first_frame_bytes": mm.get("first_frame_bytes"),
                             "total_bytes": mm.get("total_bytes"),
                         } if mm else None,
-                        "pointcloud": {"mode": "ept", "ept_url": man["ept_url"]} if man.get("ept_url") else None,
+                        "pointcloud": pc_asset,
                         "has_shots": bool(man.get("shots_source") and Path(man["shots_source"]).is_file()),
                         "shots_url": f"/api/shots/{sid}/{vk}" if man.get("shots_source") else None,
                         "native_4k_materials": [],

@@ -21,8 +21,6 @@ services:
     volumes:
       - /home/ubuntu/recon-viewer-cache:/cache
       - /opt/dlami/nvme/fast-viewer-tmp:/tmp-work
-      - /home/ubuntu/recon-review/data/media:/webodm-media:ro
-      - /home/ubuntu/recon-review/ui/experiments:/webodm-experiments:ro
       - /home/ubuntu/recon-data:/recon-data:ro
     mem_limit: 16g
     cpus: 12
