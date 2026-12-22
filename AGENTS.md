@@ -110,7 +110,6 @@ PYTHONPATH=src .venv/bin/python3 -m pytest tests/region/ -q
 
 ---
 
-## Legacy Workflows (Historical Reference Only)
+## Legacy Workflows (Git History Only)
 
-- **Oct 2026 `region-odm-v1`**: documented in `docs/MAIN_WORKFLOW.md`, `docs/PROVEN_REGION_PIPELINE.md`, and `docs/ACCEPTED_EITAN_BASELINE.md` (git tags `accepted-eitan-20261018-v1`, `eitan-region-odm-v1-20261018`).
-- **June 2026 single-flight manual two-step (`scripts/build.sh` + `scripts/run_odm.sh`)**: documented in `docs/BUILDER.md` and `docs/PLAN.md`. Use `region-odm-v2` for all new work.
+Historical Oct 2026 `region-odm-v1` and June 2026 single-flight docs were pruned from `docs/` and remain available in git tags `accepted-eitan-20261018-v1` and `eitan-region-odm-v1-20261018`. Use `region-odm-v2` for all new work.

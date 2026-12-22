@@ -99,7 +99,6 @@ All 7 sites pass **5/5 automated regression QA gates** (`0 px` undistort border 
 
 ## Documentation Index
 
-### Active Documentation
 - [`AGENTS.md`](AGENTS.md) — Orientation, EC2 environment, disk layout, and agent guardrails
 - [`.cursor/skills/scene-reconstruction/SKILL.md`](.cursor/skills/scene-reconstruction/SKILL.md) — Operational runbook skill (workflows, metrics, viewer, cleanup)
 - [`docs/REGION_ODM_V2.md`](docs/REGION_ODM_V2.md) — Full Single Unified Recipe engineering reference, CLI flags, and cross-site benchmarks
@@ -107,6 +106,4 @@ All 7 sites pass **5/5 automated regression QA gates** (`0 px` undistort border 
 - [`tools/synthetic_flights/README.md`](tools/synthetic_flights/README.md) — GPU synthetic flight & Real-vs-Synthetic video renderer
 - [`tools/odm_v2/README.md`](tools/odm_v2/README.md) — Thin host CLI wrapper overview
 
-### Historical / Legacy References
-- Legacy single-flight Docker workflow (`scripts/build.sh` + `scripts/run_odm.sh`): [`docs/BUILDER.md`](docs/BUILDER.md), [`docs/PLAN.md`](docs/PLAN.md)
-- Legacy Oct 2026 `region-odm-v1` baseline & consolidation receipts: [`docs/MAIN_WORKFLOW.md`](docs/MAIN_WORKFLOW.md), [`docs/PROVEN_REGION_PIPELINE.md`](docs/PROVEN_REGION_PIPELINE.md), [`docs/ACCEPTED_EITAN_BASELINE.md`](docs/ACCEPTED_EITAN_BASELINE.md)
+*Historical `region-odm-v1` / Oct 2026 baseline docs remain preserved in git history under tags `accepted-eitan-20261018-v1` and `eitan-region-odm-v1-20261018`.*
