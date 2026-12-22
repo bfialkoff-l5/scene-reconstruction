@@ -26,6 +26,7 @@ from typing import Any, Mapping, Optional, Tuple
 
 
 DEFAULT_RENDER_IMAGE = "scene-recon-render:c270950ee59a3ffabeac51a8"
+DEFAULT_ODM_IMAGE = "opendronemap/odm:3.6.1-gpu"
 DEFAULT_FAST_VIEWER_CACHE = "/home/ubuntu/recon-viewer-cache"
 DEFAULT_FAST_VIEWER_TMP = "/opt/dlami/nvme/fast-viewer-tmp"
 DEFAULT_FAST_VIEWER_IMAGE = "recon-fast-viewer:latest"
@@ -316,6 +317,51 @@ def _publish_synthetic_flight_videos(
     }
 
 
+def _publish_copc_pointcloud(
+    workspace: Path,
+    site: str,
+    variant_key: str,
+    cache_root: Path,
+    *,
+    odm_image: str = DEFAULT_ODM_IMAGE,
+    threads: int = 12,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Convert workspace LAZ point cloud to streaming COPC (`cloud.copc.laz`) via PDAL inside ODM image."""
+    candidates = [
+        workspace / "odm_input" / "odm_georeferencing" / "odm_georeferenced_model.laz",
+        workspace / "odm_input" / "odm_filterpoints" / "point_cloud.laz",
+        workspace / "odm_filterpoints" / "point_cloud.laz",
+    ]
+    src_laz = next((p for p in candidates if p.is_file()), None)
+    if src_laz is None:
+        return {}
+
+    var_dir = cache_root / "sites" / site / "variants" / variant_key
+    var_dir.mkdir(parents=True, exist_ok=True)
+    out_copc = var_dir / "cloud.copc.laz"
+    if not force and out_copc.is_file() and out_copc.stat().st_size > 0:
+        return {"copc_status": "already_packed", "copc_path": str(out_copc)}
+
+    cmd = [
+        "docker", "run", "--rm",
+        "--entrypoint", "",
+        "-v", f"{src_laz.parent.resolve()}:/src-laz:ro",
+        "-v", f"{var_dir.resolve()}:/out-var",
+        odm_image,
+        "/code/SuperBuild/install/bin/pdal", "translate",
+        f"/src-laz/{src_laz.name}",
+        "/out-var/cloud.copc.laz",
+        f"--writers.copc.threads={max(1, int(threads))}",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Recon Viewer v2 COPC point cloud conversion failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+    return {"copc_status": "packed", "copc_path": str(out_copc)}
+
+
 def publish_workspace_to_fast_viewer(
     workspace: Path,
     site: str,
@@ -383,6 +429,11 @@ def publish_workspace_to_fast_viewer(
                 if existing.get("label") != display_label:
                     existing["label"] = display_label
                     manifest_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+                copc_res = _publish_copc_pointcloud(
+                    ws, site, variant_key, cache_root, threads=threads, force=False
+                )
+                if copc_res:
+                    result.update(copc_res)
                 result["status"] = "already_packed"
                 result["mesh_sha256"] = mesh_sha
                 result["manifest"] = str(manifest_path)
@@ -432,6 +483,11 @@ def publish_workspace_to_fast_viewer(
 
     pack_res = _parse_trailing_json(proc.stdout, {"status": "packed"})
     result["pack"] = pack_res
+    copc_res = _publish_copc_pointcloud(
+        ws, site, variant_key, cache_root, threads=threads, force=force
+    )
+    if copc_res:
+        result.update(copc_res)
     result["mesh_sha256"] = mesh_sha
     result["manifest"] = str(manifest_path)
     return result

@@ -159,3 +159,33 @@ def test_fast_viewer_cli_workspace_and_catalog(tmp_path, monkeypatch):
     ])
     assert rc2 == 0
     assert "--sites" in cat_cmds[0] and "psagot" in cat_cmds[0]
+
+
+def test_fast_viewer_publish_packs_copc_pointcloud(tmp_path, monkeypatch):
+    ws = _make_workspace(tmp_path, atlases=14, mesh_sha="sha_dvira_copc")
+    fp = ws / "odm_input" / "odm_filterpoints"
+    fp.mkdir(parents=True, exist_ok=True)
+    (fp / "point_cloud.laz").write_bytes(b"laz")
+
+    cmds: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        cmds.append(list(cmd))
+        return SimpleNamespace(returncode=0, stdout='{"status":"packed"}\n', stderr="")
+
+    monkeypatch.setattr(viewer_publish.subprocess, "run", fake_run)
+
+    res = viewer_publish.publish_workspace_to_fast_viewer(
+        ws,
+        "dvira",
+        cache_dir=tmp_path / "cache",
+        tmp_dir=tmp_path / "tmp",
+        variant="odm_v2_unified",
+        label="12 · Unified Recipe + 4K",
+        threads=12,
+    )
+    assert res["copc_status"] == "packed"
+    assert len(cmds) == 2
+    assert any("pdal" in arg for arg in cmds[1])
+    assert "/out-var/cloud.copc.laz" in cmds[1]
+

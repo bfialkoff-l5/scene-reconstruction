@@ -1,35 +1,40 @@
-# GPU Synthetic Flight & Real-vs-Synthetic Video CLI
+# GPU Synthetic Flight & Real-vs-Synthetic Video Renderer (`tools/synthetic_flights/`)
 
 Reusable GPU flight video renderer (`ModernGL 5.12 + EGL` inside `scene-recon-render`)
-that renders textured 3D ODM meshes along original GT telemetry, terrain-safe lowered
-GT trajectories, and novel synthetic trajectories, and writes `<site>-videos.json`
-catalogs consumed by Recon Viewer v2's `Flights` tab (`tools/fast_viewer/`).
+that renders textured 3D ODM meshes along refined GT telemetry and novel synthetic
+trajectories, and writes `<site>-videos.json` catalogs served by **Recon Viewer v2**
+(`tools/fast_viewer/` `Flights` tab).
 
-## Supported Modes
-- `gt_original`: Unmodified GT trajectory from `_derived_v2/gt_*.csv`. Pass `--gt-video /path/to/AvatarS*.mp4` to render a frame-locked **side-by-side** (`1920x540`, `960x540` per panel) comparison of **Original Drone Video** (left) vs **Synthetic 3D Mesh** (right).
-- `gt_lower`: Same GT track lowered by `--alt-deltas` with Gaussian-smoothed 2 m local DSM & canopy clearance clamping (`--min-agl`).
-- `novel_figure8` / `novel_orbit` / `custom_waypoints`: Banked synthetic trajectories centered on the dense 3D mesh core.
+Stage 12 of `scene-recon-odm-v2` invokes this automatically (default 2-clip suite:
+`gt_original` + `novel_crosshatch`) and Stage 13 publishes clips into
+`/home/ubuntu/recon-viewer-cache/videos/<site>/`.
 
-## Usage
+## Supported Clip Modes
+
+- **`gt_original`** *(default Stage 12)*: Unmodified refined GT trajectory (`calibrated_camera/gt_<stream>.refined.csv`). With `--gt-video /path/to/<stream>.mp4`, renders a frame-locked **side-by-side** (`1920×540`) comparison of Brown-undistorted **Original Drone Video** (left) vs **Synthetic 3D Mesh** (right).
+- **`novel_crosshatch`** *(default Stage 12)*: 120 s `1080p` multi-angle 2D crosshatch across the dense mesh core with periodic Low–Med–High AGL cycling.
+- **`gt_lower` / `novel_figure8` / `novel_orbit` / `custom_waypoints`**: Optional lowered terrain-safe GT tracks (`--alt-deltas`, `--min-agl`) and custom banked trajectories.
+
+## Standalone Usage
 
 ```bash
-# Full 4-clip suite (with side-by-side Real vs Synthetic for gt_original)
-python3 tools/synthetic_flights/synthetic_flights.py \
+# Default Stage 12 2-clip suite into Recon Viewer v2 cache
+PYTHONPATH=src .venv/bin/python3 tools/synthetic_flights/synthetic_flights.py \
   --site eitan --site-label Eitan \
-  --odm-dir /path/to/repaired-odm-v2/eitan/odm_input \
-  --gt-csv /path/to/0090_20260122_eitan_3/_derived_v2/gt_AvatarS0095.csv \
+  --odm-dir /home/ubuntu/recon-data/odm-v2-unified/eitan \
+  --gt-csv /path/to/calibrated_camera/gt_AvatarS0095.refined.csv \
   --gt-video /path/to/0090_20260122_eitan_3/AvatarS0095.mp4 \
-  --output-dir /path/to/recon-review/data/media/review-videos/eitan \
-  --catalog-out /path/to/recon-review/data/media/review-sites/eitan-videos.json \
-  --contact-sheet /path/to/contact-eitan.png
+  --output-dir /home/ubuntu/recon-viewer-cache/videos/eitan \
+  --catalog-out /home/ubuntu/recon-viewer-cache/videos/eitan/eitan-videos.json \
+  --contact-sheet /home/ubuntu/recon-data/odm-v2-unified/eitan/synthetic_flights/contact-eitan.png
 
-# Re-render only one clip (e.g. gt_original) and merge-update the existing catalog
-python3 tools/synthetic_flights/synthetic_flights.py \
+# Re-render a single clip and merge-update the existing catalog
+PYTHONPATH=src .venv/bin/python3 tools/synthetic_flights/synthetic_flights.py \
   --site eitan --site-label Eitan \
-  --odm-dir /path/to/repaired-odm-v2/eitan/odm_input \
-  --gt-csv /path/to/0090_20260122_eitan_3/_derived_v2/gt_AvatarS0095.csv \
+  --odm-dir /home/ubuntu/recon-data/odm-v2-unified/eitan \
+  --gt-csv /path/to/calibrated_camera/gt_AvatarS0095.refined.csv \
   --gt-video /path/to/0090_20260122_eitan_3/AvatarS0095.mp4 \
   --start-s 90.0 --only-clips gt_original \
-  --output-dir /path/to/recon-review/data/media/review-videos/eitan \
-  --catalog-out /path/to/recon-review/data/media/review-sites/eitan-videos.json
+  --output-dir /home/ubuntu/recon-viewer-cache/videos/eitan \
+  --catalog-out /home/ubuntu/recon-viewer-cache/videos/eitan/eitan-videos.json
 ```

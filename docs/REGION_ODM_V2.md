@@ -1,156 +1,113 @@
-# Region ODM v2 (`region-odm-v2`) — Cross-Site Verification & Tooling
+# Region ODM v2 (`region-odm-v2`) — Single Unified Recipe & Verification
 
-`src/scene_recon/region/odm_v2/` (with thin wrappers in `tools/odm_v2/` and the
-`scene-recon-odm-v2` console script) implements the site-agnostic, strictly from-scratch
-**Repaired ODM v2** pipeline verified across three distinct five-flight Israeli aerial
-sites (**Dvira**, **Eitan**, and **Bislah**) with zero rotation priors, zero SCAN
-constraints, and zero site-specific parameter tuning.
+`src/scene_recon/region/odm_v2/` (console script `scene-recon-odm-v2`, plus `scene-recon-region`
+for Stage 0 selection and `scene-recon-viewer-pack` for Recon Viewer v2) implements the
+site-agnostic, strictly from-scratch **Single Unified Recipe** verified **7-for-7** across
+**Kfar Saba, Psagot, Raba, Kokav, Dvira, Bislah, and Eitan** with one identical code path,
+zero site-specific parameter overrides, zero rotation priors, and zero SCAN constraints.
 
-**Runtime image:** stock `opendronemap/odm:3.6.1-gpu`
-(`@sha256:b53124846c00846fb05cc484fb61a314e55b19ae498e596446f4b82e02abb6d1`).
-`opendronemap/odm:3.6.0-gpu` was never published; the custom `odm-osfm:rotprior` /
-`third_party/opensfm` fork is retired from the repository.
+**Active Docker images:**
+- `opendronemap/odm:3.6.1-gpu` (`@sha256:b53124846c00846fb05cc484fb61a314e55b19ae498e596446f4b82e02abb6d1`) — SfM, OpenMVS dense/mesh/texture, PDAL 2.9 (`/code/SuperBuild/install/bin/pdal`). Custom `odm-osfm:rotprior` / `third_party/opensfm` fork is retired.
+- `scene-recon-render:c270950ee59a3ffabeac51a8` — ModernGL/EGL GPU flythrough QA & synthetic flight renderer.
+- `recon-fast-viewer:latest` (`tools/fast_viewer/`) — Recon Viewer v2 (Nginx + FastAPI + PMTiles + OGC 3D Tiles 1.1/KTX2 packer). Legacy `tools/webodm_review/` is retired.
 
-## Verified Cross-Site Scoreboard (From Scratch)
+---
 
-| Metric | Dvira (5F, 1,494f, Cam A) | Eitan (5F, 1,588f, Cam B) | Bislah (5F, 1,770f, Cam B) |
-|---|---|---|---|
-| Registered shots / comps | `1,494 / 1,494` (`100%`, 1 comp) | `1,578 / 1,588` (`99.4%`, 1 comp) | `1,756 / 1,770` (`99.2%`, 1 comp) |
-| Sparse 3D pts / cross-flight | `1.73M` / `505k` (`0` neg) | `2.15M` / `241k` (`0` neg) | `1.70M` / `365k` (`0` neg) |
-| Reproj `med / p90` (px) | `0.470 / 1.110` | `0.544 / 1.244` *(Base `1.07 / 3.68`)* | `0.591 / 1.377` *(Base `1.21 / 4.00`)* |
-| GPS `dZ_std` / dome | `0.30 m` / `+0.09 m` | `0.48 m` / `+0.10 m` *(SCAN `5.08 m`)* | `0.29 m` / `+0.04 m` *(SCAN `3.00 m` / `-2.25 m`)* |
-| Self-Cal `fx` / `(cx, cy)` (px) | `2151.7` / `(966.3, 564.7)` | **`2162.4`** / `(971.0, 561.7)` | **`2162.8`** / `(973.7, 555.2)` *(`0.018%` match)* |
-| Dense LAZ (`-20` retention) | `75.6M` (`85.5%`) | `79.8M` (`72.1%`, `2.5x` Base) | `100.7M` (`82.3%`, `2.4x` Base) |
-| Open-ground `>3 m` spread | `0.28%` *(Base `9.96%`)* | `0.84%` *(Base `1.87%`)* | `0.000%` *(Base `0.43%`, SCAN `0.50%`, `p95=0.81 m`)* |
-| 3D floating faces `>25 m AG` | `0` | `0` *(SCAN `179`)* | `0` *(SCAN `3,408`)* |
-| 2.5D `>60 deg` open-ground cliffs | `910 m^2` *(3D `0.0 m^2`)* | `23,132 m^2` *(Base `29,800`, SCAN `24,903`)* | `7,137 m^2` *(Base `20,821`, SCAN `13,527`)* |
-| 5 cm Ortho coverage & warp | `0.00 / 0.00 / 0.62%` grove holes | `1.45 km^2` (`+49%`), `0%` holes, `p90=2.06 m` | `0.533 km^2` (`+10–14%`), `RMSE=0.559 m` |
+## Verified 7-Site Unified Scoreboard (From Scratch, 2026-12-21)
 
-## Key Technical Findings
-1. **Focus breathing in lab `intrinsicK.csv`**: close-target lab calibration overstated infinity focal length by ~5–6% (`-4.9%` on Camera B, `-5.95%` on Camera A). Independent two-stage self-calibration on Eitan and Bislah converged to virtually identical Camera B intrinsics (`fx = 2162.44` vs `2162.83 px`, `0.018%` delta) while eliminating Baseline's `+113 / +125 px` `c_y` drift.
-2. **Full-SO(3) roll-flip & continuity guard (`repair_rolled_shots.py`)**: on repetitive desert terrain (Bislah), incremental OpenSfM occasionally admitted orientation outliers or sequentially discontinuous frames, which generated `72,705` floating 3D mesh faces. Relative-to-median orientation gates + sky prune + P3P re-resection dropped floating faces from `72,705 -> 0` and open-ground `>3 m` spread to `0.000%` (works for nadir and oblique Avatar flights).
-3. **Included companion tools**:
-   - `src/scene_recon/region/odm_v2/` — end-to-end `region-odm-v2` pipeline (tools/ wrappers + `scene-recon-odm-v2`).
-   - `tools/synthetic_flights/` — reusable GPU ModernGL/EGL synthetic flight video generator (including frame-locked `--gt-video` Real vs. Synthetic side-by-side rendering).
-   - `tools/fast_viewer/` — **Recon Viewer v2** (sole supported viewer on `:8080` & `:8000`: PMTiles Ortho, 3D Tiles 1.1 + KTX2 Mesh, Native EPT/COPC Point Cloud, and `Flights` tab with synced 2D minimap; replaces the retired `tools/webodm_review/` stack).
+Every site below was reconstructed from raw multi-flight video with the exact same CLI recipe
+and passed **5/5 automated regression QA gates (`unified_regression_gates.passed == true`)**:
 
-## Stock Parity (2026-12-13)
+| Site | Registration | PSNR (dB) | Ground NCC | PP Drift (px) | Per-Flight Z-Spread (m) | Dense Bimodality | Undistort Leak | Low-Alt Unseen Max | Atlases |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Kfar Saba** | `1790/1794` (99.8%) | 20.25 | 0.443 | 21.7 | 0.081 | 0.027% | 0 px | 0.007% | 20×4K |
+| **Psagot** | `1771/1786` (99.2%) | 18.04 | 0.545 | 3.2 | 0.355 | 0.707% | 0 px | 0.006% | 32×4K |
+| **Raba** | `1112/1127` (98.7%) | 19.57 | 0.736 | 5.5 | 0.174 | 0.102% | 0 px | 0.173% | 30×4K |
+| **Kokav** | `1417/1433` (98.9%) | 22.62 | 0.807 | 2.8 | 0.167 | 0.399% | 0 px | 0.064% | 27×4K |
+| **Dvira** | `1567/1567` (100.0%) | 19.32 | 0.651 | 6.8 | 0.463 | 0.413% | 0 px | 1.364% | 14×4K |
+| **Bislah** | `1727/1748` (98.8%) | 24.92 | 0.719 | 4.7 | 0.127 | 0.010% | 0 px | 0.001% | 29×4K |
+| **Eitan** | `1533/1538` (99.7%) | 17.35 | 0.837 | 4.4 | 0.620 | 0.191% | 0 px | 0.965% | 23×4K |
 
-Eitan 36-frame contiguous subset on NVMe (`/opt/dlami/nvme/stock-odm-parity-check/parity_receipt.json`):
-stock `3.6.1-gpu` and legacy `odm-osfm:rotprior` both registered **36/36** shots with
-comparable reprojection (~0.89–1.07 px med) and dense clouds (~1.2–1.4M filtered points).
-Stock completed full mesh + 5 cm ortho end-to-end.
+---
 
-## Lossless GPU & C++ OpenMP Accelerators (2026-12-13)
-
-`scene-recon-odm-v2` enables strictly lossless accelerators by default (disable with
-`--no-fast-mode`), compatible directly with stock `opendronemap/odm:3.6.1-gpu`:
-
-- **`fast_match_features.py`** — Exact exhaustive IEEE-754 FP32 squared-L2 GPU matcher
-  (`libcublas.so.12` with `CUBLAS_DEFAULT_MATH`, TF32 disabled + NVRTC Top-2 kernel via `ctypes`)
-  pipelined with OpenSfM's exact parallel geometric verification (`_match_robust_impl`); auto CPU
-  fallback if no GPU is present.
-- **`fast_create_tracks.py`** — Bit-exact C++17 Union-Find track builder (`311,101 / 311,101` exact).
-- **`fast_reconstruct.py` & `fast_triangulate.py`** — Parallel C++17 OpenMP midpoint triangulation
-  + LM refinement + 11-try RANSAC, exact Brown projection & `BrownFastOutlierEngine` (`24,585/24,585`
-  outliers, `symdiff=0`), and O(1) swap-pop `IncrementalErrorTable`.
-- **`run_selfcal_full_ba.py`** — C++17 OpenMP Brown projection/retriangulation/final filter
-  (`max diff 5.17e-13 px`).
-- **Stock container compatibility:** `runner.py` prebuilds the two C++ `.so` kernels on the host
-  into `<workspace>/.tmp` (mounted as `/datasets/.tmp` = `TMPDIR`), so compiler-less stock
-  `opendronemap/odm:3.6.1-gpu` loads them directly via forward-compatible GLIBC/libstdc++/libgomp.
-
-On a 5-flight, 160-image Eitan slice (16 vCPU, 1× NVIDIA L4), `prep -> undistort` dropped from
-**1,109.2 s → 591.4 s (`1.88×` faster, -47%)**, including `2c_match_features` **259.1 s → 60.0 s
-(`4.31×`)**, `2d_create_tracks` **17.6 s → 9.0 s (`1.96×`)**, `2e_reconstruct` **590.3 s → 336.7 s
-(`1.75×`)**, and `3a_selfcal_full_ba` **88.4 s → 37.6 s (`2.35×`)** with matched Stage 4 gate
-accuracy (`reproj_med 0.4559 vs 0.4550 px`, `gps_dZ_std 0.629 vs 0.627 m`). End-to-end execution
-inside stock `opendronemap/odm:3.6.1-gpu` verified (`36/36` shots, `66,121` 3D points, `0.860 px`
-selfcal reproj median).
-
-## Unified 3-Pillar Architecture: Single-Pass Pre-Calibration, 4-DOF Geo-Lock & Per-Frame GT Refinement
-
-`scene-recon-odm-v2` now runs a unified 10-stage pipeline (`STAGES`):
+## Pipeline Architecture (Stage 0 + Stages 1–13)
 
 ```
-prep -> sparse -> selfcal -> gate -> geolock -> undistort -> dense -> mesh_ortho -> calibrate_outputs -> provenance
+Stage 0: selection + tracking-verified consolidation (scene-recon-region)
+   │
+   ▼
+prep → sparse → selfcal → gate → geolock → undistort → dense → mesh_ortho
+  → calibrate_outputs → provenance → quality → synthetic_flights → publish_viewer
 ```
 
-### Pillar 1 — Internal Single-Pass Intrinsics Pre-Pass (`2b5_precal_intrinsics`, `precal_intrinsics.py`)
-- Eliminates close-target lab focus-breathing drift (~5–6% focal overstatement) inside a **single** CLI invocation without modifying raw input files (`cameras.lab_seed.json` and `cameras.seed_raw.json` remain untouched).
-- Runs inside Stage 2 (`sparse`) immediately after `2b_build_vlad_codebook` and before full `2c_match_features` whenever `n_images > --precal-min-images` (default `220`) or `--force-precal-pass` is passed (disable with `--no-precal-pass`).
-- Deterministically stratifies up to `--precal-max-images` (default `180`) frames across flights, **hardlinks** raw PNGs, already-extracted `.features.npz`, `.exif`, `sift_vlad_64.npz`, and prebuilt `.so` kernels into `<workspace>/.precal_tmp` (zero feature re-extraction), runs GPU/C++ `2c -> 2d -> 2e -> (2f) -> 3a -> 4_sparse_gate`, and promotes `K_precal` into `opensfm/camera_models.json` & `camera_models_overrides.json` only if all safety gates pass (`reg_frac >= 0.80`, `neg_depth == 0`, `reproj_med_px <= 1.0`, `|dfx/y| <= 12%`, `|dcx/y| <= 120 px`) and the shift is non-trivial (`|df| >= 1%` or `|dc| >= 5 px`).
-- Artifacts: `<workspace>/precal_intrinsics_report.json`, `<workspace>/cameras.precal.json`.
+### Stage 0 — Adaptive Visual-Tracking Selection (`selection.py`, `consolidation.py`)
+- Closed-loop `ORB(1000) + Lowe(0.80) + FMat(2.0 px) @ 640 px` lookahead hysteresis (`prev_safe`) replaces fixed-distance spacing:
+  - AGL-scaled distance bounds: `d_min = max(1.8, 0.025 * H_AGL)`, `d_max = min(6.5, 0.085 * H_AGL)`, `Δθ_max = 8.0°`.
+  - ROI mask excluding TL/TR propeller corners and top 20% horizon; triggers `tracking_bridge` whenever inliers `< 65` or `4×3` grid coverage `< 5/12`.
+- Tracking-verified consolidation never drops `tracking_bridge`/`turn_bridge` frames or opens inter-frame gaps `> d_max`, with a cruise-only `max_images = 2400` budget guard.
 
-### Pillar 2 — Rigid 4-DOF Global Geo-Lock (`geolock`, `geolock_4dof.py`)
-- Enabled via `--reference-ortho-gpkg <path.gpkg>` (plus optional `--reference-dtm-gpkg <dtm.gpkg>` for 1-DOF vertical ground snap). Runs between Stage 4 (`gate`) and Stage 6 (`undistort`) so dense clouds, meshes, orthophotos, and calibrated camera outputs all share the geo-locked frame.
-- Solves a strictly rigid **4-DOF** transform (`dE, dN, dZ, yaw`; `roll = 0, pitch = 0, scale = 1.0`) via multi-scale coarse+fine cross-correlation + RANSAC against the reference orthophoto, applying exact $SE(3)$ rigid transforms to `reconstruction.json`, `reconstruction.geocoords.json`, and `reconstruction.topocentric.json` with machine-precision reprojection invariance (`< 1e-9 px`). Fails loudly if any of its 7 safety gates fail.
-- Artifacts: `<workspace>/geolock_4dof_report.json`, `<workspace>/geolock_4dof_verification.png`.
+### Stages 1–4 — Hardened SfM, Pre-Calibration & Self-Calibrated BA
+- **Stage 1 (`prep`)**: OpenSfM `(w-1)/2` principal-point convention, `bundle_use_rotation_prior: false`, `sift_peak_threshold: 0.035`, `feature_min_frames: 12000`, `matching_order_neighbors: 20`, `matching_gps_neighbors: 80`, `matching_vlad_neighbors: 64`.
+- **Stage 2 (`sparse`)**:
+  - `1920 px` RootSIFT + parallel post-detection `.features.npz` filter (drops TL/TR propeller corners + top 12% horizon, bypassing stock ODM's `opensfm/masking.py:63` no-op).
+  - Deterministic 64-center SIFT-VLAD codebook (`build_vlad_codebook.py`).
+  - Internal single-pass `2b5_precal_intrinsics` (`precal_intrinsics.py`): stratifies up to 180 frames across flights via zero-copy hardlinks to resolve close-target lab focus breathing (~5–6% focal overstatement) before full matching.
+  - Lossless GPU cuBLAS/NVRTC exhaustive FP32 matcher (`fast_match_features.py`) + cross-flight footprint-overlap pair injection + guided epipolar rescue (`Lowe 0.88`, `1.5 px` RANSAC) → bit-exact C++17 Union-Find tracks (`fast_create_tracks.py`) → parallel C++17 OpenMP incremental reconstruction (`fast_reconstruct.py`, `fast_triangulate.py`).
+  - Full-SO(3) roll-flip & sky-shot repair guard (`repair_rolled_shots.py`) with orphaned 3D point pruning.
+- **Stage 3 (`selfcal`, `run_selfcal_full_ba.py`)**: Two-stage Brown BA anchored on `precal`/sensor center with scaled physical priors (`focal_sd=0.05`, `cx/cy_sd=0.0005`, tightened `p1/p2`), 2× multi-flight track weighting, automatic post-BA sanity fallback to `precal`, and per-flight `Z - DTM` coherence check (`< 1.5 m`) with automatic Stage 2 vertical-GPS rescue re-BA if any flight drifts vertically.
+- **Stage 4 (`gate`, `check_sparse_gate.py`)**: Verifies registration, component count (`1`), orientation (`0` sky shots), intrinsics drift, and per-flight DTM vertical coherence (`stage1_sparse_gate.json`).
 
-### Pillar 3 — Calibrated Camera Artifacts & Per-Frame Video GT Pose Refinement (`calibrate_outputs`, `pose_io.py`, `brown_pose_ba.py`, `refine_gt_poses.py`)
-- Runs after `mesh_ortho` (and can be run standalone via `--from-stage calibrate_outputs --stop-after provenance`).
-- Always exports unified calibrated camera & keyframe extrinsics artifacts into `<workspace>/calibrated_camera/`:
-  - `cameras.refined.json` (OpenSfM Brown camera + pixel `fx, fy, cx, cy`),
-  - `intrinsicK.refined.csv` (3×3 OpenCV/pixel `K` + Brown distortion),
-  - `refined_extrinsics.csv` (geo-locked global UTM + OpenSfM local camera poses per registered keyframe),
-  - `camera_calibration_report.json` (consolidated intrinsics delta, geo-lock summary, and per-flight GT refinement summaries).
-- When `--flight-records <dir ...>` or `--raw-flights-dir <parent_dir>` is supplied (and `--skip-gt-refinement` is not set), matches registered flight slugs to `<dir>/<stream>.mp4` + `gt_<stream>.csv` and runs GPU/C++ optical-flow + Brown LM BA (`brown_pose_ba`) + VI smoothing to produce per-frame:
-  - `gt_<stream>.refined.csv` (drop-in replacement matching input GT CSV schema),
-  - `gt_<stream>.refinement_audit.csv`,
-  - `gt_<stream>.refinement_report.json`.
-- Supports both plain-text OpenSfM `tracks.csv` (`v0`–`v2`) and ODM 3.6+ binary `OPENSFM_TRACKS_VERSION_v102` `tracks.csv`.
-- **Stage 9 CUDA GPU + C++17 OpenMP acceleration (`fast_lk_engine.py`, 2026-12-15):**
-  - Warp-per-point CUDA GPU 4-level pyramidal Lucas-Kanade (`22×22` shared-memory tile, automatic C++17 OpenMP CPU fallback) tracking 100% of verified OpenSfM tracks, C++17 O(N) hash-table correspondence merger (`merge_fwd_bwd_fast`), C++17 binary `tracks.csv` parser (`parse_tracks_v102_fast`) hoisted once per site in `runner.py`, LPT bracket scheduling with zero H.264 backward seeks, coarse-to-fine strided RootSIFT probing + GPU LK propagation, vectorized VI polish & CSV export.
-  - Verified on full flights (NVIDIA L4 + 16 vCPU): **Dvira F1** (`AvatarS0054`, 16,394 rows) **1,526.1 s → 91.4 s (`16.7×`)**, lock `87.40% → 87.69%`, med reproj `0.673 → 0.660 px`, med pose delta `0.015 m / 0.006°`; **Eitan F1** (`AvatarS0093`, 13,856 rows) **599.5 s → 76.2 s (`7.9×`)**, lock `99.34% → 99.38%`, med reproj `0.788 → 0.788 px`, med pose delta `0.027 m / 0.011°`.
-- **Dense / Mesh / Texturing Defaults & 3D Quality Metrics (`run_openmvs_dense.py`, `openmvs_mesh.py`, `texrecon_datacost.py`, `mesh_quality.py`, `flythrough_quality.py`):**
-  - Default Stage 7 uses 3-view OpenMVS fusion (`--number-views-fuse 3`) and skips the destructive per-tile `-20` visibility filter (`--openmvs-filter-th 0`) in favor of ODM `FPCFilter --pc-filter 3.0`.
-  - Default Stage 8 (`--mesh-method openmvs_graphcut`) runs ODM `--skip-3dmodel` for `odm_filterpoints` + `odm_25dmesh`, builds the 3D surface via OpenMVS cached-depthmap fusion + Delaunay Graph-Cut `ReconstructMesh` (`--min-point-distance 2.5 --smooth 1 --target-face-num 3500000`) + GPU `RefineMesh` (`--resolution-level 1`, `--refine-mesh`) + hole-free full-footprint outer-skirt trim (`--trim-outer-skirt`), textures it via GPU ModernGL Face-ID Z-Buffer custom `-D .spt` (`--custom-texrecon-datacost`, `85°` incidence, TL/TR prop & bottom-margin soft-fallback mask, 3.5σ/55-RGB photometric consensus, oblique bottom-unpenalized GSD+sharpness ranking, `--texturing-skip-global-seam-leveling`, `--texturing-keep-unseen-faces`), and runs ODM `--rerun-from mvs_texturing --skip-3dmodel` for 2.5D texturing, georeferenced LAZ, and 5 cm GeoTIFF orthophoto. Legacy `--mesh-method poisson` and `--no-custom-texrecon-datacost` remain supported.
-- Stage 10 (`provenance`) embeds `precal_intrinsics`, `geolock_4dof`, and `calibrated_camera` summaries into `odm_input/provenance.json`.
-- **Stage 11–13 Unified Quality Audit, Synthetic Flights & Direct Viewer Publish (`viewer_publish.py`):**
-  - Stage 11 (`quality`): runs `mesh_quality.evaluate_workspace` + GPU `flythrough_quality.run_flythrough_probe` into `<workspace>/mesh_quality/` (skip with `--skip-mesh-quality`).
-  - Stage 12 (`synthetic_flights`): auto-selects the highest-lock refined flight (`calibrated_camera/gt_<stream>.refined.csv` + `<stream>.mp4`) and renders the 2-clip GPU video suite (`gt_original` 30 s Brown-undistorted side-by-side Real vs Synthetic + `novel_crosshatch` 120 s 1080p full-core multi-angle 2D crosshatch with periodic Low–Med–High AGL cycling) into `<workspace>/synthetic_flights/` (skip with `--skip-synthetic-flights`).
-  - Stage 13 (`publish_viewer`): idempotently packs and publishes the orthophoto (PMTiles + optional reference ortho), textured 3D mesh (3D Tiles 1.1 + Meshopt + KTX2), camera shots, and synthetic flight videos directly into **Recon Viewer v2** (`--fast-viewer-cache /home/ubuntu/recon-viewer-cache`, `--review-variant`, `--review-label`; skip with `--skip-publish-viewer`). The legacy WebODM review wrapper (`tools/webodm_review/`) is retired.
+### Stage 5 — Rigid 4-DOF Global Geo-Lock (`geolock_4dof.py`)
+- Enabled via `--reference-ortho-gpkg` + `--reference-dtm-gpkg`.
+- Solves a strict rigid 4-DOF transform (`dE, dN, dZ, yaw`; `roll=0, pitch=0, scale=1`) via multi-scale structure-tensor NCC (including `0.25×`/`0.5×` macro tier) + RANSAC, applying exact $SE(3)$ transforms with `< 1e-9 px` reprojection invariance (graceful GPS fallback if optional safety gates fail).
 
-### New CLI Flags
+### Stages 6–8 — Monolithic `1280 px` Dense, Graph-Cut Mesh + GPU `RefineMesh L1` & Border-Masked `4K` Texturing
+- **Stage 6 (`undistort`)**: `1920 px` undistorted TIF export + OpenMVS scene export.
+- **Stage 7 (`dense`, `run_openmvs_dense.py`)**: Monolithic `1280 px` GPU depthmaps & single-pass fusion (`--sub-scene-area 0`, RAM-safe fallback if `n_shots * (res/1280)^2 > 2200`), `--number-views-fuse 3`, `--openmvs-filter-th 0`, ceiling + far-horizon XY speck stripping, ODM `--pc-filter 15.0`.
+- **Stage 8 (`mesh_ortho`, `openmvs_mesh.py`, `radiometric_norm.py`, `texrecon_datacost.py`)**:
+  - Reuses Stage 7 `scene_dense_full.mvs` directly (no duplicate fusion).
+  - Delaunay Graph-Cut `ReconstructMesh` (`--mesh-target-faces 4000000`, `--mesh-min-point-distance 2.8`, `--mesh-smooth 0`, `--mesh-taubin-iters 2`, `--mesh-close-holes 60`) + locked monolithic GPU **`RefineMesh L1`** (`--refine-mode l1`; tiled L0 was benchmarked and retired due to seam creases and worse PSNR/NCC) + 12 m conforming bisection + `scene_dense.ply` outer-skirt trim.
+  - Cross-flight radiometric normalization (`--radiometric-norm`) + exact 2D curved undistortion valid-pixel mask (`10 px` erosion + 4-edge distance-transform feather ramp) in both `texrecon_datacost.py` and `radiometric_norm.py` → eliminates undistortion border leaks (`0 px` across all 7 sites).
+  - GPU ModernGL Face-ID Z-Buffer custom `-D .spt` datacost (`85°` incidence, grazing `< 12°` downweight, Pass-4 neighbor-label unseen-face fill) → `texrecon` → lossless `4K` UV atlas repack (`--repack-atlases`).
+  - Stage 8d border-masked `5 cm` GeoTIFF orthophoto + georeferenced LAZ.
+
+### Stages 9–10 — Calibrated Camera Exports, Per-Frame GT Refinement & Provenance
+- **Stage 9 (`calibrate_outputs`, `fast_lk_engine.py`, `brown_pose_ba.py`, `refine_gt_poses.py`)**:
+  - Exports `<workspace>/calibrated_camera/{cameras.refined.json, intrinsicK.refined.csv, refined_extrinsics.csv, camera_calibration_report.json}`.
+  - When `--raw-flights-dir` or `--flight-records` is provided, runs CUDA GPU 4-level pyramidal Lucas-Kanade + Brown LM BA + VI polish to emit per-frame `gt_<stream>.refined.csv` (`8–17×` faster than CPU, `98–100%` visual lock).
+- **Stage 10 (`provenance`)**: Embeds `mesh_sha256`, precal, geo-lock, and calibration receipts into `odm_input/provenance.json`.
+
+### Stages 11–13 — Quality QA Gates, GPU Synthetic Flights & Recon Viewer v2 Publish
+- **Stage 11 (`quality`, `mesh_quality.py`, `flythrough_quality.py`)**: Writes `<workspace>/mesh_quality/mesh_quality_report.json`, diagnostic maps, and GPU flythrough contact sheet, enforcing **5 automated regression gates (`unified_regression_gates`)**:
+  1. `undistort_border_leak_px == 0`
+  2. `intrinsics_pp_drift_px <= 30.0` AND `max_abs_tangential <= 0.003`
+  3. `per_flight_dtm_z_spread_m < 1.5`
+  4. `dense_z_bimodality_frac < 0.01` (`1.0%`)
+  5. `fake_edge_shingle_ratio` uncorrelated alarm false
+- **Stage 12 (`synthetic_flights`)**: Renders 2-clip GPU video suite (`gt_original.mp4` 30 s side-by-side Real vs Synthetic + `novel_crosshatch.mp4` 120 s multi-angle Low–Med–High AGL) + `<site>-videos.json` + `contact-<site>.png`.
+- **Stage 13 (`publish_viewer`, `viewer_publish.py`)**: Idempotently (`mesh_sha256`) packs PMTiles (ortho + optional reference), OGC 3D Tiles 1.1 (`Meshopt + KTX2`), streaming PDAL COPC point cloud (`cloud.copc.laz`), persisted `shots.geojson`, and hardlinked synthetic flight videos directly into `/home/ubuntu/recon-viewer-cache`.
+
+---
+
+## Key CLI Flags (`scene-recon-odm-v2`)
 
 | Flag | Default | Description |
 |---|---|---|
-| `--no-precal-pass` | `False` | Disable Stage 2 `2b5_precal_intrinsics` |
-| `--force-precal-pass` | `False` | Run `2b5_precal_intrinsics` even when `n_images <= --precal-min-images` |
-| `--precal-max-images` | `180` | Max stratified subset size for `2b5_precal_intrinsics` |
-| `--precal-min-images` | `220` | Minimum dataset size to auto-enable `2b5_precal_intrinsics` |
-| `--reference-ortho-gpkg` | `""` | Enable Stage `geolock` rigid 4-DOF snap to reference orthophoto `.gpkg` |
-| `--reference-dtm-gpkg` | `""` | Optional reference DTM `.gpkg` for 1-DOF vertical `dZ` snap in `geolock` |
-| `--flight-records` | `[]` | Explicit raw flight directory paths (`<stream>.mp4` + `gt_<stream>.csv`) |
-| `--raw-flights-dir` | `""` | Parent directory containing `<flight_slug>/` subdirs auto-matched to registered flights |
-| `--skip-gt-refinement` | `False` | Export `cameras.refined.json`, `intrinsicK.refined.csv`, and `refined_extrinsics.csv` only |
-| `--skip-mesh-quality` | `False` | Skip Stage 11 (`quality`) 3D mesh & GPU flythrough audit |
-| `--skip-synthetic-flights` | `False` | Skip Stage 12 (`synthetic_flights`) GPU video suite |
-| `--fast-viewer-cache` | `/home/ubuntu/recon-viewer-cache` | Recon Viewer v2 streaming cache directory for Stage 13 (`publish_viewer`) |
-| `--fast-viewer-tmp` | `/opt/dlami/nvme/fast-viewer-tmp` | NVMe scratch directory for Recon Viewer v2 packer |
-| `--review-variant` | `odm_v2_main` | Variant key in Recon Viewer v2 catalog |
-| `--skip-publish-viewer` | `False` | Skip Stage 13 (`publish_viewer`) |
+| `--docker-memory` | `110g` | Container memory limit for monolithic `1280 px` fusion |
+| `--sift-peak-threshold` | `0.035` | RootSIFT peak threshold (`feature_min_frames=12000`) |
+| `--no-precal-pass` / `--force-precal-pass` | auto (`>220` imgs) | Control internal Stage 2 `2b5_precal_intrinsics` subset (`--precal-max-images 180`) |
+| `--reference-ortho-gpkg` / `--reference-dtm-gpkg` | `""` | Reference maps for Stage 5 Geo-Lock and Stage 3/11 DTM checks |
+| `--depthmap-resolution` | `1280` | GPU OpenMVS depthmap resolution (px) |
+| `--sub-scene-area` | `0` | `0` = unified monolithic fusion (auto-splits only above RAM safety threshold) |
+| `--number-views-fuse` / `--openmvs-filter-th` | `3` / `0` | OpenMVS fusion views & filter threshold (`0` skips `-20` canopy loss) |
+| `--pc-filter` | `15.0` | ODM `FPCFilter` statistical outlier threshold |
 | `--mesh-method` | `openmvs_graphcut` | 3D meshing backend (`openmvs_graphcut` or legacy `poisson`) |
-| `--mesh-target-faces` | `3500000` | Target triangle count for OpenMVS `ReconstructMesh` |
-| `--mesh-min-point-distance` | `2.5` | OpenMVS `ReconstructMesh --min-point-distance` (memory-safe on 60 GB RAM) |
-| `--mesh-smooth` | `1` | OpenMVS `ReconstructMesh --smooth` iterations |
-| `--refine-mesh` / `--no-refine-mesh` | `True` | Run GPU OpenMVS `RefineMesh --resolution-level 1` |
-| `--trim-outer-skirt` / `--no-trim-outer-skirt` | `True` | Run hole-free full-footprint outer-skirt & underground-plunge trim |
-| `--custom-texrecon-datacost` / `--no-custom-texrecon-datacost` | `True` | Build GPU Face-ID Z-Buffer + Photometric Consensus `-D .spt` for 3D `texrecon` |
-| `--texrecon-max-angle-deg` | `85.0` | Max view-to-normal incidence angle (deg) admitted in custom `-D` datacost |
-| `--texturing-skip-global-seam-leveling` | `True` | Pass `--skip_global_seam_leveling` to 3D `texrecon` |
-
-### Verified 5-Flight Eitan E2E Integration (Stock `opendronemap/odm:3.6.1-gpu`, 2026-12-13)
-
-Executed end-to-end on a 200-image 5-flight Eitan slice (`0088..0092`, `40` images/flight) with
-`--half-pixel-pp-fix --force-precal-pass --precal-max-images 90 --reference-ortho-gpkg Eitan.gpkg --reference-dtm-gpkg israelDTM.gpkg --flight-records .../0090_20260122_eitan_3`:
-
-| Pillar / Stage | Verified Metric |
-|---|---|
-| **Pillar 1 (`2b5_precal_intrinsics`)** | **`status = "promoted"`**, `90 / 90` (`100%`) single component, `153,286` 3D pts, `0` neg-depth, `reproj_med = 0.4727 px`, **`fx: 2274.32 → 2162.17 px (-4.93%)`**, `dcx = +9.52 px, dcy = +77.55 px`, zero feature re-extraction (`308.06 s`) |
-| **Pillar 2 (`4b_geolock_4dof`)** | **`gates.passed = true`** (`7/7`), `44` inliers, `49.1%` hull, **`RMSE 2.013 → 0.949 m`**, shift `dE = -0.348 m, dN = -1.023 m, dZ = -0.963 m, yaw = -0.261°`, DTM `abs_p50: 1.285 → 0.851 m`, **`max_reproj_delta = 7.93e-12 px`** (`17.37 s`) |
-| **Pillar 3 (`7c_calibrate_outputs`)** | Final `fx = 2160.41 px, fy = 2162.21 px`; Flight 3 (`AvatarS0095`, `13,346` rows, `0` NaNs): **`100.00%` airborne visual lock (`1,936 / 1,936`)**, **`med reproj = 0.8578 px`**, `117.08 s` |
-| **Total (`prep → undistort` + `calibrate_outputs → provenance`)** | **`1,086.32 s` (`18.11 min`)** on stock `opendronemap/odm:3.6.1-gpu`, `provenance.json` populated cleanly |
-
-## Queued Future Improvements
-- Ashkelon single-flight (Camera C) regression test.
+| `--mesh-target-faces` / `--mesh-min-point-distance` | `4000000` / `2.8` | OpenMVS `ReconstructMesh` density & decimation |
+| `--mesh-smooth` / `--mesh-taubin-iters` / `--mesh-close-holes` | `0` / `2` / `60` | Laplacian smooth, volume-preserving Taubin iterations, hole-close threshold |
+| `--refine-mesh` / `--refine-mode` | `True` / `l1` | Locked monolithic GPU `RefineMesh L1` (`l1`, optional `tiled_l0`) |
+| `--radiometric-norm` / `--repack-atlases` | `True` / `True` | Cross-flight exposure balance & lossless `4K` UV atlas repacking |
+| `--custom-texrecon-datacost` / `--texrecon-max-angle-deg` | `True` / `85.0` | GPU Face-ID Z-Buffer + 2D curved undistort mask + Pass-4 unseen fill |
+| `--raw-flights-dir` / `--flight-records` | `""` / `[]` | Raw video & GT CSV inputs for Stage 9 per-frame refinement & Stage 12 side-by-side video |
+| `--fast-viewer-cache` / `--fast-viewer-tmp` | `/home/ubuntu/recon-viewer-cache` / `/opt/dlami/nvme/fast-viewer-tmp` | Recon Viewer v2 Stage 13 publish paths |
+| `--review-variant` / `--review-label` | `odm_v2_main` / `""` | Variant key & display label (standalone `4K` auto-expands to `<N>×4K`) |
+| `--from-stage` / `--stop-after` | `prep` / `publish_viewer` | Resume or isolate any stage in `STAGES` |

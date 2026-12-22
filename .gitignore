@@ -7,7 +7,9 @@ secrets/
 credentials/
 
 # Caches and build artifacts
-.cursor/
+.cursor/*
+!.cursor/skills/
+!.cursor/skills/**
 .cache/
 __pycache__/
 *.py[cod]
@@ -53,10 +55,4 @@ odm-results/
 
 # Local metadata-only regional selection audits (compact summaries live in docs)
 /audits/
-
-# WebODM review wrapper runtime state (mounted on persistent EBS)
-tools/webodm_review/data/
-tools/webodm_review/logs/
-tools/webodm_review/vendor/
-tools/webodm_review/ui/experiments/
 
